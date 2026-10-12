@@ -38,6 +38,15 @@ pub struct EcjProcess {
 struct EcjInner {
     writer: tokio::io::WriteHalf<UnixStream>,
     pending: PendingMap,
+    /// Source sets this connection's bridge end already holds.
+    sync: super::source_files::SyncState,
+}
+
+/// `JDTLS_BRIDGE_FULL_FILES` sends every source set whole (the protocol before
+/// source sets were shared), for comparison and as a fallback.
+fn full_files() -> bool {
+    static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FULL.get_or_init(|| std::env::var_os("JDTLS_BRIDGE_FULL_FILES").is_some())
 }
 
 impl EcjProcess {
@@ -65,7 +74,21 @@ impl EcjProcess {
             jar_path.display(),
             socket_path.display()
         );
+        // `JDTLS_BRIDGE_JVM_OPTIONS`: extra JVM options for the bridge daemon only.
+        let jvm_options = std::env::var("JDTLS_BRIDGE_JVM_OPTIONS").unwrap_or_default();
+        // A JVM starts 12 or 15 compiler threads on 16 or more processors, 4 at most
+        // on fewer. The bridge fills their queue in the first seconds of a session,
+        // and that many threads at once take the processors and the queue's lock from
+        // the requests running beside them, and twice the CPU time of the session.
+        let many_processors = std::thread::available_parallelism().is_ok_and(|count| count.get() >= 16);
         let mut child = Command::new(java_binary)
+            .args(std::env::args().filter(|argument| argument.starts_with("-javaagent:")))
+            // A JVM collects once its class metadata first passes 21 MB, which the
+            // bridge does 0.8 s after it starts: 12 ms stopped, next to the first
+            // requests of a session. The classes it has loaded by then stay loaded.
+            .arg("-XX:MetaspaceSize=128m")
+            .args(many_processors.then_some("-XX:CICompilerCount=4"))
+            .args(jvm_options.split_whitespace())
             .args([
                 "-jar",
                 jar_path.to_str().context("JAR path not valid UTF-8")?,
@@ -85,14 +108,15 @@ impl EcjProcess {
             let _ = child.wait();
         });
 
-        // 3. Poll until the socket is ready (up to 30 s).
-        for attempt in 0..300 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+        // 3. Poll until the socket is ready (up to 30 s): often at first, a JVM
+        //    binds its socket within a fraction of a second and every request
+        //    of the session waits for this connection.
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            let pause = if started.elapsed() < Duration::from_secs(2) { 5 } else { 100 };
+            tokio::time::sleep(Duration::from_millis(pause)).await;
             if let Ok(stream) = UnixStream::connect(socket_path).await {
-                info!(
-                    "ecj-bridge ready after ~{}ms",
-                    (attempt + 1) * 100
-                );
+                info!("ecj-bridge ready after ~{}ms", started.elapsed().as_millis());
                 return Ok(Self::from_stream(stream));
             }
         }
@@ -116,13 +140,28 @@ impl EcjProcess {
             inner: Arc::new(Mutex::new(EcjInner {
                 writer: write_half,
                 pending,
+                sync: Default::default(),
             })),
         }
     }
 
     /// Send a request to the bridge and await its response.
     pub async fn send(&self, req: BridgeRequest) -> Result<BridgeResponse> {
-        let id = match &req {
+        let response = self.send_once(&req).await?;
+        if let BridgeResponse::Error { message, .. } = &response {
+            // The two ends disagree about the source sets the bridge holds
+            // (it never parsed a message that announced one): start over.
+            if message.contains("unknown source set") {
+                warn!("ecj-bridge lost a source set; sending the sources again");
+                self.inner.lock().await.sync.reset();
+                return self.send_once(&req).await;
+            }
+        }
+        Ok(response)
+    }
+
+    async fn send_once(&self, req: &BridgeRequest) -> Result<BridgeResponse> {
+        let id = match req {
             BridgeRequest::Compile { id, .. }
             | BridgeRequest::Complete { id, .. }
             | BridgeRequest::CodeAssist { id, .. }
@@ -158,17 +197,28 @@ impl EcjProcess {
         };
 
         let (tx, rx) = oneshot::channel();
+        let started = std::time::Instant::now();
+        let traced;
 
         {
             let mut inner = self.inner.lock().await;
             inner.pending.lock().await.insert(id, tx);
 
-            let line = serde_json::to_string(&req).context("serialize bridge request")?;
+            let mut line = if full_files() { serde_json::to_string(req) } else { inner.sync.serialize(req) }
+                .context("serialize bridge request")?;
+            traced = crate::perf_trace::enabled().then(|| {
+                let method = line.split("\"method\":\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or("?");
+                let op = line.rsplit("\"op\":\"").next().filter(|_| line.contains("\"op\":\"")).and_then(|rest| rest.split('"').next()).unwrap_or("");
+                (format!("{method}:{op}"), format!("bytes={} serialize={}", line.len(), started.elapsed().as_micros()))
+            });
             debug!(id, "→ ecj-bridge: {}", &line[..line.len().min(200)]);
 
+            // One write for the line and its terminator: the bridge's reader is
+            // woken by the first bytes, and a terminator that arrives separately
+            // wakes it a second time.
+            line.push('\n');
             let write_result = async {
                 inner.writer.write_all(line.as_bytes()).await?;
-                inner.writer.write_all(b"\n").await?;
                 inner.writer.flush().await
             }
             .await;
@@ -177,10 +227,17 @@ impl EcjProcess {
                 inner.pending.lock().await.remove(&id);
                 return Err(err.into());
             }
+            if traced.is_some() {
+                crate::perf_trace::note(&format!("  wire id={id} written={}", crate::perf_trace::epoch_micros()));
+            }
         }
 
-        rx.await
-            .map_err(|_| anyhow!("ecj-bridge connection closed before responding to id={id}"))
+        let response = rx.await
+            .map_err(|_| anyhow!("ecj-bridge connection closed before responding to id={id}"));
+        if let Some((name, detail)) = traced {
+            crate::perf_trace::record("bridge", &name, started, &format!("id={id} {detail} resumed={}", crate::perf_trace::epoch_micros()));
+        }
+        response
     }
 
     /// Send a graceful shutdown to the bridge connection.
@@ -195,7 +252,8 @@ async fn reader_loop(
     read_half: tokio::io::ReadHalf<UnixStream>,
     pending: PendingMap,
 ) {
-    let mut reader = BufReader::new(read_half);
+    // Large enough to take what the bridge writes at a time (see its `Main`).
+    let mut reader = BufReader::with_capacity(1 << 17, read_half);
     let mut line = String::new();
 
     loop {
@@ -212,10 +270,16 @@ async fn reader_loop(
                     continue;
                 }
                 debug!("← ecj-bridge: {}", &trimmed[..trimmed.len().min(200)]);
-                match serde_json::from_str::<BridgeResponse>(trimmed) {
+                let received = crate::perf_trace::enabled().then(crate::perf_trace::epoch_micros);
+                match super::protocol::NavDataAnswer::read(trimmed)
+                    .unwrap_or_else(|| serde_json::from_str::<BridgeResponse>(trimmed))
+                {
                     Err(e) => warn!("Failed to parse ecj-bridge response: {e}\n{trimmed}"),
                     Ok(resp) => {
                         let id = resp.id();
+                        if let Some(received) = received {
+                            crate::perf_trace::note(&format!("  wire id={id} received={received} parsed={}", crate::perf_trace::epoch_micros()));
+                        }
                         if let Some(tx) = pending.lock().await.remove(&id) {
                             let _ = tx.send(resp);
                         } else {

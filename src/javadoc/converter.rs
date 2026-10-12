@@ -337,23 +337,23 @@ pub(crate) fn dos2unix(s: &str) -> String {
     s.replace("\r\n", "\n")
 }
 
-/// Differential check against the real jdt.ls converters: set `JAVADOC_CORPUS` to a
-/// directory with `in/`, `md/` and `txt/` (oracle outputs) and run with `--ignored`.
+/// Differential check against recorded real jdt.ls converter outputs.
+/// JAVADOC_CORPUS can select a larger external corpus and receive mismatch dumps.
 #[cfg(test)]
 mod corpus_diff {
     #[test]
-    #[ignore = "differential check against oracle outputs; needs JAVADOC_CORPUS"]
     fn corpus() {
-        let dir = match std::env::var("JAVADOC_CORPUS") {
-            Ok(d) => std::path::PathBuf::from(d),
-            Err(_) => return,
-        };
+        let external = std::env::var_os("JAVADOC_CORPUS");
+        let dir = external.as_ref().map(std::path::PathBuf::from).unwrap_or_else(||
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/javadoc_corpus"));
         let mut names: Vec<_> = std::fs::read_dir(dir.join("in")).unwrap().map(|e| e.unwrap().file_name()).collect();
         names.sort();
         let (mut ok_md, mut ok_txt, mut total) = (0, 0, 0);
         let mut bad = Vec::new();
-        let _ = std::fs::remove_dir_all(dir.join("rust_md"));
-        let _ = std::fs::remove_dir_all(dir.join("rust_txt"));
+        if external.is_some() {
+            let _ = std::fs::remove_dir_all(dir.join("rust_md"));
+            let _ = std::fs::remove_dir_all(dir.join("rust_txt"));
+        }
         for n in names {
             let input = std::fs::read_to_string(dir.join("in").join(&n)).unwrap();
             let exp_md = std::fs::read_to_string(dir.join("md").join(&n)).unwrap();
@@ -367,18 +367,24 @@ mod corpus_diff {
                 ok_md += 1;
             } else {
                 bad.push(format!("md {}", n.to_string_lossy()));
-                let _ = std::fs::create_dir_all(dir.join("rust_md"));
-                std::fs::write(dir.join("rust_md").join(&n), &md).unwrap();
+                if external.is_some() {
+                    let _ = std::fs::create_dir_all(dir.join("rust_md"));
+                    std::fs::write(dir.join("rust_md").join(&n), &md).unwrap();
+                }
             }
             if txt == exp_txt {
                 ok_txt += 1;
             } else {
                 bad.push(format!("txt {}", n.to_string_lossy()));
-                let _ = std::fs::create_dir_all(dir.join("rust_txt"));
-                std::fs::write(dir.join("rust_txt").join(&n), &txt).unwrap();
+                if external.is_some() {
+                    let _ = std::fs::create_dir_all(dir.join("rust_txt"));
+                    std::fs::write(dir.join("rust_txt").join(&n), &txt).unwrap();
+                }
             }
         }
-        std::fs::write(dir.join("mismatches.txt"), bad.join("\n")).unwrap();
+        if external.is_some() { std::fs::write(dir.join("mismatches.txt"), bad.join("\n")).unwrap(); }
         eprintln!("corpus: {total} inputs, markdown {ok_md} match, plain text {ok_txt} match");
+        assert!(total > 0, "the oracle corpus must contain inputs");
+        assert!(bad.is_empty(), "oracle corpus differences: {}", bad.join(", "));
     }
 }

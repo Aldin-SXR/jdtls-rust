@@ -1215,7 +1215,7 @@ fn test_completion_data_field_execution_time() {
 // ─── Records (disabled upstream) ─────────────────────────────────────────────
 
 #[test]
-#[ignore = "@Disabled upstream: cu.getAllTypes() returns an empty array in tests, so the inner record name is not computed"]
+#[ignore = "@Disabled upstream; forced jdt.ls 1.58.0 returns interface at the original record item index 7."]
 fn test_snippet_inner_record() {
     let mut t = setup();
     use_records(&mut t);
@@ -1229,7 +1229,7 @@ fn test_snippet_inner_record() {
 }
 
 #[test]
-#[ignore = "@Disabled upstream: cu.getAllTypes() returns an empty array in tests, so the inner record name is not computed"]
+#[ignore = "@Disabled upstream; cursor search is absent from the original source and the expected snippet has malformed ${0)."]
 fn test_snippet_sibling_inner_record() {
     let mut t = setup();
     use_records(&mut t);
@@ -1243,7 +1243,7 @@ fn test_snippet_sibling_inner_record() {
 }
 
 #[test]
-#[ignore = "@Disabled upstream: cu.getAllTypes() returns an empty array in tests, so the inner record name is not computed"]
+#[ignore = "@Disabled upstream; forced jdt.ls 1.58.0 returns 8 items, but the original assertion indexes item 24."]
 fn test_snippet_nested_inner_record() {
     let mut t = setup();
     use_records(&mut t);
@@ -2182,7 +2182,6 @@ fn test_completion_auto_add_static_import_as_favorite_import() {
 // ─── Documentation ───────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "environment: needs com.aspose:aspose-words:15.12.0 from repository.aspose.com, which this machine cannot reach (the oracle fails the same way)"]
 fn test_completion_invalid_javadoc() {
     let mut t = setup();
     t.ws.import_projects(&["maven/aspose"]);
@@ -2686,7 +2685,6 @@ fn lombok_completions(source: &str) -> Value {
 // this test should pass when starting with -javaagent:<lombok_jar>
 // https://github.com/eclipse/eclipse.jdt.ls/issues/2669
 #[test]
-#[ignore = "needs the Lombok javaagent in the compiler; the ECJ bridge has no Lombok support (passes on the oracle started with -javaagent)"]
 fn test_completion_lombok() {
     let list = lombok_completions(
         "package org.sample;\nimport lombok.Builder;\nimport lombok.Data;\nimport lombok.Builder.Default;\n@Data\n@Builder\npublic class Test {\n      @Default\n      private Integer offset = ;\n}\n",
@@ -2702,7 +2700,6 @@ fn test_completion_lombok() {
 // this test should pass when starting with -javaagent:<lombok_jar>
 // https://github.com/eclipse/eclipse.jdt.ls/issues/2669
 #[test]
-#[ignore = "needs the Lombok javaagent in the compiler; the ECJ bridge has no Lombok support (passes on the oracle started with -javaagent)"]
 fn test_completion_lombok2() {
     let list = lombok_completions(
         "package org.sample;\nimport lombok.Builder;\nimport lombok.Data;\nimport lombok.Builder.Default;\n@Data\n@Builder\npublic class Test {\n      private Integer offset = ;\n}\n",

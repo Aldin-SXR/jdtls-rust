@@ -34,7 +34,7 @@ pub async fn incoming(dispatcher: &Dispatcher, item: &CallHierarchyItem) -> Opti
     if !(root.0.is_method_like() || root.0.is_type() || root.0.kind == "field" || root.0.kind == "enumConstant") {
         return None;
     }
-    let callers = find_callers(&sem, &root.0, root.1).await;
+    let callers = find_callers(&sem, &root.0, root.1).await?;
     let mut result = Vec::new();
     for (member, locations) in callers {
         let ranges: Vec<Range> = locations.iter().map(|r| r.to_lsp()).collect();
@@ -49,12 +49,22 @@ pub async fn incoming(dispatcher: &Dispatcher, item: &CallHierarchyItem) -> Opti
 }
 
 /// `CallHierarchyHandler.callHierarchyOutgoingCalls`.
-pub async fn outgoing(dispatcher: &Dispatcher, item: &CallHierarchyItem) -> Option<Vec<CallHierarchyOutgoingCall>> {
+pub async fn outgoing(dispatcher: &Dispatcher, item: &CallHierarchyItem) -> tower_lsp::jsonrpc::Result<Option<Vec<CallHierarchyOutgoingCall>>> {
     let sem = Semantic::new(dispatcher).await;
-    let (candidate, project) = call_hierarchy_element(&sem, &item.uri, item.range.start, false).await?;
+    let Some((candidate, project)) = call_hierarchy_element(&sem, &item.uri, item.range.start, false).await else { return Ok(None) };
     let ws = workspace(dispatcher);
-    let root = call_root(&sem, &candidate).await?;
-    let calls = sem.callees(&root.0).await;
+    let Some(root) = call_root(&sem, &candidate).await else { return Ok(None) };
+    let (calls, references) = sem.callees(&root.0).await;
+    // CalleeAnalyzerVisitor.addMethodCall chooses the first interface for
+    // an anonymous allocation whose superclass is Object. Without an
+    // interface its array access fails, and jdt.ls returns an RPC error.
+    if references.iter().any(|reference| reference.anonymous_allocation
+        && reference.allocated_superclass.as_deref() == Some("java.lang.Object")
+        && reference.allocated_interfaces.is_empty()) {
+        let mut error = tower_lsp::jsonrpc::Error::internal_error();
+        error.message = "Internal error.".into();
+        return Err(error);
+    }
     // Group by callee handle, then sort by the first call location.
     let keys: Vec<String> = calls.iter().map(|(e, _)| handle_identifier(e, &ws, &project)).collect();
     let mut groups: Vec<(Elem, Vec<Rng>)> = Vec::new();
@@ -94,7 +104,7 @@ pub async fn outgoing(dispatcher: &Dispatcher, item: &CallHierarchyItem) -> Opti
             }
         }
     }
-    Some(result)
+    Ok(Some(result))
 }
 
 fn workspace(dispatcher: &Dispatcher) -> Workspace {
@@ -152,14 +162,14 @@ async fn call_root(sem: &Semantic<'_>, member: &Elem) -> Option<(Elem, bool)> {
 
 /// `CallerMethodWrapper.findChildren`: callers grouped by caller handle, in
 /// `HashMap` order, each with its call locations.
-async fn find_callers(sem: &Semantic<'_>, member: &Elem, type_root: bool) -> Vec<(Elem, Vec<Rng>)> {
+async fn find_callers(sem: &Semantic<'_>, member: &Elem, type_root: bool) -> Option<Vec<(Elem, Vec<Rng>)>> {
     if member.kind == "initializer" {
-        return Vec::new();
+        return Some(Vec::new());
     }
     let ws = sem.dispatcher.workspace.read().unwrap_or_else(|e| e.into_inner()).clone();
     let project = java_element::project_of(&ws, member.uri.as_deref());
     let mode = if type_root && member.is_type() { "constructorsOf" } else { "references" };
-    let (matches, elements) = sem.references(member, mode).await;
+    let (matches, elements) = sem.caller_references(member, mode).await;
     let mut keys: Vec<String> = Vec::new();
     let mut groups: Vec<(Elem, Vec<Rng>)> = Vec::new();
     for m in matches {
@@ -170,6 +180,9 @@ async fn find_callers(sem: &Semantic<'_>, member: &Elem, type_root: bool) -> Vec
         let Some(key) = m.enclosing.as_ref() else { continue };
         let Some(caller) = elements.get(key) else { continue };
         let mut caller = caller.clone();
+        // BinaryMember.getFlags throws when MatchLocator chose a class file
+        // that does not contain this source declaration. The handler returns null.
+        if caller.binary_model_valid == Some(false) { return None; }
         sem.complete(&mut caller).await;
         let handle = handle_identifier(&caller, &ws, &project);
         match keys.iter().position(|k| *k == handle) {
@@ -180,7 +193,7 @@ async fn find_callers(sem: &Semantic<'_>, member: &Elem, type_root: bool) -> Vec
             }
         }
     }
-    java_hash_map_order(&keys).into_iter().map(|i| groups[i].clone()).collect()
+    Some(java_hash_map_order(&keys).into_iter().map(|i| groups[i].clone()).collect())
 }
 
 /// `CallHierarchyHandler.toCallHierarchyItem`.

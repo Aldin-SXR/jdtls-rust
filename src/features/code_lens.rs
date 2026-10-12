@@ -27,7 +27,7 @@ pub fn code_lenses(store: &DocumentStore, uri: &Url) -> Vec<CodeLens> {
         return Vec::new();
     }
     let Some(state) = store.get(uri) else { return Vec::new() };
-    let Some(tree) = state.tree.clone() else { return Vec::new() };
+    let Some(tree) = state.tree() else { return Vec::new() };
     let text = state.content_string();
     drop(state);
     collect_lenses(uri, &text, &tree)

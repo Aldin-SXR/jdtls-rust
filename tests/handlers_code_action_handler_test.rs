@@ -282,7 +282,6 @@ fn test_code_action_quickfix_actions_only() {
 }
 
 #[test]
-#[ignore = "needs the QuickAssistProcessor/RefactorProcessor ports (surround with try/catch, split variable declaration, add final modifier); legacy bridge actions are still appended unsorted; passes on the oracle"]
 fn test_code_action_all_kinds_of_actions() {
     let source = "public class Foo {\n\tvoid foo() {\n\t\tString bar = \"astring\";\t}\n}\n";
     let (mut ws, uri) = setup(source, "src/java/Foo.java");
@@ -354,7 +353,6 @@ fn test_filter_types() {
 }
 
 #[test]
-#[ignore = "needs the Convert to anonymous class creation quick assist (only the legacy bridge path has one); passes on the oracle"]
 fn test_code_action_custom_file_formatting_options() {
     let mut ws = QuickFixTest::new().ws;
     ws.capabilities["workspace"]["configuration"] = json!(true);
@@ -418,7 +416,6 @@ fn test_code_action_custom_file_formatting_options() {
 }
 
 #[test]
-#[ignore = "needs QuickAssistProcessor.getAddMissingMethodDeclarationProposal and the method-reference-to-lambda assist; passes on the oracle"]
 fn test_code_action_unimplemented_method_reference() {
     let source = "package test1;\nimport java.util.Comparator;\nclass Foo {\n    void foo(Comparator<String> c) {\n    }\n    void bar() {\n        foo(this::action);\n    }\n}";
     let (mut ws, uri) = setup(source, "src/java/Foo.java");

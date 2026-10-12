@@ -776,6 +776,24 @@ impl<'a, 'f> Analyzer<'a, 'f> {
                     self.indent_string(&indent::from_u16(&fv[line_offset..offset.min(fv.len())]), minimum_indent)
                 };
                 match &curr.data {
+                    MarkerData::Track(node) => {
+                        // Tracking a node: a marker at the insert offset (a second one marks the end).
+                        let marker = self.edits.new_edit(insert_offset, 0, EditKind::RangeMarker);
+                        self.edits.tracks.push((marker, RNode::New(*node)));
+                        self.add_edit(marker)?;
+                        if curr.length != 0 {
+                            let end = offset as i32 + curr.length;
+                            let mut k = i + 1;
+                            while k < markers.len() && markers[k].offset < end {
+                                k += 1;
+                            }
+                            let mut end_marker = curr.clone();
+                            end_marker.offset = end;
+                            end_marker.length = 0;
+                            markers.insert(k, end_marker);
+                        }
+                        curr_pos = offset;
+                    }
                     MarkerData::Copy(info) => {
                         let source_info = &self.rw.copy_sources[*info];
                         let src_node = source_info.range.map_or(source_info.node, |(_, last)| last);
@@ -961,6 +979,7 @@ impl<'a, 'f> Analyzer<'a, 'f> {
         if self.rw.is_tracked(node) {
             let (offset, length) = self.extended_range(node);
             let e = self.edits.new_edit(offset, length, EditKind::RangeMarker);
+            self.edits.tracks.push((e, RNode::Orig(node)));
             self.add_edit(e)?;
             self.current_edit = e;
         }
@@ -1478,7 +1497,7 @@ impl<'a, 'f> Analyzer<'a, 'f> {
                 if self.is_changed(node, "catchClauses") {
                     let indent = self.get_indent(self.start(node));
                     let prefix = self.formatter.prefix(fmt::CATCH_BLOCK, indent);
-                    pos = self.rewrite_node_list_end(node, "catchClauses", pos, &prefix, &prefix, &prefix)?;
+                    pos = self.rewrite_node_list(node, "catchClauses", pos, &prefix, &prefix)?;
                 } else {
                     pos = self.do_visit_prop(node, "catchClauses", pos)?;
                 }

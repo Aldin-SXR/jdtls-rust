@@ -11,8 +11,9 @@ pub const GENERATES_METADATA_FILES_AT_PROJECT_ROOT: &str =
 pub const FS_MODES: [&str; 2] = ["false", "true"];
 
 pub fn set_fs_mode(ws: &mut Workspace, fs_mode: &str) {
-    ws.oracle_java_options
-        .push(format!("-D{GENERATES_METADATA_FILES_AT_PROJECT_ROOT}={fs_mode}"));
+    ws.oracle_java_options.push(format!(
+        "-D{GENERATES_METADATA_FILES_AT_PROJECT_ROOT}={fs_mode}"
+    ));
 }
 
 /// `JLSFsUtils.generatesMetadataFilesAtProjectRoot()`.
@@ -22,7 +23,13 @@ pub fn generates_metadata_files_at_project_root(fs_mode: &str) -> bool {
 
 /// `FileUtil.toPath(project.getFile(rel).getLocationURI())`: the file system
 /// location of a metadata file of the project at `location`.
-pub fn metadata_location(ws: &Workspace, fs_mode: &str, location: &Path, name: &str, rel: &str) -> PathBuf {
+pub fn metadata_location(
+    ws: &Workspace,
+    fs_mode: &str,
+    location: &Path,
+    name: &str,
+    rel: &str,
+) -> PathBuf {
     let at_root = location.join(rel);
     if generates_metadata_files_at_project_root(fs_mode) || at_root.exists() {
         return at_root;

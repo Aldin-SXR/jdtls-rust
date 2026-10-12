@@ -24,12 +24,22 @@ const STATIC_METHODS_INDEX: usize = 7;
 const ENUM_CONSTANTS_INDEX: usize = 8;
 const N_CATEGORIES: usize = 9;
 
-/// Default `outlinesortoption`: `T,SF,SI,SM,F,I,C,M`; enum constants first.
+/// `MembersOrderPreferenceCacheCommon.fillCategoryOffsets`: the `outlinesortoption` order,
+/// `java.memberSortOrder` when it lists every category exactly once, else the default
+/// `T,SF,SI,SM,F,I,C,M`; enum constants always come first.
 fn category_offsets() -> [i32; N_CATEGORIES] {
+    const DEFAULT: &str = "T,SF,SI,SM,F,I,C,M";
+    let configured = crate::features::preferences::get_string("java.memberSortOrder");
+    parse_category_offsets(configured.as_deref().unwrap_or(DEFAULT))
+        .or_else(|| parse_category_offsets(DEFAULT))
+        .expect("the default order is valid")
+}
+
+fn parse_category_offsets(order: &str) -> Option<[i32; N_CATEGORIES]> {
     let mut offsets = [0; N_CATEGORIES];
     let mut i = 1;
-    for token in ["T", "SF", "SI", "SM", "F", "I", "C", "M"] {
-        let index = match token {
+    for token in order.split(',') {
+        let index = match token.trim() {
             "T" => TYPE_INDEX,
             "M" => METHOD_INDEX,
             "F" => FIELDS_INDEX,
@@ -37,13 +47,15 @@ fn category_offsets() -> [i32; N_CATEGORIES] {
             "SF" => STATIC_FIELDS_INDEX,
             "SI" => STATIC_INIT_INDEX,
             "SM" => STATIC_METHODS_INDEX,
-            _ => CONSTRUCTORS_INDEX,
+            "C" => CONSTRUCTORS_INDEX,
+            _ => continue,
         };
         offsets[index] = i;
         i += 1;
     }
-    offsets[ENUM_CONSTANTS_INDEX] = 0;
-    offsets
+    // Every category listed once; a repeated token leaves a category without an offset.
+    let complete = i as usize == N_CATEGORIES && (0..ENUM_CONSTANTS_INDEX).all(|c| offsets[c] != 0);
+    complete.then_some(offsets)
 }
 
 /// Default `org.eclipse.jdt.ui.visibility.order`: `B,V,R,D`.

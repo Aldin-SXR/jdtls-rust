@@ -26,7 +26,7 @@ pub struct SearchSymbolParams {
 
 /// `WorkspaceSymbolHandler.search(query, maxResults, projectName, sourceOnly)`.
 pub async fn search(dispatcher: &Dispatcher, query: Option<&str>, max_results: usize, project_name: Option<&str>, source_only: bool) -> Vec<SymbolInformation> {
-    let mut out = Results::new(max_results);
+    let mut out = Results::new(max_results, dispatcher);
     let Some(query) = query else { return out.items };
     if query.trim().is_empty() {
         return out.items;
@@ -101,15 +101,16 @@ pub async fn search(dispatcher: &Dispatcher, query: Option<&str>, max_results: u
     out.items
 }
 
-struct Results {
+struct Results<'a> {
     items: Vec<SymbolInformation>,
     seen: HashSet<String>,
     max: usize,
+    dispatcher: &'a Dispatcher,
 }
 
-impl Results {
-    fn new(max: usize) -> Self {
-        Results { items: Vec::new(), seen: HashSet::new(), max }
+impl<'a> Results<'a> {
+    fn new(max: usize, dispatcher: &'a Dispatcher) -> Self {
+        Results { items: Vec::new(), seen: HashSet::new(), max, dispatcher }
     }
 
     fn full(&self) -> bool {
@@ -127,7 +128,8 @@ impl Results {
     }
 
     fn add_type(&mut self, t: &TypeEntry, scope: &SearchScope, source_only: bool) {
-        if t.name.is_empty() {
+        let name = t.display_name();
+        if name.is_empty() || t.is_binary() && name.starts_with(|c: char| c.is_ascii_digit()) {
             return;
         }
         let location = match &t.origin {
@@ -153,15 +155,31 @@ impl Results {
                 Location { uri, range: Range::default() }
             }
         };
+        let mut container = t.container();
+        if let TypeOrigin::Binary { class_file, .. } = &t.origin {
+            let mut opened = self.dispatcher.binary_element_info.lock().unwrap_or_else(|e| e.into_inner());
+            // BinaryType.getDeclaringType() consults the binary header only
+            // for an open class file. Before getFlags() opens it, the handle
+            // infers nesting from '$' in its class-file name instead.
+            if !opened.contains(location.uri.as_str()) {
+                if let Some((outer, _)) = class_file.trim_end_matches(".class").rsplit_once('$') {
+                    let local = class_file.split('$').skip(1).any(|part| part.starts_with(|c: char| c.is_ascii_digit()));
+                    container = if local { t.package.clone() }
+                        else if t.package.is_empty() { outer.replace('$', ".") }
+                        else { format!("{}.{}", t.package, outer.replace('$', ".")) };
+                }
+            }
+            opened.insert(location.uri.to_string());
+        }
         let deprecated = t.modifiers & ACC_DEPRECATED != 0;
         #[allow(deprecated)]
         self.push(SymbolInformation {
-            name: t.name.clone(),
+            name: name.to_owned(),
             kind: map_kind(t.modifiers),
             tags: (deprecated && preferences::symbol_tags_supported()).then(|| vec![SymbolTag::DEPRECATED]),
             deprecated: (deprecated && !preferences::symbol_tags_supported()).then_some(true),
             location,
-            container_name: Some(t.container()),
+            container_name: Some(container),
         });
     }
 
@@ -226,7 +244,8 @@ async fn scope(dispatcher: &Dispatcher, ws: &Workspace, project_name: Option<&st
     let mut files: Vec<(String, String)> = dispatcher.store.all_contents().into_iter().collect();
     files.sort();
     for (uri, text) in files {
-        let owner = Url::parse(&uri).ok().and_then(|u| ws.project_for_uri(&u)).map(|p| p.name.clone());
+        let owner = Url::parse(&uri).ok().and_then(|u| dispatcher.store.canonical_source_path(&u))
+            .and_then(|path| ws.project_for_path(&path)).map(|p| p.name.clone());
         let in_scope = match &owner {
             Some(n) => names.contains(n.as_str()),
             None => target.is_none(),

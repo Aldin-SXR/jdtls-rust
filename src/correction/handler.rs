@@ -391,14 +391,23 @@ impl super::LazyChange for IgnoreProblems {
 /// Titles of bridge (legacy Java) code actions that the Rust processors
 /// replace; they are no longer forwarded.
 pub fn is_superseded_legacy_action(title: &str) -> bool {
-    const SUPERSEDED: &[&str] = &["Organize Imports", "Extract method", "Add serialVersionUID field", "Remove unnecessary cast", "Remove redundant superinterface", "Add Javadoc comment", "Add all missing Javadoc tags", "Remove invalid Javadoc tag", "Add return statement", "Inline local variable", "Invert condition", "Invert boolean expression", "Convert to lambda expression", "Convert to anonymous class", "Change type to 'var'", "Sort Members"];
+    const SUPERSEDED: &[&str] = &["Organize Imports", "Extract method", "Add serialVersionUID field", "Remove unnecessary cast", "Remove redundant superinterface", "Add Javadoc comment", "Add all missing Javadoc tags", "Remove invalid Javadoc tag", "Add return statement", "Inline local variable", "Invert condition", "Invert boolean expression", "Convert to lambda expression", "Convert to anonymous class", "Change type to 'var'", "Sort Members", "Change modifiers to final where possible"];
     // Unresolved variables: `UnresolvedElementsSubProcessor.getVariableProposals`.
     const SUPERSEDED_PREFIXES: &[&str] = &["Change 'var' to '", "Add Javadoc @", "Extract to local variable", "Extract to constant '", "Create local variable '", "Create parameter '", "Create field '", "Create constant '"];
     // Unresolved types: `UnresolvedElementsSubProcessor.getTypeProposals`
     // (import-only proposals, NewCUProposal) and `addAddAllMissingImportsProposal`.
-    const SUPERSEDED_TYPE_PREFIXES: &[&str] = &["Create class '", "Create interface '"];
+    const SUPERSEDED_TYPE_PREFIXES: &[&str] = &["Create class '", "Create interface '", "Add constructor '", "Create method '"];
     if SUPERSEDED_TYPE_PREFIXES.iter().any(|p| title.starts_with(p)) {
         return true;
+    }
+    // The bridge's `Change to 'X' (pkg.X)` (similar JRT types, label with the full type name):
+    // `UnresolvedElementsSubProcessor.addSimilarTypeProposals` produces `Change to 'X' (pkg)` itself.
+    if let Some(rest) = title.strip_prefix("Change to '") {
+        if let Some((simple, qualified)) = rest.split_once("' (").and_then(|(s, q)| Some((s, q.strip_suffix(')')?))) {
+            if qualified.ends_with(&format!(".{simple}")) {
+                return true;
+            }
+        }
     }
     SUPERSEDED.contains(&title) || SUPERSEDED_PREFIXES.iter().any(|p| title.starts_with(p)) || title.starts_with("Generate Getter") || title.starts_with("Generate Setter") || title.starts_with("Generate Constructor") || title == "Generate constructor from fields" || title.starts_with("Generate toString()") || title.starts_with("Generate hashCode() and equals()") || title.starts_with("Generate Delegate Methods") || title.starts_with("Override/Implement Methods") || title.starts_with("Cast to '")
 }
@@ -423,9 +432,15 @@ pub async fn resolve(env: &Env<'_>, mut action: CodeAction) -> CodeAction {
     };
     let Some(proposal) = proposal else { return action };
     let mut p = proposal.lock().await;
-    if let Ok(we) = edit::to_workspace_edit(env, &mut p.change).await {
+    let snippets = crate::features::client_caps::workspace_snippet_edit();
+    if let Ok((we, patches)) = edit::to_workspace_edit_with_snippets(env, &mut p.change, snippets).await {
         if edit::has_changes(&we) {
             action.edit = Some(we);
+            if !patches.is_empty() {
+                // Written into the response by `snippet_response::SnippetResponseRewrite`.
+                let values: Vec<Value> = patches.iter().map(super::snippet_edits::SnippetPatch::to_json).collect();
+                action.data = Some(json!({ super::snippet_edits::SNIPPET_DATA_KEY: values }));
+            }
         }
     }
     action

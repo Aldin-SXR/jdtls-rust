@@ -47,8 +47,52 @@ public final class ProjectsManagerTestCommand implements IDelegateCommandHandler
             return projects;
         }
         IProject project = ResourcesPlugin.getWorkspace().getRoot().getProject((String) input.get("project"));
+        if ("writeResource".equals(input.get("api"))) {
+            var file = project.getFile((String) input.get("path"));
+            file.setContents(new java.io.ByteArrayInputStream(((String) input.get("content")).getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                    org.eclipse.core.resources.IResource.FORCE, monitor);
+            JobHelpers.waitForJobsToComplete();
+            return true;
+        }
+        if ("updateProject".equals(input.get("api"))) {
+            manager.updateProject(project, true);
+            JobHelpers.waitForJobsToComplete();
+            return true;
+        }
         if (!project.exists() || !project.hasNature(JavaCore.NATURE_ID)) {
             throw new IllegalArgumentException("Fixture is not a Java project: " + project.getName());
+        }
+        if ("facts".equals(input.get("api"))) {
+            var javaProject = JavaCore.create(project);
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("options", javaProject.getOptions(true));
+            result.put("ownOptions", javaProject.getOptions(false));
+            List<Object> units = new ArrayList<>();
+            for (var fragment : javaProject.getPackageFragments()) {
+                for (var unit : fragment.getCompilationUnits()) {
+                    units.add(Map.of("path", unit.getPath().toString(), "exists", unit.exists(), "workingCopy", unit.isWorkingCopy()));
+                }
+            }
+            result.put("units", units);
+            List<Object> elements = new ArrayList<>();
+            for (var fragment : javaProject.getPackageFragments()) {
+                for (var unit : fragment.getCompilationUnits()) {
+                    collectElements(unit, elements);
+                }
+            }
+            result.put("elements", elements);
+            List<Object> markers = new ArrayList<>();
+            for (var marker : project.findMarkers(null, true, org.eclipse.core.resources.IResource.DEPTH_INFINITE)) {
+                markers.add(Map.of("type", marker.getType(), "attributes", marker.getAttributes(),
+                    "resource", marker.getResource().getFullPath().toString()));
+            }
+            result.put("markers", markers);
+            List<Object> builders = new ArrayList<>();
+            for (var builder : project.getDescription().getBuildSpec()) {
+                builders.add(Map.of("name", builder.getBuilderName(), "full", builder.isBuilding(org.eclipse.core.resources.IncrementalProjectBuilder.FULL_BUILD)));
+            }
+            result.put("builders", builders);
+            return result;
         }
         List<String> original = JavaLanguageServerPlugin.getPreferencesManager().getPreferences().getResourceFilters();
         try {
@@ -81,6 +125,15 @@ public final class ProjectsManagerTestCommand implements IDelegateCommandHandler
             preferences.setResourceFilters(original);
             manager.configureFilters(monitor);
             JobHelpers.waitForJobsToComplete();
+        }
+    }
+
+    private static void collectElements(org.eclipse.jdt.core.IJavaElement element, List<Object> result)
+            throws org.eclipse.jdt.core.JavaModelException {
+        result.add(Map.of("name", element.getElementName(), "kind", element.getElementType(),
+            "handle", element.getHandleIdentifier()));
+        if (element instanceof org.eclipse.jdt.core.IParent parent) {
+            for (var child : parent.getChildren()) collectElements(child, result);
         }
     }
 }

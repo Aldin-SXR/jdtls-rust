@@ -222,6 +222,15 @@ fn launcher(settings: &GradleSettings) -> PathBuf {
 
 /// Run the helper in `mode` and return its JSON output.
 fn run_helper(config: &BuildConfiguration, settings: &GradleSettings, mode: &str) -> Result<String, FetchError> {
+    run_helper_tasks(config, settings, mode, &[])
+}
+
+fn run_helper_tasks(
+    config: &BuildConfiguration,
+    settings: &GradleSettings,
+    mode: &str,
+    tasks: &[&str],
+) -> Result<String, FetchError> {
     let lib = tooling_libs(config).ok_or_else(|| {
         FetchError::Unavailable("no Gradle distribution with the Tooling API is installed".into())
     })?;
@@ -243,6 +252,9 @@ fn run_helper(config: &BuildConfiguration, settings: &GradleSettings, mode: &str
     );
     for a in &config.jvm_arguments {
         request.push_str(&format!("jvmarg={a}\n"));
+    }
+    for t in tasks {
+        request.push_str(&format!("task={t}\n"));
     }
     if let Some(script) =
         super::config::gradle_init_script(settings, super::config::ECLIPSE_PLUGIN_SCRIPT.0)
@@ -341,6 +353,22 @@ pub fn compile(config: &BuildConfiguration, settings: &GradleSettings) -> Result
         tasks: strings(&json["tasks"]),
         stderr: json["stderr"].as_str().unwrap_or("").to_owned(),
     })
+}
+
+/// `connection.newBuild().forTasks(tasks).run()` on the build of `config`
+/// (`ProtobufSupport.runGenerateProtobufTasks`). Returns the failure message.
+pub fn run_tasks(
+    config: &BuildConfiguration,
+    settings: &GradleSettings,
+    tasks: &[&str],
+) -> Result<Option<String>, FetchError> {
+    let text = run_helper_tasks(config, settings, "tasks", tasks)?;
+    let json: Value = serde_json::from_str(&text)
+        .map_err(|e| FetchError::Unavailable(format!("invalid Gradle output: {e}")))?;
+    if let Some(error) = json["error"].as_str().filter(|_| json.get("tasks").is_none()) {
+        return Err(FetchError::Failed { message: error.to_owned(), causes: Vec::new() });
+    }
+    Ok(json["error"].as_str().map(str::to_owned))
 }
 
 fn parse(text: &str) -> Result<GradleModel, FetchError> {

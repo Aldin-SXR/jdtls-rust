@@ -120,6 +120,20 @@ pub async fn resolve(env: &Env, mut item: Item) -> tower_lsp::jsonrpc::Result<It
             proposal = r.clone();
         }
     }
+    if matches!(proposal.kind, kind::MODULE_REF | kind::MODULE_DECLARATION) {
+        if let Some(element) = module_element(env, &ctx, &proposal).await {
+            let project = env.dispatcher.workspace.read().unwrap_or_else(|error| error.into_inner())
+                .project_for_uri(&uri).map(|project| project.name.clone())
+                .unwrap_or_else(|| crate::project::DEFAULT_PROJECT_NAME.into());
+            let config = env.config.read().await;
+            if let Some(documentation) = hover::completion_documentation(&env.dispatcher, &config, &project, &element, client.documentation_markdown).await {
+                item.documentation = Some(if client.documentation_markdown {
+                    Documentation::MarkupContent(MarkupContent { kind: MarkupKind::Markdown, value: documentation })
+                } else { Documentation::String(documentation) });
+            }
+        }
+        return Ok(item);
+    }
     let Some(mut query) = member_query(&proposal) else { return Ok(item) };
     query["op"] = json!("memberElement");
     let ws = env.dispatcher.workspace.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -184,8 +198,7 @@ fn member_query(p: &Proposal) -> Option<Value> {
         return Some(json!({ "type": fqn }));
     }
     if p.kind == kind::MODULE_REF || p.kind == kind::MODULE_DECLARATION {
-        // IJavaProject.findModule + module Javadoc: not supported by the
-        // bridge's hover element data yet.
+        // Module documentation is resolved from its declaration above.
         return None;
     }
     let decl = p.declaration_signature.as_deref()?;
@@ -206,4 +219,105 @@ fn member_query(p: &Proposal) -> Option<Value> {
     }
     let _ = have_binding;
     Some(json!({ "type": type_name, "name": name, "params": params }))
+}
+
+/// Source attachments of modular libraries contain their module declaration.
+/// JDT parses its documentation; the normal Rust Javadoc renderer shapes the result.
+async fn module_element(
+    env: &Env,
+    context: &crate::analysis::dispatcher::RequestContext,
+    proposal: &Proposal,
+) -> Option<Element> {
+    let name = proposal
+        .declaration_signature
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            proposal
+                .completion
+                .as_deref()
+                .filter(|name| !name.is_empty())
+        })?;
+    let workspace = env
+        .dispatcher
+        .workspace
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    let attachments = crate::features::navigation::source_attachments(&workspace);
+    let mut sources: Vec<(String, String)> = context
+        .files
+        .iter()
+        .filter(|(uri, _)| uri.ends_with("/module-info.java"))
+        .map(|(uri, source)| (uri.clone(), source.clone()))
+        .collect();
+    let mut visited = std::collections::HashSet::new();
+    for attachment in attachments
+        .values()
+        .filter(|attachment| visited.insert(attachment.to_string()))
+    {
+        let path = std::path::Path::new(attachment);
+        for entry in [
+            format!("{name}/module-info.java"),
+            "module-info.java".into(),
+        ] {
+            let bytes = if path.is_dir() {
+                std::fs::read(path.join(&entry)).ok()
+            } else {
+                crate::project::maven_identifiers::read_zip_entry(path, &entry)
+            };
+            if let Some(source) = bytes.and_then(|bytes| String::from_utf8(bytes).ok()) {
+                sources.push((format!("jdt-module:/{name}/module-info.java"), source));
+            }
+        }
+    }
+    for (uri, source) in sources {
+        let mut context = context.clone();
+        context.files.insert(uri.clone(), source.clone());
+        let answer = env
+            .dispatcher
+            .code_assist(
+                &context,
+                &uri,
+                0,
+                json!({"op":"moduleElement", "module":name, "sourceAttachments":attachments}),
+            )
+            .await
+            .ok()?;
+        if answer["status"] == "ok" {
+            let mut element = answer["element"].clone();
+            if element["javadoc"].is_null() {
+                let byte_offset = |offset: u64| {
+                    source
+                        .char_indices()
+                        .scan(0u64, |units, (byte, character)| {
+                            let start = *units;
+                            *units += character.len_utf16() as u64;
+                            Some((start, byte))
+                        })
+                        .find(|(units, _)| *units >= offset)
+                        .map(|(_, byte)| byte)
+                        .unwrap_or(source.len())
+                };
+                let start = element["sourceStart"].as_u64().map(byte_offset)?;
+                if let Some(comment) =
+                    element["javadocComments"]
+                        .as_array()?
+                        .iter()
+                        .rev()
+                        .find(|comment| {
+                            comment["start"].as_u64().map(byte_offset) == Some(start)
+                                || comment["end"].as_u64().is_some_and(|end| {
+                                    let end = byte_offset(end);
+                                    end <= start && source[end..start].trim().is_empty()
+                                })
+                        })
+                {
+                    element["javadoc"] = comment["doc"].clone();
+                }
+            }
+            return serde_json::from_value(element).ok();
+        }
+    }
+    None
 }

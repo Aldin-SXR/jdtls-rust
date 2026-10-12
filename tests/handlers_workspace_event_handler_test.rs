@@ -32,7 +32,6 @@ fn assert_ends_with(target: &str, suffix: &str) {
 }
 
 #[test]
-#[ignore = "writes no class files: the server has no Java builder output folder (jdt.ls 1.58.0 does not rewrite Foo.class after the watched-file event over LSP either)"]
 fn test_change_working_copy() {
     let mut ws = Workspace::new();
     ws.import_projects(&["eclipse/hello"]);

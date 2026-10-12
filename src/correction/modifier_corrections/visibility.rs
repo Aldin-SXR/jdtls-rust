@@ -18,7 +18,7 @@ pub(crate) struct Units {
 impl Units {
     pub(crate) async fn load(env: &Env<'_>, uri: &str) -> Units {
         let files = match tower_lsp::lsp_types::Url::parse(uri) {
-            Ok(u) => env.dispatcher.context_for(Some(&u)).await.files.into_keys().collect(),
+            Ok(u) => env.dispatcher.context_for(Some(&u)).await.files.keys().cloned().collect(),
             Err(_) => Vec::new(),
         };
         Units { files }

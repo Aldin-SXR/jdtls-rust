@@ -42,16 +42,15 @@ pub fn import(
                 .filter(|p| !p.has_nature(super::GRADLE_NATURE))
                 .map(|p| &p.location)
                 .collect();
-            let dirs: Vec<PathBuf> = files
+            let files: Vec<&PathBuf> = files
                 .iter()
-                .filter(|f| {
-                    f.file_name()
-                        .is_some_and(|n| BUILD_FILES.contains(&n.to_string_lossy().as_ref()))
-                })
-                .filter_map(|f| f.parent().map(Path::to_path_buf))
-                .filter(|d| !non_gradle.iter().any(|p| *p == d))
+                .filter(|f| f.parent().is_none_or(|d| !non_gradle.iter().any(|p| *p == d)))
                 .collect();
-            eliminate_nested_paths(dirs)
+            super::importer_paths::find_project_path_by_configuration_name(
+                &files,
+                BUILD_FILES,
+                false,
+            )
         }
         None => {
             let mut detector = FileDetector::new(root, BUILD_FILES)
@@ -77,16 +76,78 @@ pub fn import(
     out
 }
 
-/// `AbstractProjectImporter.eliminateNestedPaths`.
-fn eliminate_nested_paths(mut dirs: Vec<PathBuf>) -> Vec<PathBuf> {
-    dirs.sort_by_key(|d| d.components().count());
-    let mut out: Vec<PathBuf> = Vec::new();
-    for d in dirs {
-        if !out.iter().any(|o| d.starts_with(o)) {
-            out.push(d);
+/// `GradleBuild.withConnection(c -> c.newBuild().forTasks(tasks).run())` on
+/// the Gradle build rooted at `root`. `Ok(Some(message))` is a failing build.
+pub fn run_tasks(
+    root: &Path,
+    settings: &ImportSettings,
+    tasks: &[&str],
+) -> Result<Option<String>, model::FetchError> {
+    let mut config = config::get_build_configuration(root, &settings.gradle);
+    infer_gradle_java_home(&mut config, settings);
+    model::run_tasks(&config, &settings.gradle, tasks)
+}
+
+/// `GradleProjectImporter.upgradeGradleVersion`: point the wrapper of the build of the project at
+/// `project_uri` to `gradle_version` and run the `wrapper` task. Returns the absolute path of
+/// `gradle-wrapper.properties`; `None` when it can't be read or written.
+pub fn upgrade_gradle_version(ws: &Workspace, settings: &ImportSettings, project_uri: &str, gradle_version: &str) -> Option<String> {
+    let new_url = format!("https://services.gradle.org/distributions/gradle-{gradle_version}-bin.zip");
+    let url = url::Url::parse(project_uri).ok();
+    let project_folder = url.as_ref().and_then(crate::project::uri_to_path);
+    let project = url.as_ref().and_then(|u| ws.project_for_uri(u)).filter(|p| p.has_nature(super::GRADLE_NATURE));
+    let folder = match (&project, project_folder) {
+        (Some(project), _) => build_root(project),
+        (None, Some(folder)) => folder,
+        (None, None) => return None,
+    };
+    let properties_file = folder.join("gradle/wrapper/gradle-wrapper.properties");
+    let value_line = format!("distributionUrl={}", new_url.replace(':', "\\:"));
+    let content = if properties_file.exists() {
+        // `Properties.load` + `setProperty` + `store`: the other entries stay, the URL changes.
+        let text = std::fs::read_to_string(&properties_file).ok()?;
+        let mut replaced = false;
+        let mut lines: Vec<String> = text
+            .lines()
+            .map(|line| {
+                if line.trim_start().starts_with("distributionUrl") && !line.trim_start().starts_with('#') {
+                    replaced = true;
+                    value_line.clone()
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect();
+        if !replaced {
+            lines.push(value_line);
         }
+        lines.join("\n") + "\n"
+    } else {
+        std::fs::create_dir_all(properties_file.parent()?).ok()?;
+        format!(
+            "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\n{value_line}\nzipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n"
+        )
+    };
+    std::fs::write(&properties_file, content).ok()?;
+    // The `wrapper` task refreshes the wrapper scripts and jar; its failure is ignored.
+    if let Err(e) = run_tasks(&folder, settings, &["wrapper"]) {
+        tracing::warn!("gradle wrapper task failed in {}: {e}", folder.display());
     }
-    out
+    Some(properties_file.to_string_lossy().into_owned())
+}
+
+/// The root directory of the Gradle build that `project` belongs to
+/// (`GradleCore.getWorkspace().getBuild(project)`): the project itself, or
+/// the `connection.project.dir` of its Buildship preferences.
+pub fn build_root(project: &Project) -> PathBuf {
+    let prefs = metadata::resolve(&project.location, &project.name, ".settings/org.eclipse.buildship.core.prefs");
+    let dir = super::prefs::read_properties(&prefs)
+        .and_then(|p| p.get("connection.project.dir").cloned())
+        .filter(|d| !d.is_empty());
+    match dir {
+        Some(rel) => super::canonicalize_lenient(&project.location.join(rel)),
+        None => project.location.clone(),
+    }
 }
 
 /// `GradleProjectImporter.inferGradleJavaHome`: a Gradle that cannot run on

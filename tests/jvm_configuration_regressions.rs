@@ -37,8 +37,13 @@ fn execution_environments_select_separate_project_vms() {
     }
     let current = runtime(&native, true);
     let current_environment = current["name"].as_str().unwrap().to_owned();
+    let alternate_environment = if current_environment == "JavaSE-21" {
+        "JavaSE-17"
+    } else {
+        "JavaSE-21"
+    };
     let mut roots = Vec::new();
-    for (name, environment) in [("Java21", "JavaSE-21"), ("Current", &current_environment)] {
+    for (name, environment) in [("Alternate", alternate_environment), ("Current", &current_environment)] {
         let options = [(
             SOURCE.to_owned(),
             environment.strip_prefix("JavaSE-").unwrap().to_owned(),
@@ -55,7 +60,7 @@ fn execution_environments_select_separate_project_vms() {
         roots.push(root);
     }
     ws.settings =
-        json!({"java.configuration.runtimes":[current,{"name":"JavaSE-21","path":alternate}]});
+        json!({"java.configuration.runtimes":[current,{"name":alternate_environment,"path":alternate}]});
     assert_eq!(alternate, selected_home(&mut ws, &roots[0]));
     assert_eq!(native, selected_home(&mut ws, &roots[1]));
     for root in roots {
@@ -108,7 +113,18 @@ fn selected_native_runtime_compiles_and_offers_imports_in_virtual_documents() {
             .iter()
             .find(|a| a["title"] == "Import 'ArrayList' (java.util)")
             .unwrap_or_else(|| panic!("{scheme}: {actions:#?}"));
-        let corrected = apply_edits(source, action["edit"]["changes"][&uri].as_array().unwrap());
+        // The harness client resolves the edit lazily (resolveSupport "edit"), as jdt.ls does.
+        let resolved = ws.request("codeAction/resolve", action.clone());
+        let edits = resolved["edit"]["changes"][&uri]
+            .as_array()
+            .or_else(|| {
+                resolved["edit"]["documentChanges"]
+                    .as_array()
+                    .and_then(|d| d.iter().find(|d| d["textDocument"]["uri"] == uri.as_str()))
+                    .and_then(|d| d["edits"].as_array())
+            })
+            .unwrap_or_else(|| panic!("{scheme}: {resolved:#?}"));
+        let corrected = apply_edits(source, edits);
         assert!(
             corrected.contains("import java.util.ArrayList;"),
             "{corrected}"

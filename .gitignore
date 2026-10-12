@@ -6,3 +6,16 @@
 .DS_Store
 /.oracle/
 /.claude/
+
+# Local benchmark evidence and superseded performance write-ups.
+# Keep these files on disk; publish the consolidated report and result snapshot.
+/benchmark-results/
+/docs/PERFORMANCE_*_2026-10-11.md
+/PROGRESS.md
+/docs/WEB_TESTING.md
+/scripts/__pycache__/
+
+# Local differential probes; keep regression tests and their fixtures tracked.
+/tests/*_scratch.rs
+/tests/extra_convert_local_to_field_probe.rs
+/tests/extra_extract_interface_probe.rs

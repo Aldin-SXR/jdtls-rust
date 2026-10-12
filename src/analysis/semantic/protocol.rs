@@ -2,6 +2,7 @@
 //! Each request/response is a single JSON line on stdin/stdout.
 
 use serde::{Deserialize, Serialize};
+use super::source_files::SourceFiles;
 use std::collections::{BTreeMap, HashMap};
 
 // ─── Requests (Rust → Java) ─────────────────────────────────────────────────
@@ -15,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 pub enum BridgeRequest {
     Compile {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -31,10 +32,12 @@ pub enum BridgeRequest {
         expected_packages: HashMap<String, String>,
         /// Return annotation processor output to the workspace builder.
         collect_generated_sources: bool,
+        /// Return compiled bytecode to the saved-file builder.
+        collect_class_files: bool,
     },
     Complete {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -50,7 +53,7 @@ pub enum BridgeRequest {
     /// Resolved DOM + bindings of one unit (`AstBindingsService`).
     AstBindings {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -64,7 +67,7 @@ pub enum BridgeRequest {
     /// Element data for hover (`HoverService.hoverInfo`).
     HoverInfo {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -81,7 +84,7 @@ pub enum BridgeRequest {
     },
     Navigate {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -92,7 +95,7 @@ pub enum BridgeRequest {
     },
     FindReferences {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -102,7 +105,7 @@ pub enum BridgeRequest {
     },
     CodeAction {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -117,7 +120,7 @@ pub enum BridgeRequest {
     /// fallback of `SignatureHelpHandler`), with their candidate methods.
     SignatureHelpData {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -132,7 +135,7 @@ pub enum BridgeRequest {
     /// The element at `offset` (rename and prepareRename selection).
     RenameTarget {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -147,7 +150,7 @@ pub enum BridgeRequest {
     /// binding resolution.
     RenameOccurrences {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -159,7 +162,7 @@ pub enum BridgeRequest {
     },
     OrganizeImports {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -184,7 +187,7 @@ pub enum BridgeRequest {
     },
     InlayHints {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -199,7 +202,7 @@ pub enum BridgeRequest {
     },
     CodeLens {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -208,7 +211,7 @@ pub enum BridgeRequest {
     },
     TypeHierarchyPrepare {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -218,7 +221,7 @@ pub enum BridgeRequest {
     },
     TypeHierarchySupertypes {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -228,7 +231,7 @@ pub enum BridgeRequest {
     },
     TypeHierarchySubtypes {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -237,7 +240,7 @@ pub enum BridgeRequest {
     },
     CallHierarchyPrepare {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -247,7 +250,7 @@ pub enum BridgeRequest {
     },
     CallHierarchyIncoming {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -257,7 +260,7 @@ pub enum BridgeRequest {
     },
     CallHierarchyOutgoing {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -269,7 +272,7 @@ pub enum BridgeRequest {
     #[serde(rename_all = "camelCase")]
     NavData {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -291,12 +294,17 @@ pub enum BridgeRequest {
         /// references: library roots in search order ("jrt" = the JDK).
         #[serde(skip_serializing_if = "Option::is_none")]
         libraries: Option<Vec<String>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        search_classpath: Option<Vec<String>>,
         /// references: library roots already searched for another project.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         skip_libraries: Vec<String>,
         /// referencesByKeys: "<includeDeclaration>|<binding key>".
         #[serde(skip_serializing_if = "Vec::is_empty")]
         search_keys: Vec<String>,
+        /// Observable runtime modules selected by the Rust project model.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        system_modules: Option<Vec<String>>,
     },
     /// `java/classFileContents`: attached source or decompiled content.
     #[serde(rename_all = "camelCase")]
@@ -311,7 +319,7 @@ pub enum BridgeRequest {
     #[serde(rename_all = "camelCase")]
     ClassFileInfo {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         fqn: String,
@@ -320,7 +328,7 @@ pub enum BridgeRequest {
     /// the query shapes live in `features::semantic`.
     SemanticSearch {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -331,7 +339,7 @@ pub enum BridgeRequest {
     /// `query.op` selects the operation, shapes live in `features::completion`.
     CodeAssist {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -359,7 +367,7 @@ pub enum BridgeRequest {
     /// `data` is the cache key the bridge keeps the AST under.
     SemanticAst {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -367,6 +375,10 @@ pub enum BridgeRequest {
         uri: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         data: Option<String>,
+        /// Only the unit's own member data and the hierarchies it names
+        /// (`semantic_ast::fetch_shallow`).
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        shallow: bool,
     },
     /// Several `CodeFormatter.format` calls with one option map.
     FormatBatch {
@@ -379,7 +391,7 @@ pub enum BridgeRequest {
     /// Compile and return the named class files (binary names, `/`-separated).
     CompiledClasses {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -389,7 +401,7 @@ pub enum BridgeRequest {
     /// `ModuleUtil.getReferencedModules`: the modules of the library types the sources use.
     ReferencedModules {
         id: u64,
-        files: HashMap<String, String>,
+        files: SourceFiles,
         classpath: Vec<String>,
         source_level: String,
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -431,6 +443,8 @@ pub enum BridgeResponse {
         items: Vec<BridgeDiagnostic>,
         #[serde(default)]
         generated_sources: BTreeMap<String, String>,
+        #[serde(default)]
+        class_files: BTreeMap<String, BTreeMap<String, String>>,
     },
     Completions {
         id: u64,
@@ -531,6 +545,10 @@ pub enum BridgeResponse {
         scanned_libraries: Option<Vec<String>>,
         #[serde(default)]
         source_elements: bool,
+        #[serde(default)]
+        source_outlines: std::collections::HashMap<String, serde_json::Value>,
+        #[serde(default)]
+        binary_source_types: std::collections::HashMap<String, serde_json::Value>,
     },
     ClassFileContents {
         id: u64,
@@ -588,6 +606,46 @@ pub enum BridgeResponse {
         id: u64,
         message: String,
     },
+}
+
+/// [`BridgeResponse::NavData`] as a type of its own. A response is a tagged
+/// enum, which is read into a generic tree first and from that into its
+/// variant; the answer of a library search is 150 MB, and its tag comes last.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NavDataAnswer {
+    id: u64,
+    locations: Vec<RawLocation>,
+    #[serde(default)]
+    null_result: bool,
+    #[serde(default)]
+    search_keys: Option<Vec<String>>,
+    #[serde(default)]
+    scanned_libraries: Option<Vec<String>>,
+    #[serde(default)]
+    source_elements: bool,
+    #[serde(default)]
+    source_outlines: std::collections::HashMap<String, serde_json::Value>,
+    #[serde(default)]
+    binary_source_types: std::collections::HashMap<String, serde_json::Value>,
+}
+
+impl NavDataAnswer {
+    /// The answer in `line` when `line` is a large `navData` response.
+    pub fn read(line: &str) -> Option<serde_json::Result<BridgeResponse>> {
+        (line.len() >= 1 << 20 && line.ends_with(r#""method":"navData"}"#)).then(|| {
+            serde_json::from_str::<NavDataAnswer>(line).map(|answer| BridgeResponse::NavData {
+                id: answer.id,
+                locations: answer.locations,
+                null_result: answer.null_result,
+                search_keys: answer.search_keys,
+                scanned_libraries: answer.scanned_libraries,
+                source_elements: answer.source_elements,
+                source_outlines: answer.source_outlines,
+                binary_source_types: answer.binary_source_types,
+            })
+        })
+    }
 }
 
 impl BridgeResponse {
@@ -915,6 +973,14 @@ pub struct BridgeCallHierarchyOutgoingCall {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawLocation {
+    #[serde(default)]
+    pub binary_class_facts: Option<serde_json::Value>,
+    #[serde(default)]
+    pub binary_member: Option<serde_json::Value>,
+    #[serde(default)]
+    pub binary_source_identity: Option<String>,
+    #[serde(default)]
+    pub binary_range_unavailable: bool,
     pub uri: Option<String>,
     pub class_file: Option<crate::classfile::ClassFileDesc>,
     pub start_line: u32,
@@ -927,6 +993,48 @@ pub struct RawLocation {
     /// `superImplementation`: declaring type and name of the overridden method.
     #[serde(default)]
     pub display_name: Option<String>,
+    #[serde(default)]
+    pub syntax_ancestors: Vec<RawSyntaxAncestor>,
+    #[serde(default)]
+    pub start_offset: usize,
+    #[serde(default)]
+    pub compiler_node_end: Option<usize>,
+    #[serde(default)]
+    pub javadoc: bool,
+    #[serde(default, rename = "defaultConstructor")]
+    pub default_constructor: bool,
+    #[serde(default, rename = "searchIndex")]
+    pub search_index: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct RawSyntaxAncestor {
+    pub kind: String,
+    pub start: usize,
+    #[serde(default, rename = "nameStart")]
+    pub name_start: Option<usize>,
+    #[serde(default, rename = "compilerBits")]
+    pub compiler_bits: i32,
+    #[serde(default, rename = "bodyStart")]
+    pub body_start: Option<usize>,
+    #[serde(default, rename = "headerEnd")]
+    pub header_end: Option<usize>,
+    #[serde(default, rename = "typeEnd")]
+    pub type_end: Option<usize>,
+    #[serde(default, rename = "clinitStart")]
+    pub clinit_start: Option<usize>,
+    #[serde(default, rename = "clinitEnd")]
+    pub clinit_end: Option<usize>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub constructor: bool,
+    #[serde(default)]
+    pub parameters: Vec<String>,
+    #[serde(default, rename = "binaryName")]
+    pub binary_name: Option<String>,
+    #[serde(default)]
+    pub anonymous: bool,
 }
 
 /// An element selected for rename (`RenameBindingService.Element`).
@@ -946,6 +1054,7 @@ pub struct BridgeRenameElement {
     pub is_static: bool,
     pub is_private: bool,
     pub record_component: bool,
+    pub synthetic_record_method: bool,
     pub top_level: bool,
     pub declaring_type_key: Option<String>,
     pub declaring_type_name: Option<String>,
@@ -968,6 +1077,8 @@ pub struct BridgeRenameOccurrence {
     /// decl, ref, constructorName, packageDecl, import
     pub role: Option<String>,
     pub declaring_type_key: Option<String>,
+    /// Full containing package, including subpackages of a selected prefix.
+    pub package_name: Option<String>,
     pub param_count: i32,
 }
 
@@ -982,6 +1093,8 @@ pub struct BridgeRenameFile {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BridgeRenameMethod {
+    #[serde(default)]
+    pub overrides: Vec<String>,
     pub key: String,
     pub name: Option<String>,
     pub declaring_type_key: Option<String>,

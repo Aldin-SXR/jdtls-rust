@@ -209,3 +209,96 @@ impl LazyChange for AddNeededSuppressWarnings {
         Ok(vec![CuChange::rewrite(rw)])
     }
 }
+
+/// `CompilerOptions.warningTokens` (`CorrectionEngine.getAllWarningTokens`).
+const ALL_WARNING_TOKENS: &[&str] = &[
+    "all", "boxing", "cast", "dep-ann", "deprecation", "exports", "fallthrough", "finally", "hiding", "incomplete-switch", "javadoc", "module", "nls", "null", "rawtypes", "removal", "resource",
+    "restriction", "serial", "static-access", "static-method", "super", "synthetic-access", "sync-override", "unchecked", "unlikely-arg-type", "unqualified-field-access", "unused", "preview",
+];
+
+/// `StringLiteral.getLiteralValue()` for the simple escape-free tokens a `@SuppressWarnings` holds.
+fn literal_value(node: Node<'_>) -> String {
+    let escaped = node.simple("escapedValue").unwrap_or("");
+    escaped.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(escaped).to_owned()
+}
+
+/// `SuppressWarningsBaseSubProcessor.getUnknownSuppressWarningProposals`.
+pub fn unknown_suppress_warning_proposals(ctx: &Context, problem: &ProblemLocation, proposals: &mut Vec<Proposal>) {
+    let Some(covering) = ctx.covering_node() else { return };
+    if !covering.is(NodeKind::StringLiteral) {
+        return;
+    }
+    let value = literal_value(covering);
+    for curr in ALL_WARNING_TOKENS {
+        if super::unresolved_elements::is_similar_name(&value, curr) {
+            let mut rw = ASTRewrite::new(ctx.ast.clone());
+            let literal = new_string_literal(&mut rw, curr);
+            rw.replace(RNode::Orig(covering.id), Some(literal));
+            let label = messages::format(messages::correction("SuppressWarningsSubProcessor_fix_suppress_token_label"), &[curr]);
+            proposals.push(Proposal::new(label, kind::QUICK_FIX, 5, Change::Cu(vec![CuChange::rewrite(rw)])));
+        }
+    }
+    remove_unused_suppress_warning_proposals(ctx, problem, proposals);
+}
+
+/// `RemoveUnneededSuppressWarningsOperation.rewriteAST` for the literals at `locations`.
+fn remove_tokens_change(ctx: &Context, locations: &[(usize, usize)]) -> Proposal {
+    let mut rw = ASTRewrite::new(ctx.ast.clone());
+    for (offset, length) in locations {
+        let Some(mut covering) = NodeFinder::new(ctx.ast().root(), *offset, *length).covering else { continue };
+        if !covering.is(NodeKind::StringLiteral) {
+            continue;
+        }
+        if let Some(pair) = covering.parent().filter(|p| p.is(NodeKind::MemberValuePair)) {
+            covering = pair;
+        }
+        let Some(parent) = covering.parent() else { continue };
+        match parent.kind() {
+            NodeKind::SingleMemberAnnotation => rw.remove(RNode::Orig(parent.id)),
+            NodeKind::NormalAnnotation => {
+                if parent.list("values").len() == 1 {
+                    rw.remove(RNode::Orig(parent.id));
+                } else {
+                    rw.remove(RNode::Orig(covering.id));
+                }
+            }
+            NodeKind::ArrayInitializer => rw.remove(RNode::Orig(covering.id)),
+            _ => {}
+        }
+    }
+    Proposal::new("", kind::QUICK_FIX, 5, Change::Cu(vec![CuChange::rewrite(rw)]))
+}
+
+/// `SuppressWarningsBaseSubProcessor.getRemoveUnusedSuppressWarningProposals`.
+pub fn remove_unused_suppress_warning_proposals(ctx: &Context, problem: &ProblemLocation, proposals: &mut Vec<Proposal>) {
+    let ast = ctx.ast();
+    let Some(literal) = problem.covering_node(ast).filter(|n| n.is(NodeKind::StringLiteral)) else { return };
+    let holder = literal.parent().filter(|p| p.is(NodeKind::MemberValuePair)).unwrap_or(literal);
+    let Some(parent) = holder.parent() else { return };
+    if !matches!(parent.kind(), NodeKind::SingleMemberAnnotation | NodeKind::NormalAnnotation | NodeKind::ArrayInitializer) {
+        return;
+    }
+    // `UnusedSuppressWarningsFixCore.createFix`
+    let token = literal_value(literal);
+    let mut single = remove_tokens_change(ctx, &[(problem.offset, problem.length)]);
+    single.name = messages::format(messages::correction("SuppressWarningsSubProcessor_remove_annotation_label"), &[&token]);
+    proposals.push(single);
+    // `UnusedSuppressWarningsFixCore.createAllFix(root, null)`: every `UnusedWarningToken` problem.
+    let mut locations = Vec::new();
+    let mut tokens = BTreeSet::new();
+    for p in &ast.problems {
+        if p.id != crate::semantic_ast::problem::UnusedWarningToken {
+            continue;
+        }
+        let (offset, length) = (p.source_start.max(0) as usize, (p.source_end - p.source_start + 1).max(0) as usize);
+        if let Some(node) = NodeFinder::new(ast.root(), offset, length).covering.filter(|n| n.is(NodeKind::StringLiteral)) {
+            tokens.insert(literal_value(node));
+            locations.push((offset, length));
+        }
+    }
+    if locations.len() > 1 && tokens.len() > 1 {
+        let mut all = remove_tokens_change(ctx, &locations);
+        all.name = messages::correction("SuppressWarningsSubProcessor_remove_any_unused_annotations_label").to_owned();
+        proposals.push(all);
+    }
+}

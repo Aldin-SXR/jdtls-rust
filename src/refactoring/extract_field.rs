@@ -407,6 +407,8 @@ impl ExtractField {
                 if should_insert_temp_initialization(constructor) {
                     let Some(body) = constructor.child("body") else { continue };
                     let statement = self.create_new_assignment_statement(cu);
+                    // `ListRewrite.insertLast` binds the node to the previous element.
+                    cu.rewrite.set_insert_bound_to_previous(statement);
                     cu.rewrite.list_insert_last(RNode::Orig(body.id), "statements", statement);
                 }
             }
@@ -423,6 +425,8 @@ impl ExtractField {
             Some(last) => last as i32 + 1,
         };
         let declaration = self.create_new_field_declaration(cu);
+        // `ListRewrite.insertAt`: a field declaration is bound to the previous element.
+        cu.rewrite.set_insert_bound_to_previous(declaration);
         cu.rewrite.list_insert_at(RNode::Orig(parent.id), "bodyDeclarations", declaration, insert_index);
     }
 

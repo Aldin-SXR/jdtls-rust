@@ -222,6 +222,10 @@ pub struct ASTRewrite {
     no_comment_ranges: bool,
     /// Original nodes passed to `track(node)`.
     tracked: HashSet<NodeId>,
+    /// New nodes passed to `track(node)`.
+    tracked_new: HashSet<u32>,
+    /// `LinkedCorrectionProposalCore.getLinkedProposalModel()` of the proposal that owns this rewrite.
+    pub linked: Option<crate::correction::snippet_edits::LinkedModel>,
     /// `ListRewrite.createMoveTarget(first, last, replacingNode)` ranges
     /// (`RewriteEventStore.NodeRangeInfo`); range `k` is represented by the
     /// synthetic internal placeholder node `NodeId(ast.node_count() + k)`.
@@ -251,8 +255,25 @@ impl ASTRewrite {
             source_ranges: std::collections::HashMap::new(),
             no_comment_ranges: false,
             tracked: HashSet::new(),
+            tracked_new: HashSet::new(),
+            linked: None,
             range_copies: Vec::new(),
         }
+    }
+
+    /// `ASTRewrite.track(node)` for an original or a new node.
+    pub fn track_node(&mut self, node: RNode) {
+        match node {
+            RNode::Orig(id) => self.track(id),
+            RNode::New(i) => {
+                self.tracked_new.insert(i);
+            }
+        }
+    }
+
+    /// Whether `track(node)` was called for the new node `index`.
+    pub fn is_tracked_new(&self, index: u32) -> bool {
+        self.tracked_new.contains(&index)
     }
 
     /// `ASTRewrite.track(node)` for an original node: the analyzer marks its
@@ -935,6 +956,14 @@ impl ASTRewrite {
             NodeKind::ParameterizedType => {
                 let w = self.new_node(NodeKind::WildcardType);
                 self.put_list(n, "typeArguments", vec![w]);
+            }
+            NodeKind::EnhancedForStatement => {
+                // `EnhancedForStatement()` creates its parameter lazily as a `SingleVariableDeclaration`
+                // (`int MISSING`), so the placeholder flattens to a statement the formatter can parse.
+                let parameter = self.new_node(NodeKind::SingleVariableDeclaration);
+                let int_type = self.new_primitive_type("int");
+                self.put_child(parameter, "type", int_type);
+                self.put_child(n, "parameter", parameter);
             }
             NodeKind::Modifier => {
                 self.put_simple(n, "keyword", "abstract");

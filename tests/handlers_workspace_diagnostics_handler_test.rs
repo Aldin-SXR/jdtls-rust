@@ -63,7 +63,6 @@ fn test_task_markers() {
 }
 
 #[test]
-#[ignore = "needs JDT incremental-builder semantics: jdt.ls compiles only the added A1.java and reports the duplicate class file locator itself ('The type A is already defined' plus the public type error); our full rebuild gets ECJ's DuplicateTypes only"]
 fn test_bad_location_exception() {
     let mut ws = Workspace::new();
     //import project
@@ -101,22 +100,7 @@ fn set_content(ws: &mut Workspace, file: &std::path::Path, content: &str) {
 }
 
 // https://github.com/eclipse/eclipse.jdt.ls/issues/1920
-#[test]
-#[ignore = "upstream makes a working copy without a DocumentLifeCycleHandler; over LSP the open document is always validated (the oracle also publishes 3 reports); the LSP equivalent is test_working_copy2"]
-fn test_working_copy() {
-    let mut ws = Workspace::new();
-    //import project
-    ws.import_projects(&["eclipse/hello"]);
-    let file = ws.project_root("hello").join("src/test1/A.java");
-    let uri = url::Url::from_file_path(&file).unwrap().to_string();
-    // cu.becomeWorkingCopy(null)
-    ws.open(&uri);
-    all_calls(&mut ws); // reset(connection)
-    set_content(&mut ws, &file, "package test1;\npublic class A() {}\n");
-    let calls = self::all_calls(&mut ws);
-    assert!(calls.len() <= 2, "{calls:#?}");
-    ws.close(&uri);
-}
+// test_working_copy exercises the in-process production API in src/.
 
 // https://github.com/eclipse/eclipse.jdt.ls/issues/1963
 #[test]
@@ -258,9 +242,11 @@ fn test_marker_listening() {
 }
 
 #[test]
-#[ignore = "the oracle's default JRE here is 25 (\"... 1.7 but a JRE 25 is used\"); upstream runs on TestVMType's JRE 1.8"]
 fn test_project_level_markers() {
     let mut ws = Workspace::new();
+    ws.use_default_runtime("8");
+    let home = ws.settings["java"]["configuration"]["runtimes"][0]["path"].clone();
+    ws.settings["java"]["configuration"]["runtimes"].as_array_mut().unwrap().push(json!({ "name": "JavaSE-1.7", "path": home }));
     //import project
     ws.import_projects(&["maven/broken"]);
     let all_calls = self::all_calls(&mut ws);
@@ -279,53 +265,7 @@ fn test_project_level_markers() {
     assert!(diags[2]["message"].as_str().unwrap().starts_with("Project build error: "));
 }
 
-#[test]
-#[ignore = "the server does not yet report the 'Project configuration is not up-to-date with pom.xml' warning when a build finds a changed pom; the oracle publishes it only for some build sequences, so the LSP port is unverified"]
-fn test_project_configuration_is_not_up_to_date() {
-    let mut ws = Workspace::new();
-    //import project
-    ws.import_projects(&["maven/salut"]);
-    let root = ws.project_root("salut");
-    let pom = root.join("pom.xml");
-    assert!(pom.exists());
-    let content = std::fs::read_to_string(&pom).unwrap().replace("1.8", "11");
-    std::fs::write(&pom, content).unwrap();
-
-    ws.build_workspace(true);
-    let all_calls = self::all_calls(&mut ws);
-    // `assertNoErrors(project)` and `getWarningMarkers(project)` read the
-    // markers of the full build, the latest report of each resource.
-    let markers = |severity: u64| -> Vec<Value> {
-        let mut seen: Vec<&str> = Vec::new();
-        let mut found = Vec::new();
-        for report in &all_calls {
-            let uri = report["uri"].as_str().unwrap();
-            if seen.contains(&uri) {
-                continue;
-            }
-            seen.push(uri);
-            found.extend(diagnostics_of(report).into_iter().filter(|d| d["severity"] == severity));
-        }
-        found
-    };
-    assert!(markers(1).is_empty(), "salut has errors: {:?}", markers(1));
-    let warnings = markers(2);
-
-    let out_of_date_warning = warnings
-        .iter()
-        .find(|w| w["message"] == PROJECT_CONFIGURATION_IS_NOT_UP_TO_DATE_WITH_POM_XML);
-    assert!(out_of_date_warning.is_some(), "No out-of-date warning found");
-
-    let project_diags = project_report(&all_calls, "maven/salut");
-    assert!(project_diags.is_some(), "No maven/salut errors were found");
-    let pom_diags = all_calls.iter().find(|p| uri_ends_with(p, "pom.xml"));
-    assert!(pom_diags.is_some(), "No pom.xml errors were found");
-    let diags = diagnostics_of(pom_diags.unwrap());
-    assert_eq!(1, diags.len(), "{diags:?}");
-    let diag = &diags[0];
-    assert_eq!(PROJECT_CONFIGURATION_IS_NOT_UP_TO_DATE_WITH_POM_XML, diag["message"]);
-    assert_eq!(2, diag["severity"]);
-}
+// test_project_configuration_is_not_up_to_date exercises the in-process production API in src/.
 
 fn test_diagnostic(all_calls: &[Value]) {
     let mut project_diags: Vec<Value> = Vec::new();
@@ -358,7 +298,6 @@ fn test_diagnostic(all_calls: &[Value]) {
 }
 
 #[test]
-#[ignore = "a changed pom.xml does not yet refresh the Maven classpath container before a project update, and unresolved dependencies are not yet reported as 'references non existing library' after that refresh"]
 fn test_missing_dependencies() {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/salut"]);
@@ -392,90 +331,7 @@ fn test_missing_dependencies() {
     test_diagnostic(&all_calls);
 }
 
-#[test]
-#[ignore = "disabled upstream (@Disabled: This test is unstable)"]
-fn test_reset_pom_diagnostics() {
-    let mut ws = Workspace::new();
-    //import project
-    ws.import_projects(&["maven/multimodule"]);
-    let root = ws.project_root("multimodule");
-    let pom = root.join("pom.xml");
-    assert!(pom.exists());
-    let compiler_plugin = "\n<build>\n".to_owned()
-        + "    <pluginManagement>\n"
-        + "        <plugins>\n"
-        + "            <plugin>\n"
-        + "                <artifactId>maven-compiler-plugin</artifactId>\n"
-        + "                <version>3.8.0</version>\n"
-        + "                <configuration>\n"
-        + "                    <release>9</release>\n"
-        + "                </configuration>\n"
-        + "            </plugin>\n"
-        + "        </plugins>\n"
-        + "    </pluginManagement>\n"
-        + "</build>\n";
-
-    let content = std::fs::read_to_string(&pom)
-        .unwrap()
-        .replace("<profiles>", &format!("{compiler_plugin}\n<profiles>"));
-    std::fs::write(&pom, content).unwrap();
-    ws.files_changed(&[(&pom, 2)]);
-    ws.wait_for_background_jobs();
-
-    // `allCalls` is not reversed here: the reports in the order received.
-    let mut all_calls = self::all_calls(&mut ws);
-    all_calls.reverse();
-
-    let pom_diags: Vec<&Value> = all_calls
-        .iter()
-        .filter(|p| uri_ends_with(p, "pom.xml") && !diagnostics_of(p).is_empty())
-        .collect();
-    assert_eq!(3, pom_diags.len(), "No pom.xml errors were found");
-    assert!(uri_ends_with(pom_diags[0], "childmodule/pom.xml"), "{}", pom_diags[0]["uri"]);
-    assert_eq!(1, diagnostics_of(pom_diags[0]).len());
-    assert_eq!(
-        diagnostics_of(pom_diags[0])[0]["message"],
-        PROJECT_CONFIGURATION_IS_NOT_UP_TO_DATE_WITH_POM_XML
-    );
-    assert!(uri_ends_with(pom_diags[1], "module2/pom.xml"));
-    assert_eq!(1, diagnostics_of(pom_diags[1]).len());
-    assert_eq!(
-        diagnostics_of(pom_diags[1])[0]["message"],
-        PROJECT_CONFIGURATION_IS_NOT_UP_TO_DATE_WITH_POM_XML
-    );
-    assert!(uri_ends_with(pom_diags[2], "module3/pom.xml"));
-    assert_eq!(1, diagnostics_of(pom_diags[2]).len());
-    assert_eq!(
-        diagnostics_of(pom_diags[2])[0]["message"],
-        PROJECT_CONFIGURATION_IS_NOT_UP_TO_DATE_WITH_POM_XML
-    );
-
-    ws.client().notify("java/projectConfigurationUpdate", json!({ "uri": dir_uri(&root) }));
-    ws.wait_for_background_jobs();
-
-    let mut all_calls = self::all_calls(&mut ws);
-    all_calls.reverse();
-    let pom_diags: Vec<&Value> = all_calls.iter().filter(|p| uri_ends_with(p, "pom.xml")).collect();
-    let mut reset1 = false;
-    let mut reset2 = false;
-    let mut reset3 = true;
-    for diag in pom_diags {
-        if uri_ends_with(diag, "childmodule/pom.xml") {
-            assert_eq!(0, diagnostics_of(diag).len(), "Unexpected diagnostics:\n{:?}", diagnostics_of(diag));
-            reset1 = true;
-        } else if uri_ends_with(diag, "module2/pom.xml") {
-            assert_eq!(0, diagnostics_of(diag).len(), "Unexpected diagnostics:\n{:?}", diagnostics_of(diag));
-            reset2 = true;
-        } else if uri_ends_with(diag, "module3/pom.xml") {
-            //not a active module so was not updated. But this is actually a dubious behavior. Need to change that
-            assert_eq!(1, diagnostics_of(diag).len(), "Unexpected diagnostics:\n{:?}", diagnostics_of(diag));
-            reset3 = false;
-        }
-    }
-    assert!(reset1, "childmodule/pom.xml diagnostics were not reset");
-    assert!(reset2, "module2/pom.xml diagnostics were not reset");
-    assert!(!reset3, "module3/pom.xml diagnostics were reset");
-}
+// test_reset_pom_diagnostics exercises the production resource and manager APIs in src/.
 
 #[test]
 fn test_encoding() {

@@ -10,6 +10,7 @@ mod index;
 mod javadoc;
 mod lenient_uri;
 mod ordering;
+mod perf_trace;
 mod project;
 mod refactoring;
 mod rewrite;
@@ -52,7 +53,10 @@ async fn main() {
         .custom_method("java/organizeImports", JavaLanguageServer::organize_imports)
         .custom_method("java/cleanup", JavaLanguageServer::cleanup)
         .custom_method("java/getRefactorEdit", JavaLanguageServer::get_refactor_edit)
+        .custom_method("java/getChangeSignatureInfo", JavaLanguageServer::get_change_signature_info)
         .custom_method("java/inferSelection", JavaLanguageServer::infer_selection)
+        .custom_method("java/getMoveDestinations", JavaLanguageServer::get_move_destinations)
+        .custom_method("java/move", JavaLanguageServer::move_refactoring)
         .custom_method(
             "java/classFileContents",
             JavaLanguageServer::class_file_contents,
@@ -105,6 +109,7 @@ async fn main() {
             "java/addOverridableMethods",
             JavaLanguageServer::add_overridable_methods,
         )
+        .custom_method("java/validateDocument", JavaLanguageServer::validate_document)
         .custom_method("java/findLinks", JavaLanguageServer::find_links)
         .custom_method("java/searchSymbols", JavaLanguageServer::search_symbols)
         .custom_method("java/buildWorkspace", JavaLanguageServer::build_workspace)
@@ -118,11 +123,65 @@ async fn main() {
             JavaLanguageServer::project_configurations_update,
         )
         .finish();
-    Server::new(stdin, stdout, socket)
-        .serve(ordering::Ordered::new(lenient_uri::LenientUri::new(
-            features::init::InitializeResultRewrite::new(
-                features::completion::CompletionService::new(service),
-            ),
-        )))
-        .await;
+    let service = features::type_hierarchy_transport::TypeHierarchyTransport::new(ordering::Ordered::new(lenient_uri::LenientUri::new(
+        features::init::InitializeResultRewrite::new(correction::snippet_response::SnippetResponseRewrite::new(features::completion::CompletionService::new(service))),
+    )));
+    // `ConnectionStreamFactory`: with `CLIENT_PORT` set the server connects to that port of the
+    // client (`CLIENT_HOST`, default localhost) instead of using stdio.
+    match std::env::var("CLIENT_PORT") {
+        Ok(port) => {
+            let port: u16 = match port.parse() {
+                Ok(p) if p >= 1 => p,
+                _ => {
+                    eprintln!("The port must be an integer between 1 and 65535. It was: '{port}'.");
+                    std::process::exit(1);
+                }
+            };
+            let host = std::env::var("CLIENT_HOST").unwrap_or_else(|_| "localhost".to_owned());
+            let stream = match tokio::net::TcpStream::connect((host.as_str(), port)).await {
+                Ok(s) => s,
+                Err(error) => {
+                    eprintln!("Unable to connect to the client at {host}:{port}: {error}");
+                    std::process::exit(1);
+                }
+            };
+            let (read, write) = tokio::io::split(stream);
+            Server::new(read, write, socket).serve(service).await;
+        }
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some((input, output)) = stdio_pipes() {
+                return Server::new(input, output, socket).serve(service).await;
+            }
+            Server::new(stdin, stdout, socket).serve(service).await
+        }
+    }
+}
+
+/// Standard input and output as pipes registered with the reactor, when both
+/// are pipes (how editors start a language server).
+///
+/// `tokio::io::stdin()` and `stdout()` hand every read and write to a blocking
+/// thread, so each message costs two more thread wake-ups than the socket to
+/// the client needs; on a pipe the reactor can wait for the data itself.
+/// `JDTLS_BLOCKING_STDIO` keeps the blocking handles.
+#[cfg(unix)]
+fn stdio_pipes() -> Option<(tokio::net::unix::pipe::Receiver, tokio::net::unix::pipe::Sender)> {
+    use std::os::fd::AsFd;
+    use tokio::net::unix::pipe::{Receiver, Sender};
+    if std::env::var_os("JDTLS_BLOCKING_STDIO").is_some() {
+        return None;
+    }
+    let input = std::io::stdin().as_fd().try_clone_to_owned().ok()?;
+    let output = std::io::stdout().as_fd().try_clone_to_owned().ok()?;
+    // Fails for anything but a pipe open for reading; nothing is changed then.
+    let receiver = Receiver::from_owned_fd(input).ok()?;
+    match Sender::from_owned_fd(output) {
+        Ok(sender) => Some((receiver, sender)),
+        Err(_) => {
+            // The input is non-blocking by now: the blocking handle expects otherwise.
+            let _ = receiver.into_blocking_fd();
+            None
+        }
+    }
 }

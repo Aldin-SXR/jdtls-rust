@@ -25,6 +25,9 @@ pub async fn inline_proposals(env: &Env<'_>, ctx: &Context, node: Node<'_>, out:
         }
         return inline_local_variable(env, ctx, decl, out).await;
     }
+    if binding.is_method() {
+        return crate::refactoring::inline_method::inline_method_proposal(env, ctx, node, out).await;
+    }
     false
 }
 

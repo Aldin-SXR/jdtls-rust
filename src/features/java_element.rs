@@ -52,7 +52,10 @@ pub fn label(e: &Elem) -> String {
 /// Type label with `T_TYPE_PARAMETERS`.
 pub fn type_label(e: &Elem) -> String {
     if e.anonymous {
-        return "new Anonymous".to_owned();
+        let base = e.interface_keys.first().or(e.superclass_key.as_ref())
+            .map(|key| key.trim_start_matches('L').trim_end_matches(';').rsplit('/').next().unwrap_or("Anonymous"))
+            .unwrap_or("Anonymous");
+        return format!("new {base}() {{...}}");
     }
     let mut s = e.name.clone();
     if !e.type_params.is_empty() {
@@ -119,6 +122,54 @@ pub fn zero_range() -> Range {
     Range { start: Position::new(0, 0), end: Position::new(0, 0) }
 }
 
+/// MatchLocator reports a type's header, fields, methods, and member types
+/// in that order. Source offsets alone put nested type headers before calls
+/// in their enclosing type's methods.
+pub fn source_reference_order(store: &crate::document_store::DocumentStore, uri: &str, range: Range) -> Vec<usize> {
+    let Some(state) = Url::parse(uri).ok().and_then(|uri| store.get(&uri)) else { return Vec::new() };
+    let tree = state.tree();
+    let Some(tree) = tree.as_ref() else { return Vec::new() };
+    let text = state.content_string();
+    let mut line_start = 0;
+    for _ in 0..range.start.line {
+        let Some(end) = text[line_start..].find('\n') else { return Vec::new() };
+        line_start += end + 1;
+    }
+    let mut offset = line_start;
+    let mut units = 0;
+    for ch in text[line_start..].chars() {
+        if units >= range.start.character { break; }
+        units += ch.len_utf16() as u32;
+        offset += ch.len_utf8();
+    }
+    let Some(mut node) = tree.root_node().descendant_for_byte_range(offset, offset) else { return Vec::new() };
+    let mut declarations = Vec::new();
+    loop {
+        if node.kind() == "import_declaration" {
+            // MatchLocator reports ordinary imports before static imports.
+            let mut cursor = node.walk();
+            let static_import = node.children(&mut cursor).any(|child| child.kind() == "static");
+            return vec![0, usize::from(static_import), offset];
+        }
+        let category = match node.kind() {
+            "class_declaration" | "interface_declaration" | "enum_declaration" | "record_declaration" | "annotation_type_declaration" => Some(3),
+            "method_declaration" | "constructor_declaration" | "compact_constructor_declaration" | "annotation_type_element_declaration" => Some(2),
+            "lambda_expression" => Some(3),
+            "field_declaration" | "enum_constant" | "static_initializer" => Some(1),
+            "block" if node.parent().is_some_and(|parent| parent.kind() == "class_body") => Some(1),
+            "formal_parameters" if node.parent().is_some_and(|parent| parent.kind() == "record_declaration") => Some(1),
+            _ => None,
+        };
+        if let Some(category) = category { declarations.push((category, node.start_byte())); }
+        let Some(parent) = node.parent() else { break };
+        node = parent;
+    }
+    let mut key = Vec::new();
+    for (category, start) in declarations.into_iter().rev() { key.extend([category, start]); }
+    key.extend([0, offset]);
+    key
+}
+
 // ─── Handle identifiers ──────────────────────────────────────────────────────
 
 /// Characters JDT escapes in handle mementos (`JavaElement.JEM_*`).
@@ -127,7 +178,7 @@ fn escape(s: &str) -> String {
     for c in s.chars() {
         if matches!(
             c,
-            '\\' | '=' | '/' | '<' | '^' | '~' | '|' | '{' | '(' | '\'' | '[' | '%' | '#' | '!' | '@' | ']' | '}' | ')' | '&' | '"' | '`' | '*'
+            '\\' | '=' | '/' | '<' | '^' | '~' | '|' | '{' | '(' | '\'' | '[' | '%' | '#' | '!' | '@' | ']' | '}' | '`'
         ) {
             out.push('\\');
         }
@@ -138,20 +189,22 @@ fn escape(s: &str) -> String {
 
 /// Project name and package fragment root path (relative to the project, or
 /// absolute for an archive) of a source element.
-fn source_root(ws: &Workspace, uri: &str) -> (String, String) {
+fn source_root(ws: &Workspace, uri: &str) -> (String, String, Vec<(String, String)>) {
     let path = Url::parse(uri)
         .ok()
         .and_then(|u| crate::project::uri_to_path(&u));
     if let Some(path) = path {
         if let Some(p) = ws.project_for_path(&path) {
-            let root = p
-                .source_folder_for(&path)
-                .map(|sf| sf.path.strip_prefix(&p.root).unwrap_or(&sf.path).to_string_lossy().into_owned())
+            let folder = p.source_folder_for(&path);
+            let root = folder.map(|sf| sf.path.strip_prefix(&p.root).unwrap_or(&sf.path).to_string_lossy().into_owned())
                 .unwrap_or_default();
-            return (p.name.clone(), root);
+            let attributes = folder.and_then(|sf| p.classpath.iter().find(|entry|
+                entry.kind == crate::project::EntryKind::Source && entry.location.as_ref() == Some(&sf.path)))
+                .map(|entry| entry.attributes.clone()).unwrap_or_default();
+            return (p.name.clone(), root, attributes);
         }
     }
-    (DEFAULT_PROJECT_NAME.to_owned(), "src".to_owned())
+    (DEFAULT_PROJECT_NAME.to_owned(), "src".to_owned(), Vec::new())
 }
 
 /// The project a source element belongs to (for class-file URIs of the
@@ -165,14 +218,24 @@ pub fn project_of(ws: &Workspace, uri: Option<&str>) -> String {
 
 /// `IJavaElement.getHandleIdentifier()`.
 pub fn handle_identifier(e: &Elem, ws: &Workspace, project: &str) -> String {
+    if let Some(handle) = &e.model_handle { return handle.clone(); }
     let mut s = String::new();
     if e.from_source {
         let uri = e.uri.clone().unwrap_or_default();
-        let (proj, root) = source_root(ws, &uri);
+        let (proj, root, attributes) = source_root(ws, &uri);
         s.push('=');
         s.push_str(&escape(&proj));
         s.push('/');
         s.push_str(&escape(&root));
+        // PackageFragmentRoot.getHandleMemento includes the raw classpath's
+        // extra attributes, in order, between escaped delimiter pairs.
+        for (name, value) in attributes {
+            s.push_str("=/");
+            s.push_str(&escape(&name));
+            s.push_str("=/");
+            s.push_str(&escape(&value));
+            s.push_str("=/");
+        }
         s.push('<');
         s.push_str(&escape(e.package_name.as_deref().unwrap_or("")));
         s.push('{');
@@ -220,6 +283,9 @@ pub fn handle_identifier(e: &Elem, ws: &Workspace, project: &str) -> String {
 }
 
 fn class_file_handle(e: &Elem, project: &str) -> String {
+    if let Some(uri) = e.uri.as_deref().and_then(|uri| Url::parse(uri).ok()).filter(|uri| uri.scheme() == "jdt") {
+        if let Some(query) = uri.query() { return percent_decode(query); }
+    }
     let mut s = String::from("=");
     s.push_str(&escape(project));
     s.push('/');

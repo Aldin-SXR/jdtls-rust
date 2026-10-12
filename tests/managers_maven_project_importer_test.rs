@@ -171,6 +171,7 @@ fn java_project(name: &str, level: &str) {
 
 fn preview_project(name: &str, level: &str, expect_preview_error: Option<bool>) {
     let mut ws = workspace();
+    if level == "26" { ws.use_default_runtime("26"); }
     let project = import_maven_project(&mut ws, name);
     ws.assert_is_java_project(&project);
     assert_eq!(level, ws.java_source_level(&project));
@@ -275,7 +276,6 @@ fn test_java25_project() {
 }
 
 #[test]
-#[ignore = "needs a Java 26 runtime: with only JDK 25 installed the oracle reports 'release 26 is not found in the system'"]
 fn test_java26_project() {
     preview_project("salut-java26", "26", Some(false));
 }
@@ -393,7 +393,6 @@ fn test_preexisting_i_project_different_name() {
 
 // https://github.com/redhat-developer/vscode-java/issues/3639
 #[test]
-#[ignore = "m2e fails to configure module1 (no .classpath) and cleanInvalidJavaProjects drops its Java nature during initialization, so over LSP the oracle never shows the one Java project the upstream test sees before calling it; the Rust importer keeps module1 a Java project"]
 fn test_invalid_project() {
     let mut ws = workspace();
     ws.import_projects(&["maven/invalid2"]);

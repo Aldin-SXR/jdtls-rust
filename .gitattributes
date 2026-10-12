@@ -1,3 +1,5 @@
-tests/fixtures/** -text
+tests/fixtures/** -text whitespace=-blank-at-eol
+# This upstream API copy retains its original CRLF line endings.
+ecj-bridge/src/org/eclipse/jdt/ls/core/internal/IDelegateCommandHandler.java whitespace=cr-at-eol
 # Preserve the upstream bundles verbatim; trailing spaces are message content.
 src/correction/messages/*.properties whitespace=-blank-at-eol

@@ -32,12 +32,20 @@ pub struct Expected {
 impl Expected {
     /// `new Expected(name, content)` (any kind).
     pub fn new(name: &str, content: &str) -> Self {
-        Expected { name: name.to_owned(), content: content.to_owned(), kind: "*".to_owned() }
+        Expected {
+            name: name.to_owned(),
+            content: content.to_owned(),
+            kind: "*".to_owned(),
+        }
     }
 
     /// `new Expected(name, content, kind)`.
     pub fn with_kind(name: &str, content: &str, kind: &str) -> Self {
-        Expected { name: name.to_owned(), content: content.to_owned(), kind: kind.to_owned() }
+        Expected {
+            name: name.to_owned(),
+            content: content.to_owned(),
+            kind: kind.to_owned(),
+        }
     }
 }
 
@@ -88,7 +96,14 @@ impl QuickFixTest {
             "generateDelegateMethodsPromptSupport": true
         });
         ws.settings = json!({ "java": { "codeGeneration": { "generateComments": true }, "quickfix": { "showAt": "problem" } } });
-        QuickFixTest { ws, ignored_commands: Vec::new(), ignored_kinds: vec!["source.*".to_owned()], only: None, opened: Vec::new(), selection: false }
+        QuickFixTest {
+            ws,
+            ignored_commands: Vec::new(),
+            ignored_kinds: vec!["source.*".to_owned()],
+            only: None,
+            opened: Vec::new(),
+            selection: false,
+        }
     }
 
     /// `AbstractSelectionTest`: code actions are requested for the marked
@@ -128,11 +143,19 @@ impl QuickFixTest {
         let text = self.ws.read(uri);
         let mut result = Vec::new();
         if diagnostics.is_empty() {
-            let range = if self.selection { get_selection_range(&text) } else { json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }) };
+            let range = if self.selection {
+                get_selection_range(&text)
+            } else {
+                json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } })
+            };
             result.extend(self.request_code_actions(uri, range, &diagnostics));
         } else {
             for d in &diagnostics {
-                let range = if self.selection { get_selection_range(&text) } else { problem_range(&text, d) };
+                let range = if self.selection {
+                    get_selection_range(&text)
+                } else {
+                    problem_range(&text, d)
+                };
                 result.extend(self.request_code_actions(uri, range, &diagnostics));
             }
         }
@@ -145,17 +168,32 @@ impl QuickFixTest {
         self.request_code_actions(uri, range, &diagnostics)
     }
 
-    fn request_code_actions(&mut self, uri: &str, range: Value, diagnostics: &[Value]) -> Vec<Value> {
+    fn request_code_actions(
+        &mut self,
+        uri: &str,
+        range: Value,
+        diagnostics: &[Value],
+    ) -> Vec<Value> {
         let mut context = json!({ "diagnostics": diagnostics });
         if let Some(only) = &self.only {
             context["only"] = json!(only);
         }
-        let result = self.ws.request("textDocument/codeAction", json!({ "textDocument": { "uri": uri }, "range": range, "context": context }));
+        let result = self.ws.request(
+            "textDocument/codeAction",
+            json!({ "textDocument": { "uri": uri }, "range": range, "context": context }),
+        );
         let mut actions: Vec<Value> = result.as_array().cloned().unwrap_or_default();
         if let Some(only) = self.only.as_ref().filter(|only| !only.is_empty()) {
             for a in &actions {
                 let kind = a["kind"].as_str().unwrap_or("");
-                assert!(only.iter().any(|k| !kind.is_empty() && kind.starts_with(k.as_str())), "{} has kind {} but only {:?} are accepted", a["title"], kind, only);
+                assert!(
+                    only.iter()
+                        .any(|k| !kind.is_empty() && kind.starts_with(k.as_str())),
+                    "{} has kind {} but only {:?} are accepted",
+                    a["title"],
+                    kind,
+                    only
+                );
             }
         }
         actions.retain(|a| {
@@ -187,29 +225,63 @@ impl QuickFixTest {
     /// `assertCodeActionsMultiFile(cu, range, expecteds...)`: the first
     /// expected title's action, its `changes` entries in order against the
     /// expected contents.
-    pub fn assert_code_actions_multi_file(&mut self, uri: &str, range: Value, expected: &[Expected]) {
+    pub fn assert_code_actions_multi_file(
+        &mut self,
+        uri: &str,
+        range: Value,
+        expected: &[Expected],
+    ) {
         let actions = self.evaluate_code_actions_range(uri, range);
         let action = actions.iter().find(|a| get_title(a) == expected[0].name);
-        let action = action.unwrap_or_else(|| panic!("Should prompt code action: {}\nactual: {:?}", expected[0].name, actions.iter().map(get_title).collect::<Vec<_>>()));
-        let changes = action["edit"]["changes"].as_object().unwrap_or_else(|| panic!("No changes: {action}"));
+        let action = action.unwrap_or_else(|| {
+            panic!(
+                "Should prompt code action: {}\nactual: {:?}",
+                expected[0].name,
+                actions.iter().map(get_title).collect::<Vec<_>>()
+            )
+        });
+        let changes = action["edit"]["changes"]
+            .as_object()
+            .unwrap_or_else(|| panic!("No changes: {action}"));
         let mut entries = changes.iter();
         for e in expected {
             let (uri, edits) = entries.next().expect("No edits generated");
-            let actual = evaluate_changes(&self.ws, uri, edits.as_array().map(Vec::as_slice).unwrap_or(&[]));
-            assert_eq!(dos2unix(&e.content), actual, "{} has the wrong content ", get_title(action));
+            let actual = evaluate_changes(
+                &self.ws,
+                uri,
+                edits.as_array().map(Vec::as_slice).unwrap_or(&[]),
+            );
+            assert_eq!(
+                dos2unix(&e.content),
+                actual,
+                "{} has the wrong content ",
+                get_title(action)
+            );
         }
     }
 
     /// `assertCodeActions(codeActions, expecteds...)`.
     pub fn assert_code_actions_list(&mut self, actions: &[Value], expected: &[Expected]) {
         if actions.len() < expected.len() {
-            let res: Vec<String> = actions.iter().map(|a| format!("'{}'", get_title(a))).collect();
-            assert_eq!(expected.len(), actions.len(), "Number of code actions: {}", res.join(","));
+            let res: Vec<String> = actions
+                .iter()
+                .map(|a| format!("'{}'", get_title(a)))
+                .collect();
+            assert_eq!(
+                expected.len(),
+                actions.len(),
+                "Number of code actions: {}",
+                res.join(",")
+            );
         }
         for e in expected {
             let action = actions.iter().find(|a| get_title(a) == e.name);
             let action = action.unwrap_or_else(|| {
-                panic!("Should prompt code action: {}\nactual: {:?}", e.name, actions.iter().map(get_title).collect::<Vec<_>>())
+                panic!(
+                    "Should prompt code action: {}\nactual: {:?}",
+                    e.name,
+                    actions.iter().map(get_title).collect::<Vec<_>>()
+                )
             });
             self.assert_equivalent(e, action);
         }
@@ -234,10 +306,18 @@ impl QuickFixTest {
         let title = get_title(action);
         assert_eq!(e.name, title, "Unexpected command :");
         if e.kind != "*" && !is_command(action) {
-            assert_eq!(e.kind, action["kind"].as_str().unwrap_or(""), "{title} has the wrong kind ");
+            assert_eq!(
+                e.kind,
+                action["kind"].as_str().unwrap_or(""),
+                "{title} has the wrong kind "
+            );
         }
         let actual = self.evaluate_code_action_command(action);
-        assert_eq!(dos2unix(&e.content), actual, "{title} has the wrong content ");
+        assert_eq!(
+            dos2unix(&e.content),
+            actual,
+            "{title} has the wrong content "
+        );
     }
 
     /// `assertCodeActionExists(cu, expected)`.
@@ -255,32 +335,47 @@ impl QuickFixTest {
     /// `assertCodeActionExists(cu, label)`.
     pub fn assert_code_action_exists(&mut self, uri: &str, label: &str) {
         let actions = self.evaluate_code_actions(uri);
-        assert!(actions.iter().any(|a| get_title(a) == label), "'{label}' should exist within the code actions");
+        assert!(
+            actions.iter().any(|a| get_title(a) == label),
+            "'{label}' should exist within the code actions"
+        );
     }
 
     /// `assertCodeActionExists(cu, labels[])`.
     pub fn assert_code_actions_exist(&mut self, uri: &str, labels: &[&str]) {
         let actions = self.evaluate_code_actions(uri);
         for label in labels {
-            assert!(actions.iter().any(|a| get_title(a) == *label), "'{label}' should exist within the code actions");
+            assert!(
+                actions.iter().any(|a| get_title(a) == *label),
+                "'{label}' should exist within the code actions"
+            );
         }
     }
 
     /// `assertCodeActionNotExists(cu, label)`.
     pub fn assert_code_action_not_exists(&mut self, uri: &str, label: &str) {
         let actions = self.evaluate_code_actions(uri);
-        assert!(!actions.iter().any(|a| get_title(a) == label), "'{label}' should not be added to the code actions");
+        assert!(
+            !actions.iter().any(|a| get_title(a) == label),
+            "'{label}' should not be added to the code actions"
+        );
     }
 
     /// `assertCodeActionNotExists(cu, range, label)`.
     pub fn assert_code_action_not_exists_range(&mut self, uri: &str, range: Value, label: &str) {
         let actions = self.evaluate_code_actions_range(uri, range);
-        assert!(!actions.iter().any(|a| get_title(a) == label), "'{label}' should not be added to the code actions");
+        assert!(
+            !actions.iter().any(|a| get_title(a) == label),
+            "'{label}' should not be added to the code actions"
+        );
     }
 
     /// `evaluateCodeActionCommand(codeAction)`.
     pub fn evaluate_code_action_command(&mut self, action: &Value) -> String {
-        assert!(!is_command(action), "Expected CodeAction, got Command: {action}");
+        assert!(
+            !is_command(action),
+            "Expected CodeAction, got Command: {action}"
+        );
         let edit = &action["edit"];
         assert!(!edit.is_null(), "No edits generated: {action}");
         evaluate_workspace_edit(&self.ws, edit).unwrap_or_default()
@@ -294,19 +389,32 @@ pub fn evaluate_workspace_edit(ws: &Workspace, edit: &Value) -> Option<String> {
         return None;
     }
     if let Some(changes) = edit["documentChanges"].as_array() {
-        let docs: Vec<&Value> = changes.iter().filter(|c| c.get("textDocument").is_some()).collect();
+        let docs: Vec<&Value> = changes
+            .iter()
+            .filter(|c| c.get("textDocument").is_some())
+            .collect();
         assert!(!docs.is_empty(), "No edits generated");
-        let mut uris: Vec<&str> = docs.iter().filter_map(|d| d["textDocument"]["uri"].as_str()).collect();
+        let mut uris: Vec<&str> = docs
+            .iter()
+            .filter_map(|d| d["textDocument"]["uri"].as_str())
+            .collect();
         uris.dedup();
         assert_eq!(1, uris.len(), "Only one resource should be modified");
-        let edits: Vec<Value> = docs.iter().flat_map(|d| d["edits"].as_array().cloned().unwrap_or_default()).collect();
+        let edits: Vec<Value> = docs
+            .iter()
+            .flat_map(|d| d["edits"].as_array().cloned().unwrap_or_default())
+            .collect();
         return Some(evaluate_changes(ws, uris[0], &edits));
     }
     let changes = edit["changes"].as_object().expect("changes");
     let mut it = changes.iter();
     let (uri, edits) = it.next().expect("No edits generated");
     assert!(it.next().is_none(), "More than one resource modified");
-    Some(evaluate_changes(ws, uri, edits.as_array().map(Vec::as_slice).unwrap_or(&[])))
+    Some(evaluate_changes(
+        ws,
+        uri,
+        edits.as_array().map(Vec::as_slice).unwrap_or(&[]),
+    ))
 }
 
 fn evaluate_changes(ws: &Workspace, uri: &str, edits: &[Value]) -> String {
@@ -348,7 +456,10 @@ fn problem_range(text: &str, d: &Value) -> Value {
             let units: Vec<u16> = l.encode_utf16().collect();
             if units.get(ch) == Some(&(b'@' as u16)) {
                 let mut c = ch + 1;
-                while units.get(c).is_some_and(|u| *u == b' ' as u16 || *u == b'\t' as u16) {
+                while units
+                    .get(c)
+                    .is_some_and(|u| *u == b' ' as u16 || *u == b'\t' as u16)
+                {
                     c += 1;
                 }
                 start["character"] = json!(c);
@@ -415,7 +526,11 @@ fn index_of16(text: &str, search: &str, last: bool) -> i64 {
     if s.len() > t.len() {
         return -1;
     }
-    let range: Box<dyn Iterator<Item = usize>> = if last { Box::new((0..=t.len() - s.len()).rev()) } else { Box::new(0..=t.len() - s.len()) };
+    let range: Box<dyn Iterator<Item = usize>> = if last {
+        Box::new((0..=t.len() - s.len()).rev())
+    } else {
+        Box::new(0..=t.len() - s.len())
+    };
     for i in range {
         if t[i..i + s.len()] == s[..] {
             return i as i64;
@@ -454,8 +569,16 @@ pub fn get_selection(source: &str) -> (i64, i64) {
     } else if excluding_end < including_end {
         excluding_end = -1;
     }
-    let start = if including_start != -1 { including_start } else { excluding_start + 5 };
-    let end = if excluding_end != -1 { excluding_end } else { including_end + 5 };
+    let start = if including_start != -1 {
+        including_start
+    } else {
+        excluding_start + 5
+    };
+    let end = if excluding_end != -1 {
+        excluding_end
+    } else {
+        including_end + 5
+    };
     (start, end - start)
 }
 

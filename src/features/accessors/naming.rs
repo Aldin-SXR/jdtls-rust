@@ -120,6 +120,10 @@ pub(crate) fn getter(t: &TypeDecl, f: &FieldDecl, options: &Options, use_is: boo
     if t.kind == TypeKind::Record && f.flags & flags::STATIC == 0 {
         return f.name.clone();
     }
+    getter_of_field(f, options, use_is)
+}
+/// `NamingConventions.suggestGetterName` for a (non-record) field.
+pub(crate) fn getter_of_field(f: &FieldDecl, options: &Options, use_is: bool) -> String {
     let base = base(f, options, false);
     if use_is && f.type_label.as_deref() == Some("boolean") {
         if is_boolean_name(&base) {
@@ -255,12 +259,12 @@ pub(super) fn signature_simple_type(name: &str) -> String {
     let start = name[..head].rfind('.').map_or(0, |i| i + 1);
     name[start..].to_owned()
 }
-pub(super) fn simple_type(name: &str) -> String {
+pub(crate) fn simple_type(name: &str) -> String {
     static QUALIFIED: Lazy<Regex> =
         Lazy::new(|| Regex::new(r"(?:[\p{L}\p{N}_$]+\.)+([\p{L}\p{N}_$]+)").unwrap());
     QUALIFIED.replace_all(name, "$1").into_owned()
 }
-pub(super) fn method_type(name: &str) -> String {
+pub(crate) fn method_type(name: &str) -> String {
     // JavaModelUtil compares Signature.toString types, including arguments;
     // varargs parameters have an array signature in the Java model.
     simple_type(&name.replace("...", "[]"))

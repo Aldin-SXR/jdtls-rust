@@ -15,11 +15,27 @@ use tower_lsp::lsp_types::Url;
 /// Central dispatcher: owns the ECJ process and the document store.
 #[derive(Clone)]
 pub struct RequestContext {
-    pub files: HashMap<String, String>,
+    pub files: super::semantic::SourceFiles,
     pub classpath: Vec<String>,
     pub source_level: String,
     pub options: BTreeMap<String, String>,
 }
+
+type SourceOwnership = HashMap<String, (Option<String>, Option<std::path::PathBuf>)>;
+
+/// The files of one project scope, as built from the documents of
+/// `store_generation` and the workspace of `workspace_version`.
+struct ScopedFiles {
+    store_generation: u64,
+    store_structure: u64,
+    workspace_version: u64,
+    files: super::semantic::SourceFiles,
+    /// The uris among `files` that the project itself owns, sorted.
+    owned: Arc<Vec<String>>,
+}
+
+/// Project (`None`: the default project), every document, main code only.
+type ScopeKey = (Option<String>, bool, bool);
 
 /// Result of [`Dispatcher::inlay_hint_data`].
 pub struct InlayHintData {
@@ -33,18 +49,25 @@ pub struct InlayHintData {
 
 pub struct Dispatcher {
     pub store: Arc<DocumentStore>,
-    pub workspace: Arc<std::sync::RwLock<Workspace>>,
+    pub workspace: Arc<super::versioned::VersionedLock<Workspace>>,
     ecj: Arc<RwLock<Option<EcjProcess>>>,
     config: Arc<RwLock<Config>>,
+    /// Scoped source sets, reused while the documents and workspace are unchanged.
+    scoped_files: std::sync::Mutex<HashMap<ScopeKey, ScopedFiles>>,
+    /// Binary handles whose flags have been read. JDT uses the class-file
+    /// name to infer a declaring type until its binary element info is open.
+    pub binary_element_info: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Dispatcher {
     pub fn new(store: Arc<DocumentStore>, config: Arc<RwLock<Config>>) -> Self {
         Self {
             store,
-            workspace: Arc::new(std::sync::RwLock::new(Workspace::default())),
+            workspace: Arc::new(super::versioned::VersionedLock::new(Workspace::default())),
             ecj: Arc::new(RwLock::new(None)),
             config,
+            scoped_files: std::sync::Mutex::new(HashMap::new()),
+            binary_element_info: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -110,11 +133,25 @@ impl Dispatcher {
     /// outside every imported project (including virtual documents) share the
     /// default project, which uses only the configured classpath/compliance.
     pub async fn context_for(&self, uri: Option<&Url>) -> RequestContext {
-        let ws = self
-            .workspace
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let started = std::time::Instant::now();
+        let context = self.context_for_untimed(uri).await;
+        crate::perf_trace::record("context", "context_for", started, &format!("files={}", context.files.len()));
+        context
+    }
+
+    /// The workspace and the version of the lock it was read at.
+    fn workspace_snapshot(&self) -> (Workspace, u64) {
+        let guard = self.workspace.read().unwrap_or_else(|e| e.into_inner());
+        (guard.clone(), self.workspace.version())
+    }
+
+    async fn context_for_untimed(&self, uri: Option<&Url>) -> RequestContext {
+        let (ws, version) = self.workspace_snapshot();
+        if let Some(uri) = uri {
+            if let Err(error) = ws.resolve_compilation_unit(uri) {
+                tracing::warn!(%uri, %error, "cannot link standalone compilation unit");
+            }
+        }
         let project = uri.and_then(|u| ws.project_for_uri(u));
         let main_only = project.is_some_and(|p| {
             p.has_test_scope()
@@ -123,39 +160,30 @@ impl Dispatcher {
                     .is_some_and(|path| p.is_main_source(&path))
         });
         let project = project.map(|p| p.name.clone());
-        let all = self.store.all_contents();
-        self.context_scoped(&ws, project.as_deref(), uri.is_none(), all, main_only)
+        self.context_from_store(&ws, version, project.as_deref(), uri.is_none(), main_only)
             .await
     }
 
     /// Context for the workspace project named `name` (the default project
     /// when no such project exists).
     pub async fn context_for_project_name(&self, name: &str) -> RequestContext {
-        let ws = self
-            .workspace
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let (ws, version) = self.workspace_snapshot();
         let project = ws.project(name).map(|p| p.name.clone());
-        self.context_for_project(&ws, project.as_deref(), false)
+        self.context_from_store(&ws, version, project.as_deref(), false, false)
             .await
     }
 
     /// Contexts of the other projects whose closure includes the project
     /// owning `uri` (they may reference its elements).
     pub async fn dependent_contexts(&self, uri: &Url) -> Vec<RequestContext> {
-        let ws = self
-            .workspace
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let (ws, version) = self.workspace_snapshot();
         let Some(owner) = ws.project_for_uri(uri).map(|p| p.name.clone()) else {
             return Vec::new();
         };
         let mut out = Vec::new();
         for p in &ws.projects {
             if p.name != owner && ws.project_closure(p).iter().any(|c| c.name == owner) {
-                out.push(self.context_for_project(&ws, Some(&p.name), false).await);
+                out.push(self.context_from_store(&ws, version, Some(&p.name), false, false).await);
             }
         }
         out
@@ -164,36 +192,106 @@ impl Dispatcher {
     /// One context per imported project plus the default project, each with
     /// the URIs of the files the project itself owns (its closure's other
     /// files are only visible for binding resolution).
-    pub async fn project_contexts(&self) -> Vec<(Option<String>, RequestContext, Vec<String>)> {
-        let ws = self
-            .workspace
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+    pub async fn project_contexts(&self) -> Vec<(Option<String>, RequestContext, Arc<Vec<String>>)> {
+        let (ws, version) = self.workspace_snapshot();
         let mut targets: Vec<Option<String>> =
             ws.projects.iter().map(|p| Some(p.name.clone())).collect();
         targets.push(None);
+        let cfg = self.config.read().await.clone();
+        // Filesystem aliases and source scopes are resolved once for the
+        // snapshot (see `scoped_files`), not once per project and again to
+        // identify owned sources.
+        let mut ownership = None;
         let mut out = Vec::new();
         for target in targets {
-            let ctx = self
-                .context_for_project(&ws, target.as_deref(), false)
-                .await;
-            let mut owned: Vec<String> = ctx
-                .files
-                .keys()
-                .filter(|u| {
-                    let owner = Url::parse(u)
-                        .ok()
-                        .and_then(|u| ws.project_for_uri(&u))
-                        .map(|p| p.name.clone());
-                    owner == target
-                })
-                .cloned()
-                .collect();
-            owned.sort();
+            let (files, owned) = self.scoped_files(&ws, version, target.as_deref(), false, false, &mut ownership);
+            let ctx = Self::context_settings(&ws, &cfg, target.as_deref(), false, files);
             out.push((target, ctx, owned));
         }
         out
+    }
+
+    /// The source set of a project scope over the store's documents, and the
+    /// files among it that the project owns.
+    fn scoped_files(
+        &self,
+        ws: &Workspace,
+        workspace_version: u64,
+        project: Option<&str>,
+        everything: bool,
+        main_only: bool,
+        ownership: &mut Option<(Arc<HashMap<String, String>>, SourceOwnership)>,
+    ) -> (super::semantic::SourceFiles, Arc<Vec<String>>) {
+        // Read before the documents: a change made meanwhile leaves this
+        // generation stale, and the entry is then rebuilt on the next use.
+        let store_generation = self.store.generation();
+        let store_structure = self.store.structure();
+        let key: ScopeKey = (project.map(str::to_owned), everything, main_only);
+        let cached = self.scoped_files.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+            .filter(|cached| cached.workspace_version == workspace_version)
+            .map(|cached| (cached.store_generation, cached.store_structure, cached.files.clone(), cached.owned.clone()));
+        if let Some((generation, structure, files, owned)) = cached {
+            if generation == store_generation {
+                return (files, owned);
+            }
+            // Only texts were edited since: the scope has the same files, and
+            // which project owns each has not changed either.
+            if structure == store_structure {
+                if let Some(files) = self.with_edited_texts(files, generation) {
+                    self.scoped_files.lock().unwrap_or_else(|e| e.into_inner()).insert(key, ScopedFiles {
+                        store_generation, store_structure, workspace_version, files: files.clone(), owned: owned.clone(),
+                    });
+                    return (files, owned);
+                }
+            }
+        }
+        let (all, ownership) = ownership.get_or_insert_with(|| {
+            let all = self.store.all_contents_shared();
+            let ownership = self.source_ownership(ws, &all);
+            (all, ownership)
+        });
+        let files = Self::scope_files(ws, project, everything, main_only, (**all).clone(), ownership);
+        let target = project.and_then(|name| ws.project(name)).map(|p| p.name.clone());
+        let mut owned: Vec<String> = files
+            .keys()
+            .filter(|u| ownership.get(*u).is_some_and(|(owner, _)| owner == &target))
+            .cloned()
+            .collect();
+        owned.sort();
+        let owned = Arc::new(owned);
+        let files: super::semantic::SourceFiles = files.into();
+        let mut cache = self.scoped_files.lock().unwrap_or_else(|e| e.into_inner());
+        // Scopes of projects that no longer exist.
+        cache.retain(|_, entry| entry.workspace_version == workspace_version);
+        cache.insert(key, ScopedFiles { store_generation, store_structure, workspace_version, files: files.clone(), owned: owned.clone() });
+        (files, owned)
+    }
+
+    /// `files`, a scope as of `generation` of the store, with the texts edited
+    /// since. `None` when the store no longer lists the edits or one of the
+    /// edited documents is gone.
+    fn with_edited_texts(&self, mut files: super::semantic::SourceFiles, generation: u64) -> Option<super::semantic::SourceFiles> {
+        for uri in self.store.text_edits_since(generation)? {
+            let key = uri.to_string();
+            if files.contains_key(&key) {
+                files.insert(key, self.store.java_content(&uri)?);
+            }
+        }
+        Some(files)
+    }
+
+    /// Context of a project scope over the store's documents.
+    async fn context_from_store(
+        &self,
+        ws: &Workspace,
+        workspace_version: u64,
+        project: Option<&str>,
+        everything: bool,
+        main_only: bool,
+    ) -> RequestContext {
+        let cfg = self.config.read().await.clone();
+        let (files, _) = self.scoped_files(ws, workspace_version, project, everything, main_only, &mut None);
+        Self::context_settings(ws, &cfg, project, main_only, files)
     }
 
     /// `SemanticIndexService` query against `ctx`.
@@ -247,19 +345,9 @@ impl Dispatcher {
     }
 
     /// Context for the named project, or for the default project when `None`
-    /// (`everything`: include all documents, used for workspace-wide queries).
-    async fn context_for_project(
-        &self,
-        ws: &Workspace,
-        project: Option<&str>,
-        everything: bool,
-    ) -> RequestContext {
-        let all = self.store.all_contents();
-        self.context_with_files(ws, project, everything, all).await
-    }
-
-    /// [`Self::context_for_project`] over explicit file contents (e.g. the
-    /// saved files a build sees, rather than the open buffers).
+    /// (`everything`: include all documents, used for workspace-wide queries),
+    /// over explicit file contents (e.g. the saved files a build sees, rather
+    /// than the open buffers).
     pub async fn context_with_files(
         &self,
         ws: &Workspace,
@@ -278,18 +366,75 @@ impl Dispatcher {
         ws: &Workspace,
         project: Option<&str>,
         everything: bool,
-        mut all: HashMap<String, String>,
+        all: HashMap<String, String>,
         main_only: bool,
     ) -> RequestContext {
+        let ownership = self.source_ownership(ws, &all);
+        self.context_scoped_with_ownership(ws, project, everything, all, main_only, &ownership).await
+    }
+
+    fn source_ownership(&self, ws: &Workspace, files: &HashMap<String, String>) -> SourceOwnership {
+        files.keys().map(|uri| {
+            let path = Url::parse(uri).ok().and_then(|url| self.store.canonical_source_path(&url));
+            let owner = path.as_deref().and_then(|path| ws.project_for_path(path));
+            (uri.clone(), (owner.map(|project| project.name.clone()), path))
+        }).collect()
+    }
+
+    async fn context_scoped_with_ownership(
+        &self,
+        ws: &Workspace,
+        project: Option<&str>,
+        everything: bool,
+        all: HashMap<String, String>,
+        main_only: bool,
+        ownership: &SourceOwnership,
+    ) -> RequestContext {
         let cfg = self.config.read().await.clone();
+        let files = Self::scope_files(ws, project, everything, main_only, all, ownership);
+        Self::context_settings(ws, &cfg, project, main_only, files.into())
+    }
+
+    /// The files of `all` visible in a project scope.
+    fn scope_files(
+        ws: &Workspace,
+        project: Option<&str>,
+        everything: bool,
+        main_only: bool,
+        mut all: HashMap<String, String>,
+        ownership: &SourceOwnership,
+    ) -> HashMap<String, String> {
         let Some(project) = project.and_then(|n| ws.project(n)) else {
             if !everything {
-                all.retain(|u, _| {
-                    Url::parse(u)
-                        .ok()
-                        .map_or(true, |u| ws.project_for_uri(&u).is_none())
-                });
+                all.retain(|u, _| ownership.get(u).is_none_or(|(owner, _)| owner.is_none()));
             }
+            return all;
+        };
+        let closure = ws.project_closure_for_scope(project, main_only);
+        let names: std::collections::HashSet<&str> =
+            closure.iter().map(|p| p.name.as_str()).collect();
+        all.retain(|u, _| {
+            let Some((Some(owner), path)) = ownership.get(u) else { return false };
+            if !names.contains(owner.as_str()) {
+                return false;
+            }
+            let hides_tests = main_only || *owner != project.name;
+            !hides_tests || path.as_deref()
+                .and_then(|path| ws.project(owner).and_then(|owner| owner.source_folder_for(path)))
+                .is_none_or(|folder| !folder.is_test)
+        });
+        all
+    }
+
+    /// The classpath, compliance and compiler options of a project scope over `all`.
+    fn context_settings(
+        ws: &Workspace,
+        cfg: &Config,
+        project: Option<&str>,
+        main_only: bool,
+        all: super::semantic::SourceFiles,
+    ) -> RequestContext {
+        let Some(project) = project.and_then(|n| ws.project(n)) else {
             let mut options = crate::project::jdtls_default_options();
         // `StandardProjectsManager.configureSettings`: `java.settings.url`.
         options.extend(crate::features::configuration::settings_url_options(
@@ -321,20 +466,6 @@ impl Dispatcher {
             };
         };
         let closure = ws.project_closure_for_scope(project, main_only);
-        let names: std::collections::HashSet<&str> =
-            closure.iter().map(|p| p.name.as_str()).collect();
-        all.retain(|u, _| {
-            let Some(url) = Url::parse(u).ok() else { return false };
-            let Some(owner) = ws.project_for_uri(&url) else { return false };
-            if !names.contains(owner.name.as_str()) {
-                return false;
-            }
-            let hides_tests = main_only || owner.name != project.name;
-            !hides_tests
-                || crate::project::uri_to_path(&url)
-                    .and_then(|path| owner.source_folder_for(&path).map(|f| !f.is_test))
-                    .unwrap_or(true)
-        });
         let mut classpath: Vec<String> = Vec::new();
         for p in &closure {
             for lib in &p.libraries {
@@ -360,15 +491,13 @@ impl Dispatcher {
             crate::features::preferences::current().get_settings_url(),
             &cfg.root_paths,
         ));
-        if ws.runtime_registry.is_some() {
-            if let Some(version) = &ws.vm_version {
-                for key in [crate::project::SOURCE, crate::project::COMPLIANCE, crate::project::TARGET] {
-                    options.insert(key.into(), version.clone());
-                }
+        if let Some(version) = &ws.vm_version {
+            for key in [crate::project::SOURCE, crate::project::COMPLIANCE, crate::project::TARGET] {
+                options.insert(key.into(), version.clone());
             }
         }
         options.extend(cfg.compiler_options.clone());
-        options.extend(project.options.clone());
+        options.extend(project.compiler_options());
         options.insert(
             crate::project::INCLUDE_RUNNING_VM.to_owned(),
             (project.runtime.is_none() && project.classpath.iter().any(|entry| entry.is_jre_container())).to_string(),
@@ -379,7 +508,7 @@ impl Dispatcher {
         let source_level = project
             .compliance()
             .map(str::to_owned)
-            .unwrap_or_else(|| ws.runtime_registry.as_ref().and(ws.vm_version.clone())
+            .unwrap_or_else(|| ws.vm_version.clone()
                 .unwrap_or_else(|| cfg.source_compatibility.clone()));
         RequestContext {
             files: all,
@@ -416,6 +545,7 @@ impl Dispatcher {
                 uris: roots,
                 expected_packages,
                 collect_generated_sources: false,
+                collect_class_files: false,
             })
             .await?
         {
@@ -425,13 +555,13 @@ impl Dispatcher {
         }
     }
 
-    /// Compile saved units and return the annotation processors' generated source data.
+    /// Compile saved units and return generated sources and bytecode.
     pub async fn build_units(
         &self,
         ctx: RequestContext,
         roots: Vec<String>,
         expected_packages: HashMap<String, String>,
-    ) -> Result<(Vec<BridgeDiagnostic>, BTreeMap<String, String>)> {
+    ) -> Result<(Vec<BridgeDiagnostic>, BTreeMap<String, String>, BTreeMap<String, BTreeMap<String, String>>)> {
         let RequestContext {
             files,
             classpath,
@@ -448,14 +578,16 @@ impl Dispatcher {
                 uris: Some(roots),
                 expected_packages,
                 collect_generated_sources: true,
+                collect_class_files: true,
             })
             .await?
         {
             BridgeResponse::Diagnostics {
                 items,
                 generated_sources,
+                class_files,
                 ..
-            } => Ok((items, generated_sources)),
+            } => Ok((items, generated_sources, class_files)),
             BridgeResponse::Error { message, .. } => Err(anyhow!(message)),
             other => Err(anyhow!("unexpected bridge response {other:?}")),
         }
@@ -465,11 +597,7 @@ impl Dispatcher {
     /// return the merged diagnostics; each project only reports diagnostics
     /// for its own files.
     pub async fn compile_all(&self) -> Result<BridgeResponse> {
-        let ws = self
-            .workspace
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let (ws, version) = self.workspace_snapshot();
         let mut targets: Vec<Option<String>> =
             ws.projects.iter().map(|p| Some(p.name.clone())).collect();
         targets.push(None);
@@ -490,7 +618,7 @@ impl Dispatcher {
                 source_level,
                 options,
             } = self
-                .context_for_project(&ws, target.as_deref(), false)
+                .context_from_store(&ws, version, target.as_deref(), false, false)
                 .await;
             if files.is_empty() {
                 continue;
@@ -518,6 +646,7 @@ impl Dispatcher {
                     uris: None,
                     expected_packages: HashMap::new(),
                     collect_generated_sources: false,
+                    collect_class_files: false,
                 })
                 .await?
             {
@@ -531,6 +660,7 @@ impl Dispatcher {
             id: last_id,
             items,
             generated_sources: BTreeMap::new(),
+            class_files: BTreeMap::new(),
         })
     }
 
@@ -911,17 +1041,15 @@ impl Dispatcher {
             crate::features::preferences::current().get_settings_url(),
             &cfg.root_paths,
         ));
-        if ws.runtime_registry.is_some() {
-            if let Some(version) = &ws.vm_version {
-                for key in [crate::project::SOURCE, crate::project::COMPLIANCE, crate::project::TARGET] {
-                    options.insert(key.into(), version.clone());
-                }
+        if let Some(version) = &ws.vm_version {
+            for key in [crate::project::SOURCE, crate::project::COMPLIANCE, crate::project::TARGET] {
+                options.insert(key.into(), version.clone());
             }
         }
         options.extend(cfg.compiler_options.clone());
         match uri.and_then(|u| ws.project_for_uri(u)) {
             Some(project) => {
-                options.extend(project.options.clone());
+                options.extend(project.compiler_options());
                 options.insert(
                     crate::project::INCLUDE_RUNNING_VM.to_owned(),
                     (project.runtime.is_none() && project.classpath.iter().any(|entry| entry.is_jre_container())).to_string(),
@@ -932,7 +1060,7 @@ impl Dispatcher {
                 let level = project
                     .compliance()
                     .map(str::to_owned)
-                    .unwrap_or_else(|| ws.runtime_registry.as_ref().and(ws.vm_version.clone())
+                    .unwrap_or_else(|| ws.vm_version.clone()
                         .unwrap_or_else(|| cfg.source_compatibility.clone()));
                 (options, level)
             }

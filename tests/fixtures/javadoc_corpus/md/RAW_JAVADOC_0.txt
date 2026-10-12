@@ -1,0 +1,38 @@
+This Javadoc contains some ` code `, a link to `IOException` and a table
+
+| header 1 | header 2 |
+|----------|----------|
+| data 1   | data 2   |
+
+<br />
+
+literally \<b\>literal\</b\> and now a list:
+
+* **Coffee**
+  * Mocha
+  * Latte
+* Tea
+  * Darjeeling
+  * Early Grey
+
+<!-- -->
+
+* **Parameters:**
+  * **param1** the first parameter
+  * **param2** the 2nd parameter
+  * **param3**
+* **Returns:**
+  * some kind of result
+* **Throws:**
+  * NastyException a nasty exception
+  * IOException another nasty exception
+* **Author:**
+  * [Ralf](mailto:foo@bar.com)
+  * [Andrew](mailto:bar@foo.com)
+* **Since:**
+  * 1.0
+  * 0
+* @unknown
+  * unknown tag
+* @unknown
+  * another unknown tag

@@ -39,27 +39,7 @@ fn import_simple_java_project() {
     ws.assert_is_java_project(&project);
 }
 
-#[test]
-#[ignore = "the jdt.ls 1.58.0 product cannot open a project whose resource filter uses the unregistered org.eclipse.ui.ide.missingFilter matcher: the oracle (and jdtls-rust) keep it closed, so it is no Java project; upstream's test runtime opens it"]
-fn ignore_missing_resource_filters() {
-    let name = "ignored-filter";
-    let mut ws = workspace();
-    ws.import_projects(&[&format!("eclipse/{name}")]);
-    let project = ws.dir.join("eclipse").join(name);
-    ws.assert_is_java_project(&project);
-    ws.assert_no_errors(&project);
-    // The missing filter is logged to the platform log only: no message is
-    // sent to the client.
-    let logged: Vec<String> = ws
-        .client()
-        .notifications
-        .iter()
-        .filter(|n| n["method"] == "window/logMessage" && n["params"]["type"] == 1)
-        .map(|n| n["params"]["message"].as_str().unwrap_or("").to_owned())
-        .filter(|m| m.contains("Missing resource filter type"))
-        .collect();
-    assert!(logged.is_empty(), "Unexpected logs {logged:?}");
-}
+// ignore_missing_resource_filters exercises the in-process production API in src/.
 
 #[test]
 fn import_multiple_java_project() {
@@ -144,10 +124,10 @@ fn test_preview_features16() {
 }
 
 #[test]
-#[ignore = "needs a JavaSE-26 runtime: upstream registers fake TestVMType JREs for every execution environment, only JDK 25 is installed here (the oracle reports 'Unbound classpath container: JRE System Library [JavaSE-26]')"]
 fn test_preview_features_disabled_by_default() {
     let name = "java26";
     let mut ws = workspace();
+    ws.use_default_runtime("26");
     ws.import_projects(&[&format!("eclipse/{name}")]);
     let project = ws.dir.join("eclipse").join(name);
     ws.assert_is_java_project(&project);
@@ -211,39 +191,7 @@ fn import_java_project_with_root_source() {
     );
 }
 
-#[test]
-#[ignore = "upstream counts 2 markers via IProject.findMarkers but jdt.ls publishes only the Main.java null type mismatch warning (the oracle reports exactly 1), so the marker count is not observable over LSP"]
-fn test_null_analysis() {
-    let name = "testnullable2";
-    let mut ws = workspace();
-    ws.settings["java"]["compile"] = json!({ "nullAnalysis": {
-        "nonnull": ["org.springframework.lang.NonNull", "javax.annotation.Nonnull", "org.eclipse.jdt.annotation.NonNull"],
-        "nullable": ["org.springframework.lang.Nullable", "org.eclipse.jdt.annotation.Nullable", "javax.annotation.Nonnull"],
-        "mode": "automatic"
-    } });
-    ws.import_projects(&[&format!("eclipse/{name}")]);
-    let project = ws.dir.join("eclipse").join(name);
-    ws.assert_is_java_project(&project);
-    ws.build_workspace(true);
-    let markers = ws.all_markers(&project);
-    assert_eq!(2, markers.len(), "{}", markers_to_string(&markers));
-    let marker = markers.iter().find(|(_, d)| {
-        d["severity"] == 2
-            && d["message"]
-                == "Null type mismatch: required '@Nonnull Test' but the provided value is null"
-    });
-    assert!(marker.is_some(), "{}", markers_to_string(&markers));
-    let (uri, _) = marker.unwrap();
-    assert!(uri.ends_with("/Main.java"));
-    assert_eq!(
-        json!("enabled"),
-        ws.java_option(
-            &project,
-            "org.eclipse.jdt.core.compiler.annotation.nullanalysis"
-        )
-    );
-    ws.assert_no_errors(&project);
-}
+// test_null_analysis exercises the in-process production API in src/.
 
 #[test]
 fn do_not_duplicate_import_project() {

@@ -30,7 +30,11 @@ pub struct Caps {
 impl Caps {
     /// `mockLSP3Client()`.
     pub fn lsp3() -> Self {
-        Caps { snippets: true, signature_help: true, ..Default::default() }
+        Caps {
+            snippets: true,
+            signature_help: true,
+            ..Default::default()
+        }
     }
     /// `mockLSP2Client()`.
     pub fn lsp2() -> Self {
@@ -41,7 +45,11 @@ impl Caps {
         Caps {
             snippets,
             signature_help,
-            item_defaults: if item_defaults { vec!["editRange", "insertTextFormat", "insertTextMode"] } else { vec![] },
+            item_defaults: if item_defaults {
+                vec!["editRange", "insertTextFormat", "insertTextMode"]
+            } else {
+                vec![]
+            },
             insert_text_mode_adjust_indentation: true,
             ..Default::default()
         }
@@ -78,7 +86,10 @@ impl Caps {
         }
         caps["textDocument"]["completion"] = completion;
         if !self.signature_help {
-            caps["textDocument"].as_object_mut().unwrap().remove("signatureHelp");
+            caps["textDocument"]
+                .as_object_mut()
+                .unwrap()
+                .remove("signatureHelp");
         }
         caps
     }
@@ -122,7 +133,11 @@ pub fn setup_with(settings: Value) -> T {
     let mut ws = Workspace::new();
     ws.import_projects(&["eclipse/hello"]);
     ws.settings = settings;
-    T { ws, caps: Caps::lsp3(), project: "hello" }
+    T {
+        ws,
+        caps: Caps::lsp3(),
+        project: "hello",
+    }
 }
 
 #[derive(Clone)]
@@ -133,7 +148,12 @@ pub struct Unit {
 
 /// `findCompletionLocation`: after the last (or first after `from`) occurrence.
 pub fn find_completion_location(text: &str, behind: &str, from: usize) -> (u32, u32) {
-    let idx = if from > 0 { from + text[from..].find(behind).unwrap() } else { text.rfind(behind).unwrap_or_else(|| panic!("{behind:?} not in source")) };
+    let idx = if from > 0 {
+        from + text[from..].find(behind).unwrap()
+    } else {
+        text.rfind(behind)
+            .unwrap_or_else(|| panic!("{behind:?} not in source"))
+    };
     let offset = idx + behind.len();
     let before = &text[..offset];
     let line = before.matches('\n').count() as u32;
@@ -151,17 +171,25 @@ impl T {
     /// `getWorkingCopy(path, source)`: the unit `path` of project `hello` with `source`.
     pub fn get_working_copy(&mut self, path: &str, source: &str) -> Unit {
         let root = self.ws.project_root(self.project);
-        let uri = url::Url::from_file_path(root.join(path)).unwrap().to_string();
+        let uri = url::Url::from_file_path(root.join(path))
+            .unwrap()
+            .to_string();
         self.ws.capabilities = self.caps.to_json();
         self.ws.open_with(&uri, source);
-        Unit { uri, text: source.to_owned() }
+        Unit {
+            uri,
+            text: source.to_owned(),
+        }
     }
 
     /// `getWorkingCopy` of an existing unit `uri`.
     pub fn get_working_copy_uri(&mut self, uri: &str, source: &str) -> Unit {
         self.ws.capabilities = self.caps.to_json();
         self.ws.open_with(uri, source);
-        Unit { uri: uri.to_owned(), text: source.to_owned() }
+        Unit {
+            uri: uri.to_owned(),
+            text: source.to_owned(),
+        }
     }
 
     pub fn change(&mut self, unit: &mut Unit, text: &str) {
@@ -200,7 +228,9 @@ impl T {
         v[path[path.len() - 1]] = value;
         if self.ws.client_started() {
             let s = self.ws.settings.clone();
-            self.ws.client().notify("workspace/didChangeConfiguration", json!({ "settings": s }));
+            self.ws
+                .client()
+                .notify("workspace/didChangeConfiguration", json!({ "settings": s }));
             self.ws.wait_idle();
         }
     }
@@ -218,10 +248,26 @@ pub fn s(v: &Value) -> &str {
 pub fn assert_text_edit(line: u64, start: u64, end: u64, text: &str, edit: &Value) {
     assert!(!edit.is_null(), "no text edit");
     assert_eq!(text, s(&edit["newText"]), "{edit:#}");
-    assert_eq!(line, edit["range"]["start"]["line"].as_u64().unwrap(), "{edit:#}");
-    assert_eq!(start, edit["range"]["start"]["character"].as_u64().unwrap(), "{edit:#}");
-    assert_eq!(line, edit["range"]["end"]["line"].as_u64().unwrap(), "{edit:#}");
-    assert_eq!(end, edit["range"]["end"]["character"].as_u64().unwrap(), "{edit:#}");
+    assert_eq!(
+        line,
+        edit["range"]["start"]["line"].as_u64().unwrap(),
+        "{edit:#}"
+    );
+    assert_eq!(
+        start,
+        edit["range"]["start"]["character"].as_u64().unwrap(),
+        "{edit:#}"
+    );
+    assert_eq!(
+        line,
+        edit["range"]["end"]["line"].as_u64().unwrap(),
+        "{edit:#}"
+    );
+    assert_eq!(
+        end,
+        edit["range"]["end"]["character"].as_u64().unwrap(),
+        "{edit:#}"
+    );
 }
 
 pub fn assert_position(line: u64, character: u64, pos: &Value) {
@@ -250,6 +296,7 @@ pub const MODE_AS_IS: u64 = 1;
 pub const MODE_ADJUST_INDENTATION: u64 = 2;
 
 pub fn regex_full_match(pattern: &str, input: &str) -> bool {
-    regex::Regex::new(&format!("^(?:{pattern})$")).unwrap().is_match(input)
+    regex::Regex::new(&format!("^(?:{pattern})$"))
+        .unwrap()
+        .is_match(input)
 }
-

@@ -285,7 +285,18 @@ impl<'a> Parser<'a> {
         match self.javadoc_before(first) {
             Some(doc) => {
                 let deprecated = javadoc_has_deprecated(doc.text(self.src));
-                (doc.start, if deprecated { flags::DEPRECATED } else { 0 })
+                // The Java model includes contiguous leading comments in the
+                // declaration's source range, even before its Javadoc.
+                let lower = if first == 0 { 0 } else { self.end_of(first - 1) };
+                let mut start = doc.start;
+                for comment in self.comments.iter().rev().filter(|c| c.start >= lower && c.end <= doc.start) {
+                    let gap = &self.src[comment.end..start];
+                    if !gap.trim().is_empty() || gap.bytes().filter(|b| *b == b'\n').count() > 1 {
+                        break;
+                    }
+                    start = comment.start;
+                }
+                (start, if deprecated { flags::DEPRECATED } else { 0 })
             }
             None => (self.start_of(first), 0),
         }
@@ -835,6 +846,29 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Index just after the type-argument list starting at the `<` token `i`, or `None` when the
+    /// tokens up to the matching `>` cannot be type arguments (a less-than expression).
+    fn type_args_end(&self, i: usize) -> Option<usize> {
+        let mut depth = 0i32;
+        let mut j = i;
+        while j < self.len() {
+            match self.text(j) {
+                "<" => depth += 1,
+                ">" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(j + 1);
+                    }
+                }
+                "," | "." | "?" | "&" | "[" | "]" | "@" | "extends" | "super" => {}
+                _ if self.is_ident(j) => {}
+                _ => return None,
+            }
+            j += 1;
+        }
+        None
+    }
+
     fn fields(&mut self, first: usize, mod_flags: u32, t: TypeRef, members: &mut Vec<Member>) {
         let (start, doc_flags) = self.decl_start(first);
         let mut pending: Vec<FieldDecl> = Vec::new();
@@ -863,6 +897,14 @@ impl<'a> Parser<'a> {
                                 break;
                             }
                             depth -= 1
+                        }
+                        "<" if self.pos > init_start && self.is_ident(self.pos - 1) => {
+                            // `new HashMap<String, String>()`: skip a type-argument list so its
+                            // commas are not taken for declarator separators.
+                            if let Some(end) = self.type_args_end(self.pos) {
+                                self.pos = end;
+                                continue;
+                            }
                         }
                         "," | ";" if depth <= 0 => break,
                         _ => {}

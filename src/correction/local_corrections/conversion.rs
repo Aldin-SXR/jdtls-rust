@@ -2,7 +2,29 @@
 use crate::semantic_ast::{modifier, resolve::find_parent_type, BindingRef, Node, NodeKind};
 use std::collections::HashSet;
 fn assign(a: BindingRef<'_>, b: BindingRef<'_>) -> bool {
-    a == b || a.data().assignment_targets.contains(&b.id)
+    a == b || a.data().assignment_targets.contains(&b.id) || (a.data().assignment_targets.is_empty() && hierarchy_assignable(a, b))
+}
+/// `a` is a subtype of `b` through the declared supertypes, for types whose
+/// assignment relations were not exported with the AST.
+fn hierarchy_assignable(a: BindingRef<'_>, b: BindingRef<'_>) -> bool {
+    if a.is_primitive() || b.is_primitive() || a.is_array() || b.is_array() || a.is_type_variable() || b.is_type_variable() || a.is_wildcard_type() || b.is_wildcard_type() {
+        return false;
+    }
+    if b.qualified_name() == "java.lang.Object" {
+        return true;
+    }
+    fn walk(a: BindingRef<'_>, b: BindingRef<'_>, seen: &mut HashSet<String>) -> bool {
+        if !seen.insert(a.key().to_owned()) {
+            return false;
+        }
+        let same_class = a.erasure().unwrap_or(a).key() == b.erasure().unwrap_or(b).key();
+        if same_class {
+            let (x, y) = (a.type_arguments(), b.type_arguments());
+            return y.is_empty() || (x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| p.key() == q.key()));
+        }
+        a.superclass().into_iter().chain(a.interfaces()).any(|s| walk(s, b, seen))
+    }
+    walk(a, b, &mut HashSet::new())
 }
 fn unboxed(t: BindingRef<'_>) -> BindingRef<'_> {
     let name = match t.qualified_name() {
@@ -152,6 +174,10 @@ fn parameter(method: BindingRef<'_>, index: usize) -> Option<BindingRef<'_>> {
 /// `ASTNodes.isTargetAmbiguous(expression, expressionIsExplicitlyTyped)`.
 pub(crate) fn target_ambiguous(reference: Node<'_>, explicit: bool) -> bool {
     ambiguous_impl(reference, None, None, true, Some(explicit))
+}
+/// `ASTNodes.isTargetAmbiguous(expression, initializerType)`.
+pub fn is_target_ambiguous(reference: Node<'_>, initializer_type: BindingRef<'_>) -> bool {
+    ambiguous_impl(reference, None, Some(initializer_type), false, None)
 }
 fn ambiguous(
     reference: Node<'_>,

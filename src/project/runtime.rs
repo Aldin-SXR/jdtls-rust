@@ -8,6 +8,36 @@ use std::path::{Path, PathBuf};
 pub const SETTING: &str = "java.configuration.runtimes";
 pub const STANDARD_VM_TYPE: &str = "org.eclipse.jdt.internal.debug.ui.launcher.StandardVMType";
 
+/// JavaProject.internalDefaultRootModules and its requires closure for an
+/// unnamed project. Java 9/10 prefer java.se; Java 11+ choose all modules
+/// exporting an unqualified package. Pre-module projects see the whole image.
+pub fn default_system_modules(facts: &serde_json::Value, source_level: &str) -> Vec<String> {
+    use std::collections::{BTreeSet, HashMap};
+    let modules: HashMap<_, _> = facts.as_array().into_iter().flatten()
+        .filter_map(|m| Some((m.get("name")?.as_str()?, m))).collect();
+    let level = source_level.trim_start_matches("1.").parse::<u32>().unwrap_or(21);
+    let prefer_java_se = matches!(level, 9 | 10) && modules.contains_key("java.se");
+    let mut todo = Vec::new();
+    for (&name, module) in &modules {
+        let exported = module.get("exports").and_then(serde_json::Value::as_array)
+            .is_some_and(|exports| exports.iter().any(|e| e.get("targets")
+                .and_then(serde_json::Value::as_array).is_some_and(Vec::is_empty)));
+        if level < 9 || name == "java.se" && prefer_java_se
+            || exported && !(prefer_java_se && name.starts_with("java.")) {
+            todo.push(name);
+        }
+    }
+    let mut selected = BTreeSet::new();
+    while let Some(name) = todo.pop() {
+        if !selected.insert(name) { continue; }
+        if let Some(module) = modules.get(name) {
+            todo.extend(module.get("requires").and_then(serde_json::Value::as_array)
+                .into_iter().flatten().filter_map(serde_json::Value::as_str));
+        }
+    }
+    selected.into_iter().map(str::to_owned).collect()
+}
+
 pub enum ActionableNotification {}
 impl tower_lsp::lsp_types::notification::Notification for ActionableNotification {
     type Params = serde_json::Value;
@@ -115,7 +145,23 @@ impl VmInstall {
             source: source.clone(),
             javadoc: None,
         })
-        .collect();
+        .collect::<Vec<_>>();
+        let mut libraries = libraries;
+        // `StandardVMType`: the jars of the extension directory (`java.ext.dirs`) of a
+        // JDK 8 are part of its system library (JavaFX's jfxrt.jar, nashorn, ...).
+        if libraries.first().is_some_and(|l| l.path.ends_with("lib/rt.jar")) {
+            if let Some(ext) = libraries[0].path.parent().map(|lib| lib.join("ext")) {
+                let mut jars: Vec<PathBuf> = std::fs::read_dir(&ext)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|x| x == "jar"))
+                    .collect();
+                jars.sort();
+                libraries.extend(jars.into_iter().map(|path| VmLibrary { path, source: None, javadoc: None }));
+            }
+        }
         Self {
             id,
             kind: STANDARD_VM_TYPE.into(),
@@ -347,7 +393,8 @@ impl RuntimeRegistry {
             );
             if let Some(old) = &existing {
                 vm.kind = old.kind.clone();
-                if !old.libraries.is_empty() {
+                // A VM that moves to another installation location loses its library locations.
+                if old.home == home && !old.libraries.is_empty() {
                     vm.libraries = old.libraries.clone();
                 }
             }

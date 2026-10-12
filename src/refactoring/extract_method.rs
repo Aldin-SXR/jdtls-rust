@@ -814,7 +814,7 @@ pub(crate) fn new_type(cu: &mut CuRewrite, _options: &BTreeMap<String, String>, 
         }
     }
     let copy = cu.rewrite.copy_subtree(RNode::Orig(t.id));
-    let dims = decl.list("extraDimensions");
+    let dims = decl.list("extraDimensions2");
     if dims.is_empty() {
         return copy;
     }

@@ -195,7 +195,6 @@ fn test_settings() {
 
 // https://github.com/redhat-developer/vscode-java/issues/2222
 #[test]
-#[ignore = "observes the Java builder's output: the Rust build does not write class files to the project's output folder"]
 fn test_configure_settings() {
     let mut f = set_up();
     let file = f.ws.project_root("hello").join("bin/org/sample/Test.class");

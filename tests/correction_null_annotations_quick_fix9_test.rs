@@ -174,7 +174,6 @@ fn test_bug530580a() {
 }
 
 #[test]
-#[ignore = "the compiler bridge reports no IllegalRedefinitionToNonNullParameter when @NonNullByDefault comes from module-info.java (passes on the oracle)"]
 fn test_bug530580b() {
     let (mut t, root) = setup();
     let str = concat!(

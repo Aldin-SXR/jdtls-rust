@@ -87,6 +87,12 @@ impl WorkspaceExecuteCommandHandler {
         self.descriptors.write().unwrap_or_else(|e| e.into_inner()).push(Arc::new(descriptor));
     }
 
+    /// Removes the contributions whose id satisfies `matches` (the extension
+    /// registry's `removed` event).
+    pub fn unregister_where(&self, matches: impl Fn(&str) -> bool) {
+        self.descriptors.write().unwrap_or_else(|e| e.into_inner()).retain(|d| !matches(&d.id));
+    }
+
     /// `getAllCommands()`.
     pub fn all_commands(&self) -> std::collections::BTreeSet<String> {
         self.descriptors

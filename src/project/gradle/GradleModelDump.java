@@ -41,6 +41,7 @@ public class GradleModelDump {
         List<String> jvmArgs = new ArrayList<>();
         List<String> buildArgs = new ArrayList<>();
         List<String> aptScripts = new ArrayList<>();
+        List<String> runTasks = new ArrayList<>();
         for (String line : lines) {
             int eq = line.indexOf('=');
             if (eq < 0) {
@@ -58,6 +59,7 @@ public class GradleModelDump {
                 case "mode" -> mode = v;
                 case "jvmarg" -> jvmArgs.add(v);
                 case "arg" -> buildArgs.add(v);
+                case "task" -> runTasks.add(v);
                 default -> {
                 }
             }
@@ -79,6 +81,11 @@ public class GradleModelDump {
             try (ProjectConnection connection = connector.connect()) {
                 if (mode.equals("apt")) {
                     apt(sb, configure(connection.model(Map.class), javaHome, jvmArgs, buildArgs, offline).get());
+                    Files.writeString(new File(out).toPath(), sb.toString(), StandardCharsets.UTF_8);
+                    System.exit(0);
+                }
+                if (mode.equals("tasks")) {
+                    runTasks(sb, connection, javaHome, jvmArgs, offline, runTasks);
                     Files.writeString(new File(out).toPath(), sb.toString(), StandardCharsets.UTF_8);
                     System.exit(0);
                 }
@@ -197,6 +204,35 @@ public class GradleModelDump {
         }
         sb.append("{\"tasks\":");
         list(sb, tasks);
+        sb.append(",\"stderr\":");
+        str(sb, err.toString(StandardCharsets.UTF_8));
+        sb.append('}');
+    }
+
+    /** Runs the given tasks, like ProtobufSupport.runGenerateProtobufTasks (connection.newBuild().forTasks(..).run()). */
+    private static void runTasks(StringBuilder sb, ProjectConnection connection, String javaHome, List<String> jvmArgs, boolean offline, List<String> tasks) {
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+        String error = null;
+        try {
+            org.gradle.tooling.BuildLauncher launcher = connection.newBuild().setStandardError(err).setStandardOutput(stdout).forTasks(tasks.toArray(new String[0]));
+            if (!javaHome.isEmpty()) {
+                launcher.setJavaHome(new File(javaHome));
+            }
+            if (!jvmArgs.isEmpty()) {
+                launcher.setJvmArguments(jvmArgs);
+            }
+            if (offline) {
+                launcher.withArguments("--offline");
+            }
+            launcher.run();
+        } catch (Exception e) {
+            error = String.valueOf(e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+        sb.append("{\"tasks\":");
+        list(sb, tasks);
+        sb.append(",\"error\":");
+        str(sb, error);
         sb.append(",\"stderr\":");
         str(sb, err.toString(StandardCharsets.UTF_8));
         sb.append('}');

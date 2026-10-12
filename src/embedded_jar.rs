@@ -22,11 +22,19 @@ fn jar_hash() -> u64 {
 }
 
 /// Unix socket path for the shared ecj-bridge daemon process.
-/// Path: `<tmp>/ecj-bridge-<hash>.sock`
+/// Path: `<tmp>/ecj-bridge-<hash>.sock`; Java agents participate in the hash so
+/// an agent-enabled server cannot reuse an unmodified compiler process.
 pub fn socket_path() -> &'static Path {
     SOCKET_PATH
         .get_or_init(|| {
-            std::env::temp_dir().join(format!("ecj-bridge-{:016x}.sock", jar_hash()))
+            let mut hash = jar_hash();
+            for argument in std::env::args().filter(|argument| argument.starts_with("-javaagent:")) {
+                for byte in argument.bytes().chain(std::iter::once(0)) {
+                    hash ^= byte as u64;
+                    hash = hash.wrapping_mul(0x100000001b3);
+                }
+            }
+            std::env::temp_dir().join(format!("ecj-bridge-{hash:016x}.sock"))
         })
         .as_path()
 }

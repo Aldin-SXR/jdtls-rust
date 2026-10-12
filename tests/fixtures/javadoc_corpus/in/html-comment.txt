@@ -1,0 +1,1 @@
+before <!-- hidden <b>text</b> --> after

@@ -4,15 +4,16 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod add_missing_method;
 mod lambda;
 mod convert_var;
-mod method_ref;
-mod pattern_switch;
+pub(crate) mod method_ref;
+pub mod pattern_switch;
 mod nls;
 mod static_import;
 mod string_concat;
-mod switch_expression;
-mod text_block;
+pub mod switch_expression;
+pub mod text_block;
 mod util;
 mod variable;
 
@@ -24,6 +25,7 @@ use crate::refactoring::extract_constant::ExtractConstant;
 use crate::refactoring::extract_field::{self, ExtractField};
 use crate::refactoring::extract_method::ExtractMethod;
 use crate::refactoring::extract_temp::ExtractTemp;
+use crate::refactoring::promote_temp::PromoteTempToField;
 use crate::semantic_ast::{Ast, NodeKind};
 
 /// `QuickAssistProcessor.getAssists`.
@@ -54,6 +56,7 @@ pub async fn assists(env: &Env<'_>, req: &Request<'_>) -> Vec<Proposal> {
         lambda::change_lambda_body_to_expression(&req.context, covering, &mut proposals);
         method_ref::clean_up_lambda(&req.context, &options, covering, &mut proposals);
         method_ref::convert_method_reference_to_lambda(&req.context, covering, &mut proposals);
+        add_missing_method::add_missing_method_declaration(&req.context, &options, covering, &mut proposals);
         method_ref::convert_lambda_to_method_reference(&req.context, &options, covering, &mut proposals);
         string_concat::convert_to_message_format(&req.context, &options, covering, &mut proposals);
         string_concat::convert_to_string_buffer(&req.context, &options, covering, &mut proposals);
@@ -100,6 +103,7 @@ pub async fn refactor_proposals(env: &Env<'_>, req: &Request<'_>) -> Vec<Proposa
         if let Some(p) = extract_field_proposal(env, req, problems_at_location).await {
             proposals.push(p);
         }
+        crate::refactoring::anonymous_to_nested::convert_anonymous_to_nested_proposal(env, &req.context, covering, Some(req.params), &mut proposals).await;
         let options = env.options(&req.context.ast.uri).await;
         convert_var::convert_var_type_to_resolved_type(env, &req.context, &options, covering, &mut proposals).await;
         convert_var::convert_resolved_type_to_var_type(&req.context, &options, covering, &mut proposals);
@@ -107,10 +111,24 @@ pub async fn refactor_proposals(env: &Env<'_>, req: &Request<'_>) -> Vec<Proposa
     }
     proposals.extend(super::local_corrections::assignment_refactors(env, req).await);
     if no_errors_at_location(req, covering) {
+        super::local_corrections::surround_refactor(env, &req.context, &mut proposals).await;
+    }
+    if no_errors_at_location(req, covering) {
         super::convert_proposals::convert_anonymous_to_lambda_proposal(env, &req.context, covering, &mut proposals).await;
         super::convert_proposals::convert_lambda_to_anonymous_proposal(env, &req.context, covering, &mut proposals).await;
         super::convert_proposals::convert_for_loop_proposal(env, &req.context, covering, &mut proposals).await;
+        proposals.extend(crate::refactoring::change_signature::change_signature_proposal(&req.context, req.params));
+        crate::refactoring::introduce_parameter::introduce_parameter_proposals(
+            env,
+            &req.context,
+            req.params,
+            !req.locations.is_empty(),
+            crate::features::preferences::extended_capability("advancedIntroduceParameterRefactoringSupport"),
+            &mut proposals,
+        )
+        .await;
         super::inline::inline_proposals(env, &req.context, covering, &mut proposals).await;
+        crate::refactoring::make_static::make_static_proposal(env, &req.context, covering, &mut proposals).await;
     }
     proposals
 }
@@ -431,11 +449,95 @@ impl LazyChange for ExtractFieldChange {
 /// `RefactorProcessor.getExtractFieldProposal` /
 /// `RefactorProposalUtility.getGenericExtractFieldProposal`.
 async fn extract_field_proposal(env: &Env<'_>, req: &Request<'_>, problems_at_location: bool) -> Option<Proposal> {
-    // TODO: upstream tries `getConvertVariableToFieldProposal`
-    // (PromoteTempToFieldRefactoring) first; it is not ported yet.
     let return_as_command = crate::features::preferences::extended_capability("advancedExtractRefactoringSupport");
+    // `getGenericExtractFieldProposal`: "Convert Local Variable to Field" first.
+    if let Some(proposal) = convert_variable_to_field_proposal(env, &req.context, None, return_as_command, Some(req.params)).await {
+        return Some(proposal);
+    }
     let infer_selection = crate::features::preferences::extended_capability_list_contains("inferSelectionSupport", "extractField");
     extract_field_proposal_for(env, &req.context, problems_at_location, None, return_as_command, infer_selection, Some(req.params)).await
+}
+
+/// The `PromoteTempToFieldRefactoring` behind a "Convert Local Variable to Field" proposal
+/// (`RefactoringCorrectionProposalCore` whose `init` sets the first guessed field name).
+pub struct ConvertVariableToFieldChange {
+    pub ast: Arc<Ast>,
+    pub temp: crate::semantic_ast::NodeId,
+    pub initialize_in: Option<i32>,
+}
+
+impl ConvertVariableToFieldChange {
+    /// `createTextChange()`: the change and the `"name"` linked positions (no change when the
+    /// final check is fatal).
+    pub fn create(&self, options: BTreeMap<String, String>) -> (Vec<CuChange>, Vec<(crate::rewrite::RNode, i32)>) {
+        let mut r = PromoteTempToField::new(self.ast.clone(), options, self.temp);
+        if !r.check_initial_conditions().is_ok() {
+            return (Vec::new(), Vec::new());
+        }
+        if let Some(scope) = self.initialize_in {
+            r.set_initialize_in(scope);
+        }
+        if let Some(name) = r.guess_field_names().first() {
+            r.set_field_name(name);
+        }
+        if r.check_final_conditions().has_fatal_error() {
+            return (Vec::new(), Vec::new());
+        }
+        let cu = r.create_change();
+        (vec![CuChange::rewrite(cu.rewrite).with_imports(cu.imports)], r.name_positions.clone())
+    }
+}
+
+#[tower_lsp::async_trait]
+impl LazyChange for ConvertVariableToFieldChange {
+    async fn compute(&self, env: &Env<'_>) -> anyhow::Result<Vec<CuChange>> {
+        let options = env.options(&self.ast.uri).await;
+        Ok(self.create(options).0)
+    }
+}
+
+/// `RefactorProposalUtility.getConvertVariableToFieldProposal(params, context, problemsAtLocation,
+/// formatterOptions, initializeIn, returnAsCommand)`.
+pub async fn convert_variable_to_field_proposal(
+    env: &Env<'_>,
+    ctx: &Context,
+    initialize_in: Option<&str>,
+    return_as_command: bool,
+    params: Option<&tower_lsp::lsp_types::CodeActionParams>,
+) -> Option<Proposal> {
+    let temp = PromoteTempToField::declaration_for_selection(&ctx.ast, ctx.covered_node(), ctx.covering_node(), ctx.selection_length)?;
+    let options = env.options(&ctx.ast.uri).await;
+    let mut refactoring = PromoteTempToField::new(ctx.ast.clone(), options, temp);
+    if !refactoring.check_initial_conditions().is_ok() {
+        return None;
+    }
+    let scope = initialize_scope_from_name(initialize_in);
+    if let Some(scope) = scope {
+        refactoring.set_initialize_in(scope);
+    }
+    let label = messages::ls_correction("QuickAssistProcessor_extract_to_field_description");
+    if return_as_command {
+        let mut scopes = Vec::new();
+        if refactoring.can_enable_setting_declare_in_method() {
+            scopes.push(INITIALIZE_SCOPES[extract_field::INITIALIZE_IN_METHOD as usize]);
+        }
+        if refactoring.can_enable_setting_declare_in_field_declaration() {
+            scopes.push(INITIALIZE_SCOPES[extract_field::INITIALIZE_IN_FIELD as usize]);
+        }
+        if refactoring.can_enable_setting_declare_in_constructors() {
+            scopes.push(INITIALIZE_SCOPES[extract_field::INITIALIZE_IN_CONSTRUCTOR as usize]);
+        }
+        let params_json = serde_json::to_value(params).expect("serializable code action parameters");
+        return Some(Proposal::command(
+            label,
+            kind::REFACTOR_EXTRACT_FIELD,
+            relevance::CONVERT_LOCAL_TO_FIELD,
+            "java.action.applyRefactoringCommand",
+            vec![serde_json::json!("convertVariableToField"), params_json, serde_json::json!({ "initializedScopes": scopes })],
+        ));
+    }
+    let change = ConvertVariableToFieldChange { ast: ctx.ast.clone(), temp, initialize_in: scope };
+    Some(Proposal::new(label, kind::REFACTOR_EXTRACT_FIELD, relevance::CONVERT_LOCAL_TO_FIELD, Change::Lazy(Box::new(change))))
 }
 
 /// `RefactorProposalUtility.getExtractFieldProposal(params, context,

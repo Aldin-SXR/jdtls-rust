@@ -62,6 +62,9 @@ pub struct MalformedTree(pub String);
 #[derive(Clone, Debug)]
 pub struct EditTree {
     pub edits: Vec<Edit>,
+    /// `RangeMarker` edits that belong to a tracked node (`ASTRewrite.track`):
+    /// `(edit index, node)`.
+    pub tracks: Vec<(usize, super::RNode)>,
 }
 
 impl Default for EditTree {
@@ -73,7 +76,7 @@ impl Default for EditTree {
 impl EditTree {
     /// A tree whose root (index 0) is an undefined `MultiTextEdit`.
     pub fn new() -> Self {
-        EditTree { edits: vec![Edit { offset: 0, length: 0, kind: EditKind::Multi, children: Vec::new(), parent: None, modifier: None, defined: false }] }
+        EditTree { edits: vec![Edit { offset: 0, length: 0, kind: EditKind::Multi, children: Vec::new(), parent: None, modifier: None, defined: false }], tracks: Vec::new() }
     }
 
     pub const ROOT: usize = 0;
@@ -182,6 +185,44 @@ impl EditTree {
     pub fn apply(&self, text: &[u16]) -> Vec<u16> {
         let mut sources: Vec<Option<Vec<u16>>> = vec![None; self.edits.len()];
         self.render(Self::ROOT, text, &mut sources, true)
+    }
+
+    /// The text edit `e` (a `RangeMarker`: a tracked position) covers once
+    /// the tree is applied to `text` (`TextEdit.apply(.., UPDATE_REGIONS)` then reading the
+    /// marker's region).
+    pub fn rendered(&self, e: usize, text: &[u16]) -> Vec<u16> {
+        let mut sources: Vec<Option<Vec<u16>>> = vec![None; self.edits.len()];
+        self.render(e, text, &mut sources, false)
+    }
+
+    /// The offset in the text `text` becomes once the tree is applied at which the region of the
+    /// edit `target` (a `RangeMarker` of a tracked node) starts.
+    pub fn rendered_offset(&self, target: usize, text: &[u16]) -> usize {
+        let mut path = vec![target];
+        let mut current = target;
+        while let Some(parent) = self.edits[current].parent {
+            path.push(parent);
+            current = parent;
+        }
+        path.reverse();
+        let mut sources: Vec<Option<Vec<u16>>> = vec![None; self.edits.len()];
+        let mut base = 0usize;
+        for pair in path.windows(2) {
+            let (parent, child) = (pair[0], pair[1]);
+            let mut pos = if parent == Self::ROOT { 0 } else { self.offset(parent).max(0) as usize };
+            for &c in &self.edits[parent].children {
+                let cs = (self.offset(c).max(0) as usize).min(text.len());
+                if c == child {
+                    base += cs.saturating_sub(pos);
+                    break;
+                }
+                let ce = (self.exclusive_end(c).max(0) as usize).min(text.len());
+                base += cs.saturating_sub(pos);
+                base += self.render(c, text, &mut sources, false).len();
+                pos = pos.max(ce);
+            }
+        }
+        base
     }
 
     fn source_content(&self, e: usize, text: &[u16], sources: &mut Vec<Option<Vec<u16>>>) -> Vec<u16> {
@@ -308,6 +349,7 @@ impl EditTree {
             let _ = i;
             self.edits.push(ed);
         }
+        self.tracks.extend(other.tracks.iter().map(|&(e, node)| (e + base, node)));
         // `MultiTextEdit.defineRegion(parent.getOffset())`.
         let (o, l) = if self.edits[base].children.is_empty() {
             (self.offset(Self::ROOT), 0)

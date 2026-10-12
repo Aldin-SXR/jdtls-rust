@@ -34,6 +34,8 @@ pub enum TypeOrigin {
 
 #[derive(Debug, Clone)]
 pub struct TypeEntry {
+    pub anonymous: bool,
+    pub local: bool,
     pub package: String,
     /// Enclosing type names (outermost first) for member types.
     pub enclosing: Vec<String>,
@@ -46,6 +48,13 @@ pub struct TypeEntry {
 }
 
 impl TypeEntry {
+    /// BinaryType's element name is the final `$` segment even when the
+    /// index records a generated class as a top-level binary type.
+    pub fn display_name(&self) -> &str {
+        if self.is_binary() { self.name.rsplit('$').next().unwrap_or(&self.name) }
+        else { &self.name }
+    }
+
     /// `TypeNameMatch.getTypeContainerName`: package, or the enclosing type
     /// qualified with dots.
     pub fn container(&self) -> String {
@@ -74,6 +83,19 @@ pub struct MethodEntry {
 
 /// Source types and methods of one compilation unit.
 pub fn source_entries(uri: &str, text: &str) -> (Vec<TypeEntry>, Vec<MethodEntry>) {
+    // These facts depend only on the URI and the complete source text. Keep
+    // one revision per URI; project ownership and search preferences remain
+    // request-local. Comparing the text also covers unsaved and disk edits.
+    {
+        let mut guard = SOURCE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = guard.get_or_insert_with(SourceEntriesCache::default);
+        cache.clock += 1;
+        let clock = cache.clock;
+        if let Some(entry) = cache.entries.get_mut(uri).filter(|entry| entry.text == text) {
+            entry.used = clock;
+            return entry.facts.clone();
+        }
+    }
     let cu = java_model::parse(text);
     let package = cu.package.as_ref().map(|p| p.name.clone()).unwrap_or_default();
     let mut types = Vec::new();
@@ -81,8 +103,42 @@ pub fn source_entries(uri: &str, text: &str) -> (Vec<TypeEntry>, Vec<MethodEntry
     for t in &cu.types {
         collect(uri, &package, &[], t, &mut types, &mut methods);
     }
-    (types, methods)
+    let facts = (types, methods);
+    if text.len() <= SOURCE_TEXT_BUDGET {
+        let mut guard = SOURCE_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = guard.get_or_insert_with(SourceEntriesCache::default);
+        if let Some(previous) = cache.entries.remove(uri) {
+            cache.text_bytes -= previous.text.len();
+        }
+        cache.clock += 1;
+        let used = cache.clock;
+        cache.text_bytes += text.len();
+        cache.entries.insert(uri.to_owned(), CachedSourceEntries { text: text.to_owned(), facts: facts.clone(), used });
+        while cache.text_bytes > SOURCE_TEXT_BUDGET || cache.entries.len() > SOURCE_ENTRY_LIMIT {
+            let Some(oldest) = cache.entries.iter().min_by_key(|(_, entry)| entry.used).map(|(uri, _)| uri.clone()) else { break };
+            if let Some(entry) = cache.entries.remove(&oldest) { cache.text_bytes -= entry.text.len(); }
+        }
+    }
+    facts
 }
+
+const SOURCE_TEXT_BUDGET: usize = 4 * 1024 * 1024;
+const SOURCE_ENTRY_LIMIT: usize = 4096;
+
+struct CachedSourceEntries {
+    text: String,
+    facts: (Vec<TypeEntry>, Vec<MethodEntry>),
+    used: u64,
+}
+
+#[derive(Default)]
+struct SourceEntriesCache {
+    entries: HashMap<String, CachedSourceEntries>,
+    text_bytes: usize,
+    clock: u64,
+}
+
+static SOURCE_ENTRIES: Mutex<Option<SourceEntriesCache>> = Mutex::new(None);
 
 fn collect(uri: &str, package: &str, enclosing: &[String], t: &TypeDecl, types: &mut Vec<TypeEntry>, methods: &mut Vec<MethodEntry>) {
     if t.anonymous || t.enum_body {
@@ -96,6 +152,8 @@ fn collect(uri: &str, package: &str, enclosing: &[String], t: &TypeDecl, types: 
         _ => {}
     }
     types.push(TypeEntry {
+        anonymous: false,
+        local: false,
         package: package.to_owned(),
         enclosing: enclosing.to_vec(),
         name: t.name.clone(),
@@ -166,7 +224,8 @@ pub fn store_listing(v: &Value) {
         let map = guard.get_or_insert_with(HashMap::new);
         for a in archives {
             let Some(path) = a.get("path").and_then(Value::as_str) else { continue };
-            let types = parse_types(a.get("types"), path, None);
+            let types = parse_types(a.get("types"), path, None).into_iter()
+                .filter(|t| !t.anonymous && !t.local).collect();
             map.insert(path.to_owned(), CachedArchive { stamp: stamp(path), types });
         }
     }
@@ -175,11 +234,31 @@ pub fn store_listing(v: &Value) {
         let mut types = Vec::new();
         for m in jdk.get("modules").and_then(Value::as_array).into_iter().flatten() {
             let module = m.get("module").and_then(Value::as_str).unwrap_or("").to_owned();
-            types.extend(parse_types(m.get("types"), &jrt, Some(module)));
+            types.extend(parse_types(m.get("types"), &jrt, Some(module)).into_iter()
+                .filter(|t| !t.anonymous && !t.local));
         }
         let home = jdk.get("home").and_then(Value::as_str).unwrap_or("").to_owned();
         *JDK.lock().unwrap_or_else(|e| e.into_inner()) = Some((home, types));
     }
+}
+
+/// Type hierarchies include local and anonymous classes which workspace
+/// symbol searches deliberately omit.
+pub fn hierarchy_listing(v: &Value) -> Vec<TypeEntry> {
+    let mut types = Vec::new();
+    for archive in v["archives"].as_array().into_iter().flatten() {
+        if let Some(path) = archive["path"].as_str() {
+            types.extend(parse_types(archive.get("types"), path, None));
+        }
+    }
+    if let Some(jdk) = v.get("jdk") {
+        let root = jdk["jrtFs"].as_str().unwrap_or("");
+        for module in jdk["modules"].as_array().into_iter().flatten() {
+            types.extend(parse_types(module.get("types"), root,
+                module["module"].as_str().map(str::to_owned)));
+        }
+    }
+    types
 }
 
 fn parse_types(v: Option<&Value>, archive: &str, module: Option<String>) -> Vec<TypeEntry> {
@@ -189,14 +268,21 @@ fn parse_types(v: Option<&Value>, archive: &str, module: Option<String>) -> Vec<
         let package = t.first().and_then(Value::as_str).unwrap_or("").to_owned();
         let simple = t.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
         let modifiers = t.get(2).and_then(Value::as_u64).unwrap_or(0) as u32;
-        let mut parts: Vec<String> = simple.split('$').map(str::to_owned).collect();
-        let name = parts.pop().unwrap_or_default();
+        let enclosing: Vec<String> = match t.get(7) {
+            Some(Value::String(raw)) => raw.rsplit('/').next().unwrap_or(raw).split('$').map(str::to_owned).collect(),
+            Some(Value::Null) | Some(Value::Bool(false)) => Vec::new(),
+            _ => simple.split('$').take(simple.split('$').count().saturating_sub(1)).map(str::to_owned).collect(),
+        };
+        let name = if enclosing.is_empty() { simple.clone() }
+            else { simple.rsplit('$').next().unwrap_or(&simple).to_owned() };
         if name.is_empty() {
             continue;
         }
         out.push(TypeEntry {
+            anonymous: t.get(9).and_then(Value::as_bool).unwrap_or(false),
+            local: t.get(10).and_then(Value::as_bool).unwrap_or(false),
             package,
-            enclosing: parts,
+            enclosing,
             name,
             modifiers,
             super_types: t.get(3).and_then(Value::as_str).into_iter().chain(
@@ -220,6 +306,7 @@ fn parse_types(v: Option<&Value>, archive: &str, module: Option<String>) -> Vec<
 pub enum MatchRule {
     Pattern,
     CamelCase,
+    Prefix,
 }
 
 /// `CharOperation.match(pattern, name, false)`: `*` and `?` wildcards,
@@ -307,17 +394,29 @@ pub fn camel_case_match(pattern: &str, name: &str) -> bool {
 pub fn name_matches(pattern: &str, rule: MatchRule, name: &str) -> bool {
     match rule {
         MatchRule::Pattern => pattern_match(pattern, name),
+        MatchRule::Prefix => name.to_lowercase().starts_with(&pattern.to_lowercase()),
         MatchRule::CamelCase => {
             camel_case_match(pattern, name) || name.to_lowercase().starts_with(&pattern.to_lowercase())
         }
     }
 }
 
-/// `SearchPattern.validateMatchRule`: wildcards turn camel case into a
-/// pattern match.
+/// `SearchPattern.validateMatchRule`: wildcards use pattern matching and
+/// identifiers without enough uppercase letters fall back to prefix matching.
 pub fn validate_rule(pattern: &str, rule: MatchRule) -> MatchRule {
     if rule == MatchRule::CamelCase && (pattern.contains('*') || pattern.contains('?')) {
         MatchRule::Pattern
+    } else if rule == MatchRule::CamelCase {
+        let uppercase = pattern.chars().filter(|c| c.is_uppercase()).count();
+        let first_uppercase = pattern.chars().next().is_some_and(char::is_uppercase);
+        let identifier = pattern.chars().enumerate().all(|(i, c)| {
+            c == '_' || c == '$' || c.is_alphabetic() || i > 0 && c.is_numeric()
+        });
+        if identifier && uppercase > usize::from(first_uppercase) {
+            rule
+        } else {
+            MatchRule::Prefix
+        }
     } else {
         rule
     }
@@ -353,3 +452,12 @@ mod tests {
         assert!(pattern_match("B*", "bar"));
     }
 }
+    #[test]
+    fn search_pattern_validates_camel_case_before_matching() {
+        let rule = validate_rule("D1", MatchRule::CamelCase);
+        assert_eq!(rule, MatchRule::Prefix);
+        assert!(name_matches("D1", rule, "D12ClientHelloConsumer"));
+        assert!(!name_matches("D1", rule, "Double128Vector"));
+        assert_eq!(validate_rule("NPE", MatchRule::CamelCase), MatchRule::CamelCase);
+        assert_eq!(validate_rule("gR", MatchRule::CamelCase), MatchRule::CamelCase);
+    }

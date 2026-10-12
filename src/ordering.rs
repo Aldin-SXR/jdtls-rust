@@ -82,6 +82,7 @@ where
         } else {
             None
         };
+        let traced = crate::perf_trace::enabled().then(|| (req.method().to_owned(), std::time::Instant::now()));
         let fut = self.inner.call(req);
         Box::pin(async move {
             for mut rx in earlier {
@@ -92,6 +93,9 @@ where
                 }
             }
             let result = fut.await;
+            if let Some((method, started)) = traced {
+                crate::perf_trace::record("lsp", &method, started, &format!("end={}", crate::perf_trace::epoch_micros()));
+            }
             if let Some(tx) = done {
                 let _ = tx.send(true);
             }

@@ -304,8 +304,14 @@ pub(super) fn assignment_rhs<'a>(statement: Node<'a>) -> Option<Node<'a>> {
 }
 
 fn execute(op: &Operation<'_>, ctx: &Context, options: &Options) -> Option<(ASTRewrite, ImportRewrite)> {
-    let mut rw = ASTRewrite::new(ctx.ast.clone());
+    let rw = ASTRewrite::new(ctx.ast.clone());
     let mut imports = ImportRewrite::create_for_corrections(ctx.ast.clone(), options);
+    let rw = execute_with(op, rw, &mut imports)?;
+    Some((rw, imports))
+}
+
+/// `SwitchExpressionsFixOperation.rewriteAST` on a shared rewrite.
+fn execute_with(op: &Operation<'_>, mut rw: ASTRewrite, imports: &mut ImportRewrite) -> Option<ASTRewrite> {
     let switch_statement = op.switch_statement;
 
     let mut statements: Vec<RNode> = Vec::new();
@@ -488,7 +494,7 @@ fn execute(op: &Operation<'_>, ctx: &Context, options: &Options) -> Option<(ASTR
                                 }
                                 replace_with_leading_comments(&mut rw, block, declaration?, new_var);
                                 rw.list_remove(RNode::Orig(block.id), "statements", RNode::Orig(switch_statement.id));
-                                return Some((rw, imports));
+                                return Some(rw);
                             }
                             break;
                         }
@@ -511,7 +517,7 @@ fn execute(op: &Operation<'_>, ctx: &Context, options: &Options) -> Option<(ASTR
         Some(block) => replace_with_leading_comments(&mut rw, block, switch_statement, new_expression_statement),
         None => rw.replace(RNode::Orig(switch_statement.id), Some(new_expression_statement)),
     }
-    Some((rw, imports))
+    Some(rw)
 }
 
 /// `replaceWithLeadingComments`.
@@ -564,4 +570,37 @@ pub fn convert_to_switch_expression(ctx: &Context, options: &Options, covering: 
     let Some((rw, imports)) = execute(&op, ctx, options) else { return };
     let label = messages::fix("SwitchExpressionsFix_convert_to_switch_expression");
     out.push(Proposal::new(label, kind::QUICK_ASSIST, relevance::CONVERT_TO_SWITCH_EXPRESSION, Change::Cu(vec![CuChange::rewrite(rw).with_imports(imports)])));
+}
+
+/// `SwitchExpressionsFixCore.createCleanUp`: every convertible switch statement
+/// of the unit, rewritten into one change.
+pub fn cleanup_rewrite(ast: &std::sync::Arc<crate::semantic_ast::Ast>, options: &Options) -> Option<(ASTRewrite, ImportRewrite)> {
+    if !compliance_at_least(options, "14") {
+        return None;
+    }
+    fn collect<'a>(node: Node<'a>, out: &mut Vec<Operation<'a>>) {
+        if node.is(NodeKind::SwitchStatement) {
+            if let Some(op) = get_operation(node) {
+                out.push(op);
+            }
+        }
+        for child in node.children() {
+            collect(child, out);
+        }
+    }
+    let mut operations = Vec::new();
+    collect(ast.root(), &mut operations);
+    if operations.is_empty() {
+        return None;
+    }
+    let mut rw = ASTRewrite::new(ast.clone());
+    let mut imports = ImportRewrite::create_for_corrections(ast.clone(), options);
+    for op in &operations {
+        let backup = rw.clone();
+        rw = match execute_with(op, rw, &mut imports) {
+            Some(done) => done,
+            None => backup,
+        };
+    }
+    Some((rw, imports))
 }

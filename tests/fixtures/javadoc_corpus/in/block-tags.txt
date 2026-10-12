@@ -1,0 +1,6 @@
+Description.
+@param <T> element type
+@param value input
+@throws IOException on failure
+@since 1.0
+@deprecated use another method

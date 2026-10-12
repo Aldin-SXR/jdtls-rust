@@ -158,7 +158,6 @@ fn test_convert_to_lambda4() {
 }
 
 #[test]
-#[ignore = "upstream method has no @Test annotation and is never run"]
 fn test_convert_to_lambda5() {
     let (mut t, root) = setup();
     let mut buf = String::new();

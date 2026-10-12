@@ -35,8 +35,8 @@ public class InMemoryNameEnvironment implements INameEnvironment {
         new ConcurrentHashMap<>();
 
     /** URI string → Java source code for all open files */
-    private final Map<String, String> sourceFiles;
-    private final Set<String> sourcePackages = new HashSet<>();
+    final Map<String, String> sourceFiles;
+    private final Set<String> sourcePackages;
     private Map<String, String> expectedPackages;
 
     /** Expected package per source URI (see {@link InMemoryCompilationUnit}). */
@@ -54,7 +54,7 @@ public class InMemoryNameEnvironment implements INameEnvironment {
     }
 
     /** Binary class name (e.g. "com/example/Foo") → bytecode, built as we compile */
-    private final Map<String, byte[]> compiledClasses = new ConcurrentHashMap<>();
+    final Map<String, byte[]> compiledClasses = new ConcurrentHashMap<>();
 
     /** Receives the module of every classpath type that is looked up (see {@link #recordModules}). */
     private Set<String> moduleSink;
@@ -65,31 +65,68 @@ public class InMemoryNameEnvironment implements INameEnvironment {
     }
 
     /** Classpath entries sourced from the shared cache — never closed by this instance. */
-    private final List<ClasspathEntry> classpathEntries;
+    final List<ClasspathEntry> classpathEntries;
 
     public InMemoryNameEnvironment(Map<String, String> sourceFiles, List<String> classpath) {
         this.sourceFiles = sourceFiles;
         this.classpathEntries = cachedClasspath(classpath);
-        this.fragmentPackages = SourceLayout.fragmentPackages(sourceFiles);
-        for (String fragment : fragmentPackages.values()) {
-            String pkg = fragment.replace('.', '/');
-            while (!pkg.isEmpty()) {
-                sourcePackages.add(pkg);
-                int slash = pkg.lastIndexOf('/');
-                pkg = slash < 0 ? "" : pkg.substring(0, slash);
-            }
+        Layout layout = Layout.of(sourceFiles);
+        this.fragmentPackages = layout.fragmentPackages;
+        this.sourcePackages = layout.sourcePackages;
+        this.sourceLookups = sourceFiles instanceof SourceSet set
+                ? set.uriFact(SOURCE_LOOKUPS, SourceLookups::new) : new SourceLookups();
+    }
+
+    /**
+     * The package structure of a source set: a fact of its {@linkplain SourceSet.Shape
+     * shape}, shared by the revisions that keep every file's package.
+     */
+    private static final class Layout {
+        private static final Object KEY = new Object();
+        final Map<String, String> fragmentPackages;
+        final Set<String> sourcePackages = new HashSet<>();
+
+        static Layout of(Map<String, String> sourceFiles) {
+            return sourceFiles instanceof SourceSet set ? set.shape().fact(KEY, () -> new Layout(set))
+                    : new Layout(sourceFiles);
         }
-        // ECJ asks whether a prefix is a package before resolving its source
-        // type. Include units not compiled yet, regardless of compilation order.
-        for (String source : sourceFiles.values()) {
-            String pkg = InMemorySourceClasspath.packageOf(source).replace('.', '/');
-            while (!pkg.isEmpty()) {
-                sourcePackages.add(pkg);
-                int slash = pkg.lastIndexOf('/');
-                pkg = slash < 0 ? "" : pkg.substring(0, slash);
+
+        private Layout(Map<String, String> sourceFiles) {
+            this.fragmentPackages = SourceLayout.fragmentPackages(sourceFiles);
+            for (String fragment : fragmentPackages.values()) {
+                String pkg = fragment.replace('.', '/');
+                while (!pkg.isEmpty()) {
+                    sourcePackages.add(pkg);
+                    int slash = pkg.lastIndexOf('/');
+                    pkg = slash < 0 ? "" : pkg.substring(0, slash);
+                }
+            }
+            // ECJ asks whether a prefix is a package before resolving its source
+            // type. Include units not compiled yet, regardless of compilation order.
+            for (String source : sourceFiles.values()) {
+                String pkg = InMemorySourceClasspath.packageOf(source).replace('.', '/');
+                while (!pkg.isEmpty()) {
+                    sourcePackages.add(pkg);
+                    int slash = pkg.lastIndexOf('/');
+                    pkg = slash < 0 ? "" : pkg.substring(0, slash);
+                }
             }
         }
     }
+
+    private static final Object SOURCE_LOOKUPS = new Object();
+
+    /**
+     * The source file answering each type name asked so far ("" for none). It depends
+     * only on the uris, so the revisions of a source set share it: the compiler asks
+     * for the same names (java/lang/Object, …) in every request, and each question
+     * used to compare the name with every uri.
+     */
+    private static final class SourceLookups {
+        final ConcurrentHashMap<String, String> uriOfName = new ConcurrentHashMap<>();
+    }
+
+    private final SourceLookups sourceLookups;
 
     /**
      * Return the cached ClasspathEntry list for the given classpath, building it on first use.
@@ -98,7 +135,17 @@ public class InMemoryNameEnvironment implements INameEnvironment {
      */
     private static List<ClasspathEntry> cachedClasspath(List<String> classpath) {
         // Normalise order so ["a","b"] and ["b","a"] share the same cache entry.
-        String key = BridgeOptions.includeRunningVM() + "|" + classpath.stream().sorted().collect(java.util.stream.Collectors.joining("|"));
+        // Entries that do not exist yet are skipped when building, so existence is part of the
+        // key: a jar or output folder that appears later (a download, a build) gets a fresh list.
+        // A library file replaced at the same path (a rebuilt or downloaded jar) is a
+        // different library: its size and modification time are part of the key.
+        String key = BridgeOptions.includeRunningVM() + "|" + classpath.stream().sorted()
+                .map(cp -> {
+                    File file = new File(cp);
+                    if (!file.exists()) return "?" + cp;
+                    return file.isFile() ? cp + "@" + file.length() + ":" + file.lastModified() : cp;
+                })
+                .collect(java.util.stream.Collectors.joining("|"));
         return CLASSPATH_CACHE.computeIfAbsent(key, k -> buildClasspathEntries(classpath));
     }
 
@@ -178,6 +225,20 @@ public class InMemoryNameEnvironment implements INameEnvironment {
         return false;
     }
 
+    /**
+     * Whether {@code packagePath} is a package of a runtime image on this classpath
+     * that source code cannot name once the compiler honours modules (compliance 9
+     * and later): the image has it, and no module exports it or a package below it
+     * to everyone. This environment does not apply modules, so it resolves the
+     * types of such a package where a module-aware compiler reports an error.
+     */
+    boolean concealedRuntimePackage(String packagePath) {
+        for (ClasspathEntry entry : classpathEntries) {
+            if (entry instanceof JrtClasspathEntry image && image.conceals(packagePath)) return true;
+        }
+        return false;
+    }
+
     @Override
     public void cleanup() {
         // classpathEntries are owned by the shared cache — do not close them.
@@ -221,21 +282,27 @@ public class InMemoryNameEnvironment implements INameEnvironment {
     }
 
     private ICompilationUnit findSourceUnit(String binaryName) {
-        // Convert "com/example/Foo" → look for any URI ending in "com/example/Foo.java"
-        // or whose content declares this class.
-        String suffix = binaryName.replace('/', File.separatorChar) + ".java";
-        for (Map.Entry<String, String> entry : sourceFiles.entrySet()) {
-            String uriStr = entry.getKey();
-            if (uriStr.replace('\\', '/').endsWith(binaryName + ".java")) {
-                return new InMemoryCompilationUnit(uriStr, entry.getValue(), expectedPackage(uriStr));
+        // Convert "com/example/Foo" → look for any URI ending in "com/example/Foo.java".
+        String uri = sourceLookups.uriOfName.get(binaryName);
+        if (uri == null) {
+            uri = "";
+            String suffix = binaryName + ".java";
+            for (String candidate : sourceFiles.keySet()) {
+                if (candidate.replace('\\', '/').endsWith(suffix)) {
+                    uri = candidate;
+                    break;
+                }
             }
+            sourceLookups.uriOfName.put(binaryName, uri);
         }
-        return null;
+        if (uri.isEmpty()) return null;
+        String source = sourceFiles.get(uri);
+        return source == null ? null : new InMemoryCompilationUnit(uri, source, expectedPackage(uri));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
-    private static String toBinaryName(char[][] compoundName) {
+    static String toBinaryName(char[][] compoundName) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < compoundName.length; i++) {
             if (i > 0) sb.append('/');
@@ -246,9 +313,34 @@ public class InMemoryNameEnvironment implements INameEnvironment {
 
     // ── Classpath entries ────────────────────────────────────────────────────
 
+    /**
+     * Class files of one library, read once. A library entry is immutable (a replaced
+     * jar is another entry, see {@link #cachedClasspath}), and every compilation asks
+     * for the same core classes; reading and parsing them again for each request was
+     * a fixed cost of every operation. Readers are shared between compilations, as
+     * JDT shares the binary type info of its Java model; they are softly held.
+     */
+    static final class ClassReaders {
+        private static final Object MISSING = new Object();
+        private final ConcurrentHashMap<String, Object> entries = new ConcurrentHashMap<>();
+
+        ClassFileReader get(String binaryName, java.util.function.Function<String, ClassFileReader> read) {
+            Object cached = entries.get(binaryName);
+            if (cached == MISSING) return null;
+            if (cached instanceof java.lang.ref.SoftReference<?> reference
+                    && reference.get() instanceof ClassFileReader reader) {
+                return reader;
+            }
+            ClassFileReader reader = read.apply(binaryName);
+            entries.put(binaryName, reader == null ? MISSING : new java.lang.ref.SoftReference<>(reader));
+            return reader;
+        }
+    }
+
     interface ClasspathEntry {
         NameEnvironmentAnswer findClass(String binaryName);
         boolean isPackage(String packagePath);
+        default boolean hasCompilationUnit(String packagePath) { return isPackage(packagePath); }
         void close();
         /** The module that defines {@code binaryName}: explicit, automatic or of the runtime image. */
         default String moduleName(String binaryName) { return null; }
@@ -267,18 +359,21 @@ public class InMemoryNameEnvironment implements INameEnvironment {
             }
         }
 
+        private final ClassReaders readers = new ClassReaders();
+
         @Override
         public NameEnvironmentAnswer findClass(String binaryName) {
             if (jar == null) return null;
-            JarEntry entry = jar.getJarEntry(binaryName + ".class");
-            if (entry == null) return null;
-            try (InputStream is = jar.getInputStream(entry)) {
-                byte[] bytes = is.readAllBytes();
-                ClassFileReader reader = new ClassFileReader(bytes, binaryName.toCharArray());
-                return new NameEnvironmentAnswer(reader, null);
-            } catch (IOException | ClassFormatException e) {
-                return null;
-            }
+            ClassFileReader reader = readers.get(binaryName, name -> {
+                JarEntry entry = jar.getJarEntry(name + ".class");
+                if (entry == null) return null;
+                try (InputStream is = jar.getInputStream(entry)) {
+                    return new ClassFileReader(is.readAllBytes(), name.toCharArray());
+                } catch (IOException | ClassFormatException e) {
+                    return null;
+                }
+            });
+            return reader == null ? null : new NameEnvironmentAnswer(reader, null);
         }
 
         private volatile String module;
@@ -306,6 +401,15 @@ public class InMemoryNameEnvironment implements INameEnvironment {
                     return name.startsWith(prefix) && name.endsWith(".class");
                 });
             });
+        }
+
+        @Override
+        public boolean hasCompilationUnit(String packagePath) {
+            if (jar == null) return false;
+            String prefix = packagePath.isEmpty() ? "" : packagePath + "/";
+            return jar.stream().anyMatch(entry -> entry.getName().startsWith(prefix)
+                    && entry.getName().endsWith(".class")
+                    && entry.getName().indexOf('/', prefix.length()) < 0);
         }
 
         @Override
@@ -339,6 +443,13 @@ public class InMemoryNameEnvironment implements INameEnvironment {
         }
 
         @Override
+        public boolean hasCompilationUnit(String packagePath) {
+            File pkgDir = new File(dir, packagePath.replace('/', File.separatorChar));
+            String[] classes = pkgDir.list((parent, name) -> name.endsWith(".class"));
+            return classes != null && classes.length > 0;
+        }
+
+        @Override
         public void close() {}
     }
 
@@ -358,22 +469,25 @@ public class InMemoryNameEnvironment implements INameEnvironment {
             }
         }
 
+        private final ClassReaders readers = new ClassReaders();
+
         @Override
         public NameEnvironmentAnswer findClass(String binaryName) {
-            String classFile = binaryName + ".class";
-            for (java.nio.file.Path module : moduleList) {
-                java.nio.file.Path p = module.resolve(classFile);
-                if (Files.exists(p)) {
-                    try {
-                        byte[] bytes = Files.readAllBytes(p);
-                        ClassFileReader reader = new ClassFileReader(bytes, binaryName.toCharArray());
-                        return new NameEnvironmentAnswer(reader, null);
-                    } catch (IOException | ClassFormatException e) {
-                        return null;
+            ClassFileReader reader = readers.get(binaryName, name -> {
+                String classFile = name + ".class";
+                for (java.nio.file.Path module : moduleList) {
+                    java.nio.file.Path p = module.resolve(classFile);
+                    if (Files.exists(p)) {
+                        try {
+                            return new ClassFileReader(Files.readAllBytes(p), name.toCharArray());
+                        } catch (IOException | ClassFormatException e) {
+                            return null;
+                        }
                     }
                 }
-            }
-            return null;
+                return null;
+            });
+            return reader == null ? null : new NameEnvironmentAnswer(reader, null);
         }
 
         @Override
@@ -395,7 +509,112 @@ public class InMemoryNameEnvironment implements INameEnvironment {
             });
         }
 
+        /** The packages exported to every module, and their parent packages. */
+        private volatile Set<String> open;
+
+        boolean conceals(String packagePath) {
+            return !packagePath.isEmpty() && !open().contains(packagePath) && isPackage(packagePath);
+        }
+
+        private Set<String> open() {
+            Set<String> known = open;
+            if (known != null) return known;
+            known = new HashSet<>();
+            for (java.nio.file.Path module : moduleList) {
+                try {
+                    byte[] bytes = Files.readAllBytes(module.resolve("module-info.class"));
+                    IBinaryModule declaration = new ClassFileReader(bytes, "module-info.class".toCharArray())
+                            .getModuleDeclaration();
+                    if (declaration == null) continue;
+                    for (IModule.IPackageExport export : declaration.exports()) {
+                        if (export.isQualified()) continue;
+                        String path = new String(export.name()).replace('.', '/');
+                        for (int end = path.length(); end > 0; end = path.lastIndexOf('/', end - 1)) {
+                            known.add(path.substring(0, end));
+                        }
+                    }
+                } catch (IOException | ClassFormatException | RuntimeException e) {
+                    // The module's packages then count as concealed: callers fall back to a batch.
+                }
+            }
+            open = known;
+            return known;
+        }
+
         @Override
         public void close() {}
+
+        // ── Module-aware lookups (see ModularNameEnvironment) ──────────────
+
+        boolean hasModule(String module) {
+            for (java.nio.file.Path m : moduleList) {
+                if (m.getFileName().toString().equals(module)) return true;
+            }
+            return false;
+        }
+
+        List<String> moduleNames() {
+            List<String> names = new ArrayList<>();
+            for (java.nio.file.Path m : moduleList) names.add(m.getFileName().toString());
+            return names;
+        }
+
+        NameEnvironmentAnswer findClassInModule(String module, String binaryName) {
+            java.nio.file.Path p = jrtFs.getPath("/modules", module, binaryName + ".class");
+            if (!Files.exists(p)) return null;
+            try {
+                ClassFileReader reader = new ClassFileReader(Files.readAllBytes(p), binaryName.toCharArray());
+                reader.moduleName = module.toCharArray();
+                return new NameEnvironmentAnswer(reader, null, reader.moduleName);
+            } catch (IOException | ClassFormatException e) {
+                return null;
+            }
+        }
+
+        boolean moduleHasPackage(String module, String packagePath) {
+            return Files.isDirectory(jrtFs.getPath("/modules", module, packagePath));
+        }
+
+        boolean moduleHasCompilationUnit(String module, String packagePath) {
+            java.nio.file.Path directory = jrtFs.getPath("/modules", module, packagePath);
+            if (!Files.isDirectory(directory)) return false;
+            try (var files = Files.list(directory)) {
+                return files.anyMatch(file -> file.getFileName().toString().endsWith(".class"));
+            } catch (IOException e) {
+                return false;
+            }
+        }
+
+        /** The module declaration of a system module (its {@code module-info.class}). */
+        org.eclipse.jdt.internal.compiler.env.IModule readModule(String module) {
+            java.nio.file.Path p = jrtFs.getPath("/modules", module, "module-info.class");
+            if (!Files.exists(p)) return null;
+            try {
+                return new ClassFileReader(Files.readAllBytes(p), "module-info.class".toCharArray()).getModuleDeclaration();
+            } catch (IOException | ClassFormatException e) {
+                return null;
+            }
+        }
+
+        /** Packages of a system module that contain classes. */
+        List<String> packagesOf(String module) {
+            List<String> result = new ArrayList<>();
+            java.nio.file.Path root = jrtFs.getPath("/modules", module);
+            try (var walk = Files.walk(root)) {
+                walk.filter(Files::isDirectory).forEach(dir -> {
+                    try (var children = Files.list(dir)) {
+                        if (children.anyMatch(c -> c.getFileName().toString().endsWith(".class"))) {
+                            String rel = root.relativize(dir).toString().replace('\\', '/');
+                            if (!rel.isEmpty()) result.add(rel);
+                        }
+                    } catch (IOException e) {
+                        // skip unreadable directories
+                    }
+                });
+            } catch (IOException e) {
+                // no packages
+            }
+            return result;
+        }
     }
 }

@@ -272,6 +272,47 @@ final class ClassFileService {
 
     // ── Bytes ─────────────────────────────────────────────────────────────
 
+    /** Opaque class-file metadata, including bytecode line-number tables. */
+    static Map<String, Object> bytecodeFacts(ClassFileDesc desc) {
+        Map<String, Object> facts = bytecodeFacts(bytes(desc));
+        if (!facts.isEmpty() && !desc.classFileName.endsWith("$.class")) {
+            Map<String, Object> related = bytecodeFacts(bytes(desc, desc.binaryPath().replaceAll("\\.class$", "\\$.class")));
+            if (!related.isEmpty()) facts.put("companionClass", related);
+        }
+        return facts;
+    }
+
+    private static Map<String, Object> bytecodeFacts(byte[] bytes) {
+        if (bytes == null) return Map.of();
+        IClassFileReader reader = org.eclipse.jdt.core.ToolFactory.createDefaultClassFileReader(
+                new java.io.ByteArrayInputStream(bytes), IClassFileReader.ALL);
+        if (reader == null) return Map.of();
+        Map<String, Object> facts = new LinkedHashMap<>();
+        facts.put("className", new String(reader.getClassName()));
+        ISourceAttribute source = reader.getSourceFileAttribute();
+        if (source != null) facts.put("sourceFile", new String(source.getSourceFileName()));
+        List<Map<String, Object>> methods = new ArrayList<>();
+        for (org.eclipse.jdt.core.util.IMethodInfo method : reader.getMethodInfos()) {
+            Map<String, Object> info = new LinkedHashMap<>();
+            info.put("name", new String(method.getName()));
+            info.put("descriptor", new String(method.getDescriptor()));
+            var code = method.getCodeAttribute();
+            var lines = code == null ? null : code.getLineNumberAttribute();
+            info.put("lineNumbers", lines == null ? new int[0][] : lines.getLineNumberTable());
+            methods.add(info);
+        }
+        facts.put("methods", methods);
+        List<String> annotations = new ArrayList<>();
+        for (var attribute : reader.getAttributes()) {
+            org.eclipse.jdt.core.util.IAnnotation[] values = null;
+            if (attribute instanceof org.eclipse.jdt.core.util.IRuntimeVisibleAnnotationsAttribute visible) values = visible.getAnnotations();
+            if (attribute instanceof org.eclipse.jdt.core.util.IRuntimeInvisibleAnnotationsAttribute invisible) values = invisible.getAnnotations();
+            if (values != null) for (var annotation : values) annotations.add(new String(annotation.getTypeName()));
+        }
+        facts.put("annotations", annotations);
+        return facts;
+    }
+
     static byte[] bytes(ClassFileDesc d) {
         return bytes(d, d.binaryPath());
     }
@@ -325,6 +366,31 @@ final class ClassFileService {
         }
     }
 
+    /** BinaryType.sourceFileName's fallback used to group PossibleMatches. */
+    static String searchSourceFileName(ClassFileDesc desc) {
+        String source = sourceFileName(bytes(desc));
+        if (source != null) return source.substring(source.lastIndexOf('/') + 1);
+        byte[] bytes = bytes(desc);
+        if (bytes == null) return null;
+        try {
+            ClassFileReader reader = new ClassFileReader(bytes, null);
+            String name = desc.classFileName.substring(0, desc.classFileName.length() - 6);
+            if (reader.isMember()) {
+                String outer = topLevelBinaryName(desc);
+                return outer.substring(outer.lastIndexOf('.') + 1) + ".java";
+            }
+            if (reader.isLocal() || reader.isAnonymous()) {
+                int separator = name.indexOf('$');
+                return (separator < 0 ? name : name.substring(0, separator)) + ".java";
+            }
+            int separator = name.lastIndexOf('$');
+            return (separator < 0 ? name : org.eclipse.jdt.internal.core.util.Util.localTypeName(
+                    name, separator, name.length())) + ".java";
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
     /** Binary name of the top-level type of a class file ({@code Map$Entry.class} → {@code java.util.Map}). */
     static String topLevelBinaryName(ClassFileDesc d) {
         String simple = d.classFileName.substring(0, d.classFileName.length() - ".class".length());
@@ -371,8 +437,25 @@ final class ClassFileService {
         return dec == null ? "" : dec;
     }
 
+    /**
+     * Whether {@link #attachedSource} would find the source, without reading it: a
+     * search of a library asks this of every class that may match, several times.
+     */
     static boolean hasAttachedSource(ClassFileDesc d, Map<String, String> attachments) {
-        return attachedSource(d, attachments) != null;
+        String[] location = sourceLocation(d, attachments);
+        if (location == null) return false;
+        String archive = location[0];
+        String entry = location[1];
+        if (SOURCE_CACHE.containsKey(archive + "!" + entry)) return true;
+        File f = new File(archive);
+        if (f.isDirectory()) return new File(f, entry).isFile();
+        if (!f.isFile()) return false;
+        try {
+            SourceArchive open = sourceArchive(f);
+            return open.zip.getEntry(entry) != null || open.tails().contains(location[2]);
+        } catch (IOException | IllegalStateException e) {
+            return false;
+        }
     }
 
     private static final Map<String, String> SOURCE_CACHE = Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
@@ -382,8 +465,12 @@ final class ClassFileService {
         }
     });
 
-    /** Source of the class file from its source attachment (jdt.ls {@code SourceContentProvider}). */
-    static String attachedSource(ClassFileDesc d, Map<String, String> attachments) {
+    /**
+     * Where the source of the class file is attached: the archive (or folder), the
+     * entry in it, and the entry's path below a source root nested in the archive.
+     * Null without an attachment.
+     */
+    private static String[] sourceLocation(ClassFileDesc d, Map<String, String> attachments) {
         String archive;
         String prefix = "";
         if (d.isJrt()) {
@@ -406,13 +493,19 @@ final class ClassFileService {
             srcName = top.substring(top.lastIndexOf('.') + 1) + ".java";
         }
         String pkgPath = d.packageName == null || d.packageName.isEmpty() ? "" : d.packageName.replace('.', '/') + "/";
-        String entry = prefix + pkgPath + srcName;
-        String key = archive + "!" + entry;
+        return new String[] { archive, prefix + pkgPath + srcName, "/" + pkgPath + srcName };
+    }
+
+    /** Source of the class file from its source attachment (jdt.ls {@code SourceContentProvider}). */
+    static String attachedSource(ClassFileDesc d, Map<String, String> attachments) {
+        String[] location = sourceLocation(d, attachments);
+        if (location == null) return null;
+        String key = location[0] + "!" + location[1];
         String cached = SOURCE_CACHE.get(key);
         if (cached != null) {
             return cached;
         }
-        String result = readSourceEntry(archive, entry, "/" + pkgPath + srcName);
+        String result = readSourceEntry(location[0], location[1], location[2]);
         if (result != null) {
             SOURCE_CACHE.put(key, result);
         }
@@ -429,22 +522,76 @@ final class ClassFileService {
             if (!f.isFile()) {
                 return null;
             }
-            try (ZipFile z = new ZipFile(f)) {
-                ZipEntry e = z.getEntry(entry);
-                if (e == null) {
-                    // Source roots nested inside the archive (SourceMapper root detection).
-                    e = z.stream().filter(x -> ("/" + x.getName()).endsWith(suffix)).findFirst().orElse(null);
-                }
-                if (e == null) {
-                    return null;
-                }
-                try (InputStream in = z.getInputStream(e)) {
-                    return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-                }
+            ZipFile z = sourceArchive(f).zip;
+            ZipEntry e = z.getEntry(entry);
+            if (e == null) {
+                // Source roots nested inside the archive (SourceMapper root detection).
+                e = z.stream().filter(x -> ("/" + x.getName()).endsWith(suffix)).findFirst().orElse(null);
             }
-        } catch (IOException e) {
+            if (e == null) {
+                return null;
+            }
+            try (InputStream in = z.getInputStream(e)) {
+                return new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            }
+        } catch (IOException | IllegalStateException e) {
             return null;
         }
+    }
+
+    private static final class SourceArchive {
+        final ZipFile zip;
+        final long size;
+        final long modified;
+        private volatile Set<String> tails;
+
+        SourceArchive(ZipFile zip, long size, long modified) {
+            this.zip = zip;
+            this.size = size;
+            this.modified = modified;
+        }
+
+        /**
+         * Every entry's path below each of its folders, with a leading slash: an entry
+         * whose path ends with {@code /pkg/Name.java} is the source of that class
+         * below a source root nested in the archive.
+         */
+        Set<String> tails() {
+            Set<String> known = tails;
+            if (known == null) {
+                Set<String> all = new java.util.HashSet<>();
+                zip.stream().forEach(entry -> {
+                    String name = "/" + entry.getName();
+                    for (int slash = 0; slash >= 0; slash = name.indexOf('/', slash + 1)) {
+                        all.add(name.substring(slash));
+                    }
+                });
+                tails = known = all;
+            }
+            return known;
+        }
+    }
+
+    private static final Map<String, SourceArchive> SOURCE_ARCHIVES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * The source archive {@code file}, kept open: opening one reads its whole
+     * directory (20,000 entries for a JDK's {@code src.zip}), and a search of the
+     * library asks for the sources of thousands of classes. An archive replaced on
+     * disk is opened again; the one it replaces, and those dropped here, are closed
+     * when nothing reads them any more (by {@code ZipFile}'s cleaner).
+     */
+    private static SourceArchive sourceArchive(File file) throws IOException {
+        String path = file.getPath();
+        long size = file.length();
+        long modified = file.lastModified();
+        SourceArchive open = SOURCE_ARCHIVES.get(path);
+        if (open == null || open.size != size || open.modified != modified) {
+            if (SOURCE_ARCHIVES.size() >= 16) SOURCE_ARCHIVES.clear();
+            open = new SourceArchive(new ZipFile(file), size, modified);
+            SOURCE_ARCHIVES.put(path, open);
+        }
+        return open;
     }
 
     private static final Map<String, Decompiled> DECOMPILED = Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {

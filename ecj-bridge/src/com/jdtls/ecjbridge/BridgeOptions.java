@@ -19,6 +19,11 @@ final class BridgeOptions {
         CURRENT.set(options == null ? Map.of() : options);
     }
 
+    /** The request options of the current thread, to carry them to a worker thread. */
+    static Map<String, String> current() {
+        return CURRENT.get();
+    }
+
     /** Normalise a Java version ("8" → "1.8") and clamp to what ECJ supports. */
     static String version(String level) {
         String v = level == null ? "" : level.trim();
@@ -40,8 +45,38 @@ final class BridgeOptions {
         return candidate;
     }
 
-    /** JavaCore defaults (`JavaCorePreferenceInitializer`) + request options. */
+    private record MapKey(String sourceLevel, Map<String, String> request) {}
+
+    /** The option maps of the last requests: every request asks for its map several times. */
+    private static final Map<MapKey, Map<String, String>> MAPS = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<MapKey, Map<String, String>> eldest) {
+                    return size() > 8;
+                }
+            });
+
+    /** JavaCore defaults (`JavaCorePreferenceInitializer`) + request options (a fresh map the caller may change). */
     static Map<String, String> map(String sourceLevel) {
+        return new HashMap<>(shared(sourceLevel));
+    }
+
+    /**
+     * {@link #map} as an unmodifiable map that is the same instance for the same
+     * request options: for cache keys and other read-only uses, which then compare
+     * by identity instead of entry by entry.
+     */
+    static Map<String, String> shared(String sourceLevel) {
+        MapKey key = new MapKey(sourceLevel, CURRENT.get());
+        Map<String, String> cached = MAPS.get(key);
+        if (cached == null) {
+            cached = Map.copyOf(compute(sourceLevel));
+            MAPS.put(new MapKey(sourceLevel, Map.copyOf(key.request())), cached);
+        }
+        return cached;
+    }
+
+    private static Map<String, String> compute(String sourceLevel) {
         Map<String, String> m = new HashMap<>();
         new CompilerOptions().getMap().forEach((k, v) -> {
             if (v != null) {

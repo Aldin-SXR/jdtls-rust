@@ -1,0 +1,36 @@
+This Javadoc  contains some <code> code </code>, a link to {@link IOException} and a table
+<table>
+  <thead><tr><th>header 1</th><th>header 2</th></tr></thead>
+  <tbody><tr><td>data 1</td><td>data 2</td></tr></tbody>
+  </table>
+<br> literally {@literal <b>literal</b>} and now a list:
+  <ul>
+<li><b>Coffee</b>
+   <ul>
+    <li>Mocha</li>
+    <li>Latte</li>
+   </ul>
+  </li>
+  <li>Tea
+   <ul>
+    <li>Darjeeling</li>
+    <li>Early Grey</li>
+   </ul>
+  </li>
+</ul>
+
+ @param param1 the first parameter
+ @param param2
+ the 2nd parameter
+ @param param3
+ @since 1.0
+ @since .0
+ @author <a href="mailto:foo@bar.com">Ralf</a>
+ @author <a href="mailto:bar@foo.com">Andrew</a>
+ @exception NastyException a
+ nasty exception
+ @throws
+IOException another nasty exception
+ @return some kind of result
+ @unknown unknown tag
+ @unknown another unknown tag

@@ -477,9 +477,10 @@ fn to_glob_pattern(path: &Path) -> Watcher {
         .to_string_lossy()
         .into_owned();
     if name.ends_with(".jar") || name.ends_with(".zip") {
+        // `File.toURI()` ends a directory's URI with '/', but only when the directory exists.
         let base = path
             .parent()
-            .map(|p| java_file_uri(p, true))
+            .map(|p| java_file_uri(p, p.is_dir()))
             .unwrap_or_default();
         return Watcher::Relative {
             base_uri: base,
@@ -488,6 +489,10 @@ fn to_glob_pattern(path: &Path) -> Watcher {
         };
     }
     let mut g = path.to_string_lossy().replace('\\', "/");
+    // `path.getDevice() != null`: the device ("c:") breaks file detection on vscode.
+    if let Some(device) = windows_device(&g) {
+        g = g.replacen(&device, "**", 1);
+    }
     if !path.is_file() {
         if !g.ends_with('/') {
             g.push('/');
@@ -495,6 +500,47 @@ fn to_glob_pattern(path: &Path) -> Watcher {
         g.push_str("**");
     }
     Watcher::Glob(g)
+}
+
+/// The device of a portable path (`c:` of `c:/foo/bar`), like `IPath.getDevice()`.
+fn windows_device(portable: &str) -> Option<String> {
+    let b = portable.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| portable[..2].to_owned())
+}
+
+/// `ResourceUtils.getLongestCommonPath`: the longest common leading directory of the portable
+/// `paths`; `None` for no paths, different devices or when only the root is shared.
+pub fn get_longest_common_path(paths: &[&str]) -> Option<String> {
+    fn segments(p: &str) -> Vec<&str> {
+        let rest = if windows_device(p).is_some() { &p[2..] } else { p };
+        rest.split('/').filter(|s| !s.is_empty()).collect()
+    }
+    let first = *paths.first()?;
+    let first_segments = segments(first);
+    let mut common = first_segments.len() as i64 - 1;
+    for other in &paths[1..] {
+        let other_segments = segments(other);
+        common = common.min(other_segments.len() as i64 - 1);
+        if common <= 0 || windows_device(first) != windows_device(other) {
+            return None;
+        }
+        for j in 0..common as usize {
+            if other_segments[j] != first_segments[j] {
+                common = j as i64;
+                break;
+            }
+        }
+    }
+    if common <= 0 {
+        return None;
+    }
+    let mut out = windows_device(first).unwrap_or_default();
+    let rest = if out.is_empty() { first } else { &first[2..] };
+    if rest.starts_with('/') {
+        out.push('/');
+    }
+    out.push_str(&first_segments[..common as usize].join("/"));
+    Some(out)
 }
 
 /// `ProjectsManager.registerWatchers()`.
@@ -655,6 +701,14 @@ pub fn project_marker_diagnostics(ws: &Workspace) -> Vec<(String, Vec<Value>)> {
             )));
         }
         let mut files: BTreeMap<PathBuf, Vec<Value>> = BTreeMap::new();
+        if let Some(resource) = Url::from_directory_path(&p.location).ok().and_then(|uri| ws.find_folder(&uri)) {
+            let raw: Vec<crate::features::markers::Marker> = ws.markers.find(&resource, 0).into_iter()
+                .filter(|marker| marker.marker_type == crate::features::markers::types::MAVEN_CONFIGURATION)
+                .map(|marker| crate::features::markers::Marker { marker_type: marker.marker_type, attributes: marker.attributes, exists: true }).collect();
+            let references: Vec<_> = raw.iter().collect();
+            let diagnostics = crate::features::markers::to_diagnostic_array(Default::default(), &references, false, true);
+            files.entry(p.location.join("pom.xml")).or_default().extend(diagnostics.into_iter().map(|diagnostic| serde_json::to_value(diagnostic).unwrap()));
+        }
         for m in p.markers.iter().filter(|m| m.resource.is_some()) {
             files
                 .entry(m.resource.clone().unwrap())
@@ -734,6 +788,19 @@ pub fn update_source_attachment(ws: &mut Workspace, class_file_uri: &str, attrib
         return error(format!("Update the ClasspathEntry to the project failure. Reason: \"{e}\""));
     }
     json!({})
+}
+
+/// The jar of the class file `class_file_uri` and the source attachment of its
+/// raw classpath entry (`JarPackageFragmentRoot.getSourceAttachmentPath`).
+pub fn jar_source_attachment(ws: &Workspace, class_file_uri: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+    let r = crate::classfile::ClassFileRef::parse(class_file_uri)?;
+    let project = ws.project(&r.project)?;
+    let roots: Vec<(String, PathBuf)> = ws.projects.iter().map(|p| (p.name.clone(), p.root.clone())).collect();
+    let jar = crate::classfile::resolve_root_path(&r.root_path, Some(project.root.as_path()), &roots);
+    let entry = project.classpath.iter().find(|e| {
+        matches!(e.kind, EntryKind::Library | EntryKind::Variable) && e.location.as_deref() == Some(jar.as_path())
+    })?;
+    Some((jar, entry.source_attachment.clone()))
 }
 
 /// `SourceAttachmentCommand.resolveSourceAttachment([{classFileUri}])`.
@@ -1306,5 +1373,76 @@ mod project_command_test {
 
         let new_source_paths = project.classpath.iter().filter(|e| e.kind == EntryKind::Source).count();
         assert_eq!(2, new_source_paths);
+    }
+}
+
+#[cfg(test)]
+mod resource_utils_test {
+    //! Port of `org.eclipse.jdt.ls.core.internal.ResourceUtilsTest`.
+    //! `toGlobPattern` is `to_glob_pattern`, `canonicalFilePathFromURI`
+    //! is `project::uri_to_path`.
+
+    use super::*;
+
+    /// `ResourceUtils.toGlobPattern(path)`, `null` being `None`.
+    fn to_glob_pattern(path: Option<&Path>) -> Option<Watcher> {
+        path.map(super::to_glob_pattern)
+    }
+
+    /// `ResourceUtils.getLongestCommonPath` over portable path strings.
+    fn get_longest_common_path(paths: &[&str]) -> Option<String> {
+        super::get_longest_common_path(paths)
+    }
+
+    #[test]
+    fn test_to_glob_pattern() {
+        assert_eq!(None, to_glob_pattern(None));
+        assert_eq!(Some(Watcher::Glob("/foo/bar/**".into())), to_glob_pattern(Some(Path::new("/foo/bar"))));
+        assert_eq!(Some(Watcher::Glob("/foo/bar/**".into())), to_glob_pattern(Some(Path::new("/foo/bar/"))));
+        assert_eq!(Some(Watcher::Glob("**/foo/bar/**".into())), to_glob_pattern(Some(Path::new("c:/foo/bar/"))));
+        assert_eq!(Some(Watcher::Glob("**/foo/bar/**".into())), to_glob_pattern(Some(Path::new("c:\\foo\\bar"))));
+        assert_eq!(
+            Some(Watcher::Relative { base_uri: "file:/foo/bar".into(), pattern: "foo.jar".into(), kind: None }),
+            to_glob_pattern(Some(Path::new("/foo/bar/foo.jar")))
+        );
+    }
+
+    #[test]
+    fn test_get_longest_common_path() {
+        assert_eq!(None, get_longest_common_path(&[]));
+        let input = ["C:/test/test1.java", "D:/test/test2.java"];
+        assert_eq!(None, get_longest_common_path(&input));
+
+        let input = [
+            "C:/work/src/org/eclipse/test1.java",
+            "C:/work/src/org/eclipse/test2.java",
+            "C:/work/src/org/eclipse/test3.java",
+        ];
+        let common_path = get_longest_common_path(&input);
+        assert!(common_path.is_some());
+        assert_eq!("C:/work/src/org/eclipse", common_path.unwrap());
+
+        let input = [
+            "/work/src/org/eclipse/jdt/ls/test1.java",
+            "/work/src/org/eclipse/jdt/core/test2.java",
+            "/work/src/org/eclipse/test3.java",
+        ];
+        let common_path = get_longest_common_path(&input);
+        assert!(common_path.is_some());
+        assert_eq!("/work/src/org/eclipse", common_path.unwrap());
+    }
+
+    #[test]
+    fn test_uri_with_query() {
+        let uri_str = "file:///home/user/vscode?windowId=_blank";
+        let path = crate::project::uri_to_path(&Url::parse(uri_str).unwrap()).unwrap();
+        let expected = "/home/user/vscode";
+        let result = path.to_string_lossy().into_owned();
+        // Platform.OS_WIN32 / OS_MACOSX compare with endsWith (symlinked roots).
+        if cfg!(windows) || cfg!(target_os = "macos") {
+            assert!(result.ends_with(expected));
+        } else {
+            assert_eq!(expected, result);
+        }
     }
 }

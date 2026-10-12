@@ -37,7 +37,6 @@ fn create(t: &mut QuickFixTest, root: &Path, source: &str) -> String {
 }
 
 #[test]
-#[ignore = "module-info.java projects report \"java.lang.Object is not accessible\" errors (named modules are not resolved against the JDK by the bridge compiler), so assertNoErrors fails; the assist itself works"]
 fn test_convert_pattern_instanceof_to_switch1() {
     let (mut t, root) = setup();
     let cu = create(&mut t, &root, concat!(
@@ -89,7 +88,6 @@ fn test_convert_pattern_instanceof_to_switch1() {
 }
 
 #[test]
-#[ignore = "module-info.java projects report \"java.lang.Object is not accessible\" errors (named modules are not resolved against the JDK by the bridge compiler), so assertNoErrors fails; the assist itself works"]
 fn test_convert_pattern_instanceof_to_switch2() {
     let (mut t, root) = setup();
     let cu = create(&mut t, &root, concat!(
@@ -143,7 +141,6 @@ fn test_convert_pattern_instanceof_to_switch2() {
 }
 
 #[test]
-#[ignore = "module-info.java projects report \"java.lang.Object is not accessible\" errors (named modules are not resolved against the JDK by the bridge compiler), so assertNoErrors fails; the assist itself works"]
 fn test_convert_pattern_instanceof_to_switch3() {
     let (mut t, root) = setup();
     let cu = create(&mut t, &root, concat!(
@@ -213,7 +210,6 @@ fn test_convert_pattern_instanceof_to_switch3() {
 }
 
 #[test]
-#[ignore = "module-info.java projects report \"java.lang.Object is not accessible\" errors (named modules are not resolved against the JDK by the bridge compiler), so assertNoErrors fails; the assist itself works; the switch expression variant is also not formatted (yield statement placeholder needs a placeholder expression child)"]
 fn test_convert_pattern_instanceof_to_switch4() {
     let (mut t, root) = setup();
     let cu = create(&mut t, &root, concat!(
@@ -267,7 +263,6 @@ fn test_convert_pattern_instanceof_to_switch4() {
 }
 
 #[test]
-#[ignore = "module-info.java projects report \"java.lang.Object is not accessible\" errors (named modules are not resolved against the JDK by the bridge compiler), so assertNoErrors fails; the assist itself works; the switch expression variant is also not formatted (yield statement placeholder needs a placeholder expression child)"]
 fn test_convert_pattern_instanceof_to_switch5() {
     let (mut t, root) = setup();
     let cu = create(&mut t, &root, concat!(
@@ -327,7 +322,6 @@ fn test_convert_pattern_instanceof_to_switch5() {
 }
 
 #[test]
-#[ignore = "module-info.java projects report \"java.lang.Object is not accessible\" errors (named modules are not resolved against the JDK by the bridge compiler), so assertNoErrors fails; the assist itself works"]
 fn test_do_not_convert_pattern_instanceof_to_switch1() {
     let (mut t, root) = setup();
     let cu = create(&mut t, &root, concat!(

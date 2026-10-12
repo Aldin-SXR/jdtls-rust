@@ -274,9 +274,10 @@ fn test_lombok() {
 }
 
 #[test]
-#[ignore = "needs Lombok-generated members in the Java model (java.symbols.includeGeneratedCode)"]
 fn test_lombok_show_generated_code_symbols() {
     let mut ws = setup(false, false);
+    let home = std::env::var("HOME").unwrap();
+    ws.oracle_java_options.push(format!("-javaagent:{home}/.m2/repository/org/projectlombok/lombok/1.18.32/lombok-1.18.32.jar"));
     ws.settings = json!({ "java": { "symbols": { "includeGeneratedCode": true } } });
     ws.import_projects(&["maven/mavenlombok"]);
     let class_name = "org.sample.Test";

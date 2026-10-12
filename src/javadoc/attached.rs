@@ -166,6 +166,45 @@ impl JavadocContents {
         r.and_then(|r| self.slice(r))
     }
 
+    /// `BinaryMethod.getAttachedJavadoc`: match its declaration signature,
+    /// including the older Javadoc 8 anchor spelling.
+    pub fn method_doc(&mut self, method: &crate::javadoc::labels::MethodLabel) -> Option<String> {
+        let types = method.javadoc_parameter_types.as_ref()?;
+        let mut types = types.clone();
+        if method.varargs {
+            if let Some(last) = types.last_mut() {
+                if let Some(component) = last.strip_suffix("[]") { *last = format!("{component}..."); }
+            }
+        }
+        let name = if method.is_constructor {
+            if self.v17 { "&lt;init&gt;".to_owned() }
+            else {
+                method.declaring_type.containers.iter().filter(|container| container.kind == "type")
+                    .map(|container| container.name.as_str()).chain(std::iter::once(method.declaring_type.name.as_str()))
+                    .collect::<Vec<_>>().join(".")
+            }
+        } else { method.name.clone() };
+        let separator = if self.v17 { "," } else { ", " };
+        let anchor = format!("{name}({}){ANCHOR_PREFIX_END}", types.join(separator));
+        let constructors = self.index_of(CONSTRUCTOR_DETAIL, self.children_start, None);
+        let methods = self.index_of(METHOD_DETAIL, constructors.unwrap_or(self.children_start), None);
+        let bottom = self.index_of(END_OF_CLASS_DATA, methods.or(constructors).unwrap_or(self.children_start), None);
+        let from = constructors.or(methods).filter(|_| bottom.is_some()).unwrap_or(self.children_start);
+        let range = self.compute_child_range(&anchor, from, bottom).or_else(|| {
+            let mut old_anchor = String::new();
+            for character in anchor.chars() {
+                match character {
+                    '(' | ')' | ',' => old_anchor.push('-'),
+                    '[' => old_anchor.push_str(":A"),
+                    ' ' | ']' => {},
+                    other => old_anchor.push(other),
+                }
+            }
+            self.compute_child_range(&old_anchor, from, bottom)
+        });
+        range.and_then(|range| self.slice(range))
+    }
+
     /// `getAnchorIndex(from)`: (index, prefix length)
     fn anchor_index(&self, from: usize) -> Option<(usize, usize)> {
         if self.v17 {

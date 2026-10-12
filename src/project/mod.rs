@@ -14,14 +14,20 @@ pub mod download;
 pub mod eclipse;
 pub mod classpath;
 pub mod gradle;
+pub mod importer_paths;
+pub mod importers;
 pub mod invisible;
 pub mod jar;
 pub mod jdt_defaults;
 pub mod metadata;
 pub mod maven;
+pub mod maven_identifiers;
 pub mod null_analysis;
 pub mod prefs;
 pub mod resource_filters;
+pub mod resources;
+pub mod resource_markers;
+pub mod workspace_jobs;
 pub mod runtime;
 pub mod source_discovery;
 
@@ -216,6 +222,7 @@ pub struct Project {
     /// The encoding the build sets for the project (m2e: the POM's
     /// `project.build.sourceEncoding`).
     pub encoding: Option<String>,
+    pub maven_compiler_configuration: Option<maven::ConfiguredCompiler>,
 }
 
 impl Project {
@@ -239,6 +246,7 @@ impl Project {
             resource_filters: resource_filters::ResourceFilters::default(),
             runtime: None,
             encoding: None,
+            maven_compiler_configuration: None,
         }
     }
 
@@ -267,6 +275,18 @@ impl Project {
 
     pub fn compliance(&self) -> Option<&str> {
         self.options.get(COMPLIANCE).map(String::as_str)
+    }
+
+    /// `IJavaProject.getOptions`: invisible projects set these two options
+    /// before linking `.settings`. JDT's bulk option map retains those values,
+    /// while `getOption` reads individual preferences from the linked folder.
+    pub fn compiler_options(&self) -> BTreeMap<String, String> {
+        let mut options = self.options.clone();
+        if self.kind == ProjectKind::Invisible && self.root.join(".settings").is_dir() {
+            options.insert(ENABLE_PREVIEW.into(), "disabled".into());
+            options.insert(REPORT_PREVIEW.into(), "warning".into());
+        }
+        options
     }
 
     pub fn contains_path(&self, path: &Path) -> bool {
@@ -465,6 +485,7 @@ pub struct ReferencedLibraries {
 /// Settings that influence import (subset of jdt.ls `Preferences`).
 #[derive(Debug, Clone, Default)]
 pub struct ImportSettings {
+    pub importers: importers::ImporterRegistry,
     pub exclusions: Vec<String>,
     pub maven_enabled: bool,
     pub gradle_enabled: bool,
@@ -494,6 +515,7 @@ pub struct ImportSettings {
 impl ImportSettings {
     pub fn jdtls_defaults() -> Self {
         Self {
+            importers: importers::ImporterRegistry::default(),
             exclusions: detect::DEFAULT_IMPORT_EXCLUSIONS
                 .iter()
                 .map(|s| s.to_string())
@@ -536,6 +558,8 @@ impl ImportSettings {
 /// The set of imported projects.
 #[derive(Debug, Clone, Default)]
 pub struct Workspace {
+    pub markers: resource_markers::ResourceMarkers,
+    pub jobs: workspace_jobs::WorkspaceJobs,
     pub projects: Vec<Project>,
     /// Whether the default project (`jdt.ls-java-project`) exists.
     pub default_project: Option<PathBuf>,
@@ -589,7 +613,7 @@ impl Workspace {
         metadata::set_resource_patterns(Some(filters.clone()));
         for project in &mut self.projects {
             if project.kind != ProjectKind::Default {
-                project.resource_filters = filters.clone();
+                project.resource_filters = filters.clone().with_project_description(&metadata::resolve(&project.location, &project.name, eclipse::DESCRIPTION_FILE));
             }
         }
     }
@@ -611,6 +635,8 @@ impl Workspace {
     ) -> Self {
         let roots: Vec<PathBuf> = roots.iter().map(|r| canonicalize_lenient(r)).collect();
         let mut ws = Workspace {
+            markers: previous.map(|workspace| workspace.markers.clone()).unwrap_or_default(),
+            jobs: previous.map(|workspace| workspace.jobs.clone()).unwrap_or_default(),
             projects: Vec::new(),
             default_project: None,
             roots: roots.clone(),
@@ -630,78 +656,9 @@ impl Workspace {
                     .filter(|p| p.starts_with(root))
                     .collect()
             });
-            if settings.gradle_enabled {
-                for p in gradle::import(root, settings, &ws, configs.as_deref()) {
-                    ws.add(p);
-                }
-            }
-            if settings.maven_enabled {
-                for p in maven::import(root, settings, &ws, configs.as_deref()) {
-                    ws.add(p);
-                }
-            }
-            for p in eclipse::import(root, settings, &ws, configs.as_deref()) {
-                ws.add(p);
-            }
-            // The workspace keeps an Eclipse project whose `.classpath` was
-            // deleted, without its Java nature (`ProjectUtils.removeJavaNatureAndBuilder`).
-            for p in previous.iter().flat_map(|w| &w.projects) {
-                if p.kind == ProjectKind::Eclipse
-                    && p.root.starts_with(root)
-                    && !ws.projects.iter().any(|q| q.location == p.location)
-                    && p.root.join(eclipse::DESCRIPTION_FILE).is_file()
-                    && !p.root.join(eclipse::CLASSPATH_FILE).exists()
-                {
-                    let mut kept = Project::new(&p.name, &p.root, ProjectKind::Eclipse);
-                    kept.natures = p.natures.iter().filter(|n| *n != JAVA_NATURE).cloned().collect();
-                    kept.build_files = vec![p.root.join(eclipse::DESCRIPTION_FILE)];
-                    ws.add(kept);
-                }
-            }
-            if let Some(prev) = previous.and_then(|w| {
-                w.projects
-                    .iter()
-                    .find(|p| p.kind == ProjectKind::Invisible && p.root == *root)
-            }) {
-                if ws.visible_projects_under(root).is_empty()
-                    || !prev.has_nature(UNMANAGED_FOLDER_NATURE)
-                {
-                    ws.default_project = previous
-                        .and_then(|w| w.default_project.clone())
-                        .or(ws.default_project.take());
-                    ws.add(prev.clone());
-                    continue;
-                }
-            }
-            if let Some(restored) = invisible::restore_project(root, settings) {
-                if ws.visible_projects_under(root).is_empty()
-                    || !restored.has_nature(UNMANAGED_FOLDER_NATURE)
-                {
-                    // A trigger re-runs the importer on initialization, applying
-                    // source/output preferences even when the project exists.
-                    let imported = if configs.is_none() {
-                        settings.trigger_files.iter().map(|t| canonicalize_lenient(t))
-                            .find(|t| t.starts_with(root))
-                            .and_then(|t| invisible::load_invisible_project(&t, root, settings, &ws))
-                    } else { None };
-                    ws.add(imported.unwrap_or(restored));
-                    continue;
-                }
-            }
-            if configs.is_none() && !settings.trigger_files.is_empty() {
-                ws.default_project
-                    .get_or_insert_with(|| settings.workspace_location(DEFAULT_PROJECT_NAME));
-                if let Some(trigger) = settings
-                    .trigger_files
-                    .iter()
-                    .map(|t| canonicalize_lenient(t))
-                    .find(|t| t.starts_with(root))
-                {
-                    if let Some(p) =
-                        invisible::load_invisible_project(&trigger, root, settings, &ws)
-                    {
-                        ws.add(p);
-                    }
+            for importer in settings.importers.ordered() {
+                if importer.applies(root, settings) {
+                    importer.import_to_workspace(root, settings, &mut ws, previous, configs.as_deref());
                 }
             }
         }
@@ -712,10 +669,91 @@ impl Workspace {
         }
         // `projectsBuildFinished`: the annotation-based null analysis options.
         let vm = ws.vm_version.clone();
-        for p in &mut ws.projects {
-            null_analysis::update_project(p, &settings.null_analysis, vm.as_deref());
+        let roots: Vec<Vec<PathBuf>> =
+            ws.projects.iter().map(|p| null_analysis::dependency_source_roots(&ws, p)).collect();
+        for (p, roots) in ws.projects.iter_mut().zip(roots) {
+            null_analysis::update_project(p, &settings.null_analysis, vm.as_deref(), &roots);
+            ws.markers.validate_project_encoding(p, 1);
         }
         ws
+    }
+
+    /// A project configuration update leaves other imported projects configured
+    /// as before, including Maven modules from inactive profiles.
+    pub fn keep_unupdated_projects(&mut self, previous: &Workspace, updated: &[String]) {
+        for project in &mut self.projects {
+            if !updated.contains(&project.name) {
+                if let Some(old) = previous.project(&project.name) {
+                    *project = old.clone();
+                }
+            }
+        }
+        self.finish();
+    }
+
+    pub(super) fn import_invisible(&mut self, root: &Path, settings: &ImportSettings,
+        previous: Option<&Workspace>, configurations: Option<&[PathBuf]>) {
+        // The workspace keeps an Eclipse project whose `.classpath` was
+        // deleted, without its Java nature (`ProjectUtils.removeJavaNatureAndBuilder`).
+        for p in previous.iter().flat_map(|w| &w.projects) {
+            if p.kind == ProjectKind::Eclipse
+                && p.root.starts_with(root)
+                && !self.projects.iter().any(|q| q.location == p.location)
+                && p.root.join(eclipse::DESCRIPTION_FILE).is_file()
+                && !p.root.join(eclipse::CLASSPATH_FILE).exists()
+            {
+                let mut kept = Project::new(&p.name, &p.root, ProjectKind::Eclipse);
+                kept.natures = p.natures.iter().filter(|n| *n != JAVA_NATURE).cloned().collect();
+                kept.build_files = vec![p.root.join(eclipse::DESCRIPTION_FILE)];
+                self.add(kept);
+            }
+        }
+        if let Some(prev) = previous.and_then(|w| {
+            w.projects
+                .iter()
+                .find(|p| p.kind == ProjectKind::Invisible && p.root == root)
+        }) {
+            if self.visible_projects_under(root).is_empty()
+                || !prev.has_nature(UNMANAGED_FOLDER_NATURE)
+            {
+                self.default_project = previous
+                .and_then(|w| w.default_project.clone())
+                .or(self.default_project.take());
+                self.add(prev.clone());
+                return;
+            }
+        }
+        if let Some(restored) = invisible::restore_project(root, settings) {
+            if self.visible_projects_under(root).is_empty()
+                || !restored.has_nature(UNMANAGED_FOLDER_NATURE)
+            {
+                // A trigger re-runs the importer on initialization, applying
+                // source/output preferences even when the project exists.
+                let imported = if configurations.is_none() {
+                settings.trigger_files.iter().map(|t| canonicalize_lenient(t))
+                    .find(|t| t.starts_with(root))
+                    .and_then(|t| invisible::load_invisible_project(&t, root, settings, self))
+                } else { None };
+                self.add(imported.unwrap_or(restored));
+                return;
+            }
+        }
+        if configurations.is_none() && !settings.trigger_files.is_empty() {
+            self.default_project
+                .get_or_insert_with(|| settings.workspace_location(DEFAULT_PROJECT_NAME));
+            if let Some(trigger) = settings
+                .trigger_files
+                .iter()
+                .map(|t| canonicalize_lenient(t))
+                .find(|t| t.starts_with(root))
+            {
+                if let Some(p) =
+                invisible::load_invisible_project(&trigger, root, settings, self)
+                {
+                self.add(p);
+                }
+            }
+        }
     }
 
     /// Workspace-level validation once every project is known: missing

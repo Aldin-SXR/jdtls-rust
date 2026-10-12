@@ -7,6 +7,7 @@ pub mod constructors;
 pub mod content_provider;
 pub mod call_hierarchy;
 pub mod client_caps;
+pub mod change_util;
 pub mod code_lens;
 pub mod completion;
 pub mod document_symbol;
@@ -15,6 +16,8 @@ pub mod client_connection;
 pub mod configuration;
 pub mod create_module_info;
 pub mod execute_command;
+pub mod environment;
+pub mod status_factory;
 pub mod file_events;
 pub mod folding_range;
 pub mod formatting;
@@ -25,7 +28,9 @@ pub mod overrides;
 pub mod organize_imports;
 pub mod save_actions;
 pub mod cleanup;
+pub mod cleanup_modern;
 pub mod init;
+pub mod index_utils;
 pub mod inlay_hint_filter;
 pub mod inlay_hints;
 pub mod java_element;
@@ -36,11 +41,14 @@ pub mod navigation;
 pub mod paste;
 pub mod preferences;
 pub mod progress;
+pub mod bundles;
 pub mod project_commands;
+pub mod protobuf;
 pub mod rename;
 pub mod resolve_source_mapping;
 pub mod scanner;
 pub mod selection_range;
+pub mod syntax_server;
 pub mod semantic;
 pub mod semantic_tokens;
 pub mod signature_help;
@@ -48,6 +56,7 @@ pub mod smart_detection;
 pub mod tostring;
 mod ts_dump;
 pub mod type_hierarchy;
+pub mod type_hierarchy_transport;
 pub mod workspace_symbols;
 
 use tower_lsp::lsp_types::Url;
@@ -64,7 +73,7 @@ pub fn source_text(store: &DocumentStore, uri: &Url) -> Option<String> {
     if uri.scheme() == "file" {
         let path = uri.to_file_path().ok()?;
         if path.extension().is_some_and(|e| e == "java") {
-            return std::fs::read_to_string(path).ok();
+            return crate::document_store::read_source_file(&path).ok();
         }
     }
     None
@@ -83,3 +92,6 @@ pub async fn document_text(
     }
     source_text(&d.store, uri)
 }
+
+pub mod bundle_host;
+pub mod json_utility;

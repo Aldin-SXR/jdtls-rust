@@ -167,6 +167,8 @@ pub mod bflag {
     pub const COMPACT_CONSTRUCTOR: u64 = 1 << 37;
     pub const CANONICAL_CONSTRUCTOR: u64 = 1 << 38;
     pub const SYNTHETIC_RECORD_METHOD: u64 = 1 << 39;
+    /// An annotation member with a default value.
+    pub const DEFAULT_VALUE: u64 = 1 << 40;
 }
 
 /// `ASTNode` flags plus the bridge's extra node flags.
@@ -1084,12 +1086,8 @@ pub fn content_hash(uri: &str, ctx: &crate::analysis::dispatcher::RequestContext
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     uri.hash(&mut h);
-    let mut keys: Vec<&String> = ctx.files.keys().collect();
-    keys.sort();
-    for k in keys {
-        k.hash(&mut h);
-        ctx.files[k].hash(&mut h);
-    }
+    // The source set hashes its files once, whatever the number of requests.
+    ctx.files.fingerprint().hash(&mut h);
     ctx.classpath.hash(&mut h);
     ctx.source_level.hash(&mut h);
     ctx.options.hash(&mut h);
@@ -1109,8 +1107,58 @@ pub async fn fetch_with(
     uri: &str,
     ctx: crate::analysis::dispatcher::RequestContext,
 ) -> anyhow::Result<Arc<Ast>> {
-    use crate::analysis::semantic::{ecj_process::next_id, BridgeRequest, BridgeResponse};
+    fetch_kind(dispatcher, uri, ctx, false).await
+}
+
+/// The resolved AST of a unit for code that reads the unit around a position
+/// (its nodes, their bindings, and the names in scope), at a cost that does
+/// not grow with the project. Compared with [`fetch_with`]:
+/// * member lists are exported for the types the unit declares, the types its
+///   nodes resolve to and their supertypes, not for every source type reachable
+///   through member signatures;
+/// * a member declared outside the unit that the unit does not refer to has
+///   its name, modifiers, kind, declaring class and parameter types only;
+/// * the relations between types and between methods (assignment and cast
+///   compatibility, overriding, subsignatures) and the source ranges of members
+///   declared in other units are not exported.
+///
+/// A complete AST already fetched for the same content is returned instead.
+pub async fn fetch_shallow(
+    dispatcher: &crate::analysis::dispatcher::Dispatcher,
+    uri: &str,
+    ctx: crate::analysis::dispatcher::RequestContext,
+) -> anyhow::Result<Arc<Ast>> {
     let hash = content_hash(uri, &ctx);
+    if let Some(ast) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(h, _)| *h == hash).map(|(_, a)| a.clone()) {
+        return Ok(ast);
+    }
+    // One fetch per content: who asks while it is under way waits for it.
+    let fetch = SHALLOW_FETCHES.lock().unwrap_or_else(|e| e.into_inner()).entry(hash).or_default().clone();
+    let result = fetch
+        .get_or_init(|| async { fetch_kind(dispatcher, uri, ctx, true).await.map_err(|error| error.to_string()) })
+        .await
+        .clone();
+    let mut fetches = SHALLOW_FETCHES.lock().unwrap_or_else(|e| e.into_inner());
+    if fetches.get(&hash).is_some_and(|current| Arc::ptr_eq(current, &fetch)) {
+        fetches.remove(&hash);
+    }
+    result.map_err(|message| anyhow::anyhow!(message))
+}
+
+type ShallowFetch = Arc<tokio::sync::OnceCell<Result<Arc<Ast>, String>>>;
+
+/// The shallow fetches under way, by [`content_hash`].
+static SHALLOW_FETCHES: Lazy<Mutex<std::collections::HashMap<u64, ShallowFetch>>> = Lazy::new(Default::default);
+
+async fn fetch_kind(
+    dispatcher: &crate::analysis::dispatcher::Dispatcher,
+    uri: &str,
+    ctx: crate::analysis::dispatcher::RequestContext,
+    shallow: bool,
+) -> anyhow::Result<Arc<Ast>> {
+    use crate::analysis::semantic::{ecj_process::next_id, BridgeRequest, BridgeResponse};
+    // Shallow and complete ASTs of one content are different cache entries.
+    let hash = content_hash(uri, &ctx) ^ if shallow { 0x9e37_79b9_7f4a_7c15 } else { 0 };
     if let Some(ast) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(h, _)| *h == hash).map(|(_, a)| a.clone()) {
         return Ok(ast);
     }
@@ -1123,7 +1171,8 @@ pub async fn fetch_with(
             source_level: ctx.source_level,
             options: ctx.options,
             uri: uri.to_owned(),
-            data: Some(format!("{hash:016x}")),
+            data: (!shallow).then(|| format!("{hash:016x}")),
+            shallow,
         })
         .await?;
     let data = match resp {

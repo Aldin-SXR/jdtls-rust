@@ -10,9 +10,9 @@ use super::{new_element, proposals, rename_proposal, scope, Units};
 use crate::correction::edit::Env;
 use crate::correction::{kind, messages, relevance, Change, Context, CuChange, ProblemLocation, Proposal};
 use crate::features::constructors::ConstructorImportContext;
-use crate::rewrite::import_rewrite::ImportRewrite;
+use crate::rewrite::import_rewrite::{ImportRewrite, TypeLocation};
 use crate::rewrite::{ASTRewrite, RNode};
-use crate::semantic_ast::resolve::{find_parent_type, unparenthesed_expression};
+use crate::semantic_ast::resolve::{find_parent_type, normalized_node, unparenthesed_expression};
 use crate::semantic_ast::{BindingRef, Node, NodeKind};
 
 /// `TypeKinds`.
@@ -644,7 +644,7 @@ async fn find_similar_types(env: &Env<'_>, ctx: &Context, node: Node<'_>, kind: 
     let Ok(uri) = tower_lsp::lsp_types::Url::parse(&ast.uri) else { return Vec::new() };
     let mut completion_ctx = env.dispatcher.context_for(Some(&uri)).await;
     completion_ctx.files.insert(uri.to_string(), ast.text().to_owned());
-    let Ok(result) = env.dispatcher.code_assist(&completion_ctx, uri.as_str(), pos, serde_json::json!({ "op": "complete" })).await else {
+    let Ok(result) = env.dispatcher.code_assist(&completion_ctx, uri.as_str(), pos, serde_json::json!({ "op": "complete", "plainRequestor": true })).await else {
         return Vec::new();
     };
     let Ok(raw) = serde_json::from_value::<crate::features::completion::proposal::EngineResult>(result) else { return Vec::new() };
@@ -705,9 +705,9 @@ fn erasure_signature(sig: &str) -> String {
     out
 }
 
-/// The import-only branch stays off until similar types exclude test sources
-/// for main code (`testDontImportTestClassesInMainCode`).
-const IMPORT_ONLY_ENABLED: bool = false;
+/// The import-only branch of `createTypeRefChangeProposal`. `testDontImportTestClassesInMainCode`
+/// (`correction_unresolved_types_quick_fix_test`) guards against importing test-source types.
+const IMPORT_ONLY_ENABLED: bool = true;
 
 /// `createTypeRefChangeProposal(cu, fullName, node, relevance, maxProposals)`.
 fn type_ref_change_proposal(ctx: &Context, options: &BTreeMap<String, String>, full_name: &str, node: Node<'_>, relevance: i32) -> Option<Proposal> {
@@ -764,13 +764,74 @@ fn type_ref_change_proposal(ctx: &Context, options: &BTreeMap<String, String>, f
     Some(Proposal::new(label, kind::QUICK_FIX, relevance, Change::Cu(vec![cu])))
 }
 
+/// `createTypeRefChangeFullProposal(cu, binding, node, relevance, typeLocation)`: replace the reference with
+/// the full (parameterized) type.
+fn type_ref_change_full_proposal(ctx: &Context, options: &BTreeMap<String, String>, binding: BindingRef<'_>, node: Node<'_>, relevance: i32, location: TypeLocation) -> Proposal {
+    let label = messages::format(messages::correction("UnresolvedElementsSubProcessor_change_full_type_description"), &[&type_label(binding)]);
+    let mut rw = ASTRewrite::new(ctx.ast.clone());
+    let mut imports = ImportRewrite::create_for_corrections(ctx.ast.clone(), options);
+    let scope_node = crate::semantic_ast::resolve::find_parent_body_declaration(node).unwrap_or(node);
+    let context = ConstructorImportContext { ast: ctx.ast.clone(), declaration: find_parent_type(scope_node).map(|n| n.id), nullness: None };
+    let type_node = imports.add_import_type(binding, &mut rw, &context, location);
+    rw.replace(RNode::Orig(node.id), Some(type_node));
+    Proposal::new(label, kind::QUICK_FIX, relevance, Change::Cu(vec![CuChange::rewrite(rw).with_imports(imports)]))
+}
+
+/// `LocalCorrectionsSubProcessor.addTypeArgumentsFromContext`.
+pub async fn type_arguments_from_context(env: &Env<'_>, ctx: &Context, problem: &ProblemLocation, proposals: &mut Vec<Proposal>) {
+    let ast = ctx.ast();
+    let Some(mut selected) = problem.covering_node(ast) else { return };
+    while selected.location_is("name") && selected.parent().is_some_and(|p| p.is(NodeKind::QualifiedName)) {
+        selected = selected.parent().unwrap_or(selected);
+    }
+    let node = match selected.kind() {
+        NodeKind::SimpleType | NodeKind::NameQualifiedType => selected.child("name"),
+        NodeKind::ArrayType => match selected.child("elementType") {
+            Some(e) if matches!(e.kind(), NodeKind::SimpleType | NodeKind::NameQualifiedType) => e.child("name"),
+            _ => return,
+        },
+        k if k.is_name() => Some(selected),
+        _ => return,
+    };
+    let Some(node) = node else { return };
+    let options = env.options(&ast.uri).await;
+    if let Some(binding) = guess_binding_for_type_reference(node) {
+        let parent = node.parent();
+        // bug 351853
+        if parent.is_some_and(|p| p.kind().is_type() && p.location_is("type") && p.parent().is_some_and(|g| g.is(NodeKind::ClassInstanceCreation))) && binding.is_interface() {
+            return;
+        }
+        let mut simple = binding;
+        if simple.is_array() {
+            simple = simple.element_type().unwrap_or(simple);
+        }
+        let simple = declaration(simple);
+        if !simple.is_recovered()
+            && binding.is_parameterized_type()
+            && parent.is_some_and(|p| matches!(p.kind(), NodeKind::SimpleType | NodeKind::NameQualifiedType))
+            && !parent.and_then(|p| p.parent()).is_some_and(|g| g.kind().is_type())
+        {
+            proposals.push(type_ref_change_full_proposal(ctx, &options, binding, node, relevance::TYPE_ARGUMENTS_FROM_CONTEXT, TypeLocation::TypeArgument));
+        }
+    } else {
+        let normalized = normalized_node(node);
+        if !normalized.parent().is_some_and(|p| p.kind().is_type()) && node.parent() != Some(normalized) {
+            if let Some(normalized_binding) = guess_binding_for_type_reference(normalized).filter(|b| !b.is_recovered()) {
+                proposals.push(type_ref_change_full_proposal(ctx, &options, normalized_binding, normalized, relevance::TYPE_ARGUMENTS_FROM_CONTEXT, TypeLocation::TypeArgument));
+            }
+        }
+    }
+}
+
 /// `addSimilarTypeProposals(kind, cu, node, relevance, proposals)`.
 pub async fn similar_type_proposals(env: &Env<'_>, ctx: &Context, kind: i32, node: Node<'_>, relevance: i32, proposals: &mut Vec<Proposal>) {
     let options = env.options(&ctx.ast.uri).await;
     let elements = find_similar_types(env, ctx, node, kind).await;
     let mut resolved_type_name: Option<String> = None;
     let mut simple_binding: Option<BindingRef<'_>> = None;
-    if let Some(binding) = guess_binding_for_type_reference(node) {
+    // try to resolve the type in context -> highest severity
+    let binding = guess_binding_for_type_reference(node).filter(|b| b.qualified_name() != "java.lang.Object" || elements.is_empty());
+    if let Some(binding) = binding {
         let mut sb = binding;
         if sb.is_array() {
             sb = sb.element_type().unwrap_or(sb);
@@ -786,7 +847,16 @@ pub async fn similar_type_proposals(env: &Env<'_>, ctx: &Context, kind: i32, nod
                 proposals.push(p);
             }
             resolved_type_name = Some(name);
-            // createTypeRefChangeFullProposal for parameterized types: not ported
+            if binding.is_parameterized_type() && node.parent().is_some_and(|p| matches!(p.kind(), NodeKind::SimpleType | NodeKind::NameQualifiedType)) && !node.parent().and_then(|p| p.parent()).is_some_and(|g| g.kind().is_type()) {
+                proposals.push(type_ref_change_full_proposal(ctx, &options, binding, node, relevance + 5, TypeLocation::Unknown));
+            }
+        }
+    } else {
+        let normalized = normalized_node(node);
+        if !normalized.parent().is_some_and(|p| p.kind().is_type()) && node.parent() != Some(normalized) {
+            if let Some(normalized_binding) = guess_binding_for_type_reference(normalized).filter(|b| !b.is_recovered()) {
+                proposals.push(type_ref_change_full_proposal(ctx, &options, normalized_binding, normalized, relevance + 5, TypeLocation::Unknown));
+            }
         }
     }
     for (k, full_name) in &elements {
@@ -825,7 +895,23 @@ fn is_inherited(binding: Option<BindingRef<'_>>, ancestor: BindingRef<'_>) -> bo
 /// proposals only; new types, imports and module fixes are not ported).
 pub async fn type_proposals(env: &Env<'_>, ctx: &Context, problem: &ProblemLocation, proposals: &mut Vec<Proposal>) {
     let ast = ctx.ast();
-    let Some(mut selected) = problem.covering_node(ast) else { return };
+    // `UnresolvedElementsSubProcessor.collectTypeProposals`: an unnamed class gets no type proposals.
+    if ast.root().list("types").iter().any(|t| t.is(NodeKind::ImplicitTypeDeclaration)) {
+        return;
+    }
+    // "This is a hack because upstream does not behave as we expect": a problem on an annotation
+    // starts at the '@'; the proposals are computed for the annotation's name.
+    let mut selected = problem.covering_node(ast);
+    if problem.problem_id == crate::semantic_ast::problem::UndefinedType && ast.char_at(problem.offset) == Some(u16::from(b'@')) {
+        let mut offset = problem.offset + 1;
+        let mut length = problem.length as isize - 1;
+        while offset < ast.text().encode_utf16().count() && length >= 0 && ast.char_at(offset).is_some_and(|c| char::from_u32(u32::from(c)).is_some_and(char::is_whitespace)) {
+            offset += 1;
+            length -= 1;
+        }
+        selected = crate::semantic_ast::finder::NodeFinder::new(ast.root(), offset, length.max(0) as usize).covering;
+    }
+    let Some(mut selected) = selected else { return };
     while selected.is(NodeKind::ParenthesizedExpression) {
         match selected.child("expression") {
             Some(e) => selected = e,
@@ -922,7 +1008,7 @@ fn possible_type_kinds(node: Node<'_>) -> i32 {
                     tk::INTERFACES
                 } else if node.location_is("superclassType") {
                     tk::CLASSES
-                } else if node.location_is("permittedTypes") {
+                } else if node.location_is("permitsTypes") {
                     if p.flag("interface") { tk::CLASSES | tk::INTERFACES } else { tk::CLASSES }
                 } else {
                     kind
@@ -960,4 +1046,11 @@ fn possible_type_kinds(node: Node<'_>) -> i32 {
         None => kind,
     };
     kind & mask
+}
+
+/// `new NewVariableCorrectionProposalCore(label, cu, PARAM, simpleName, null, CREATE_PARAMETER, false)`
+/// wrapped by `newVariableCorrectionProposalToT` (used by `getAssignmentHasNoEffectProposals`).
+pub(crate) fn create_parameter_proposal(ctx: &Context, simple_name: Node<'_>) -> Proposal {
+    let label = messages::format(messages::correction("UnresolvedElementsSubProcessor_createparameter_description"), &[&simple_name.identifier()]);
+    new_variable_proposal(ctx, label, VariableKind::Param, simple_name, None, None, relevance::CREATE_PARAMETER)
 }

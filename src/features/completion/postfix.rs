@@ -112,6 +112,22 @@ pub fn can_resolve_postfix(context: &Context, doc: &Doc) -> bool {
     template_store::templates_of(ID_ALL).iter().any(|t| t.name.to_lowercase().starts_with(&token))
 }
 
+/// [`can_resolve_postfix`] from the text alone, before the engine has answered:
+/// an identifier prefix (possibly empty) right after a `.` that starts a
+/// template name. True more often than `can_resolve_postfix` (imports are
+/// not told apart), never false when that is true.
+pub fn may_resolve_postfix(doc: &Doc, offset: usize) -> bool {
+    let mut start = offset;
+    while start > 0 && super::replacement::is_unicode_identifier_part(doc.char_at(start - 1)) {
+        start -= 1;
+    }
+    if start == 0 || doc.char_at(start - 1) != '.' {
+        return false;
+    }
+    let token = doc.get(start, offset - start).to_lowercase();
+    template_store::templates_of(ID_ALL).iter().any(|t| t.name.to_lowercase().starts_with(&token))
+}
+
 // ─── The postfix context (data the template evaluation needs) ───────────────
 
 /// Name sources of `StubUtility.getVariableNameSuggestions(VK_LOCAL, project,
@@ -1009,6 +1025,26 @@ pub async fn local_variable_names(env: &Env, ctx: &RequestContext, unit: &UnitIn
         .unwrap_or_default()
 }
 
+/// Shadow check (`JDTLS_POSTFIX_VERIFY=<file>`): what the templates read from
+/// the shallow AST must equal what they read from the complete one. Appends
+/// `MATCH` or `MISMATCH` to the file.
+async fn verify_shallow(env: &Env, ctx: &RequestContext, unit: &UnitInfo, context: &Context, templates: &[Template], shallow: &Ast, path: &std::path::Path) {
+    use std::io::Write;
+    let Ok(complete) = crate::semantic_ast::fetch_with(&env.dispatcher, unit.uri.as_str(), ctx.clone()).await else { return };
+    let read = |ast: &Ast| {
+        let analysis = analyze(ast, context, &unit.doc, templates);
+        let imports = analysis.as_ref().map(|a| ImportContext::collect(ast.root(), a.end));
+        format!("{:?} {:?}", analysis.as_ref().map(|a| (a.start, a.end, &a.affected_statement, &a.inner_type, &a.names, &a.can_evaluate)), imports)
+    };
+    let (first, second) = (read(shallow), read(&complete));
+    let line = if first == second { "MATCH postfix\n".to_owned() } else {
+        format!("MISMATCH postfix uri={} offset={}\n  shallow={first}\n  complete={second}\n", unit.uri, context.offset)
+    };
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 /// `SnippetCompletionProposal.getPostfixSnippets`: the postfix items and the
 /// `CompletionResponse` that `PostfixTemplateEngine.complete` stores.
 pub async fn postfix_snippets(
@@ -1024,8 +1060,17 @@ pub async fn postfix_snippets(
         return None;
     }
     // PostfixCompletionProposalComputer.computeCompletionEngine
-    let ast = crate::semantic_ast::fetch_with(&env.dispatcher, unit.uri.as_str(), ctx.clone()).await.ok()?;
+    // The templates read the unit around the cursor: the shallow AST is enough,
+    // and unlike the complete one it does not grow with the project.
+    let ast = if std::env::var_os("JDTLS_POSTFIX_FULL_AST").is_some() {
+        crate::semantic_ast::fetch_with(&env.dispatcher, unit.uri.as_str(), ctx.clone()).await.ok()?
+    } else {
+        crate::semantic_ast::fetch_shallow(&env.dispatcher, unit.uri.as_str(), ctx.clone()).await.ok()?
+    };
     let all = template_store::templates_of(ID_ALL);
+    if let Some(path) = std::env::var_os("JDTLS_POSTFIX_VERIFY") {
+        verify_shallow(env, ctx, unit, context, &all, &ast, std::path::Path::new(&path)).await;
+    }
     let analysis = analyze(&ast, context, &unit.doc, &all)?;
     let available: Vec<Template> = all.into_iter().zip(&analysis.can_evaluate).filter(|(_, ok)| **ok).map(|(t, _)| t).collect();
     let container_types = handler::container_types(env, ctx, unit).await;

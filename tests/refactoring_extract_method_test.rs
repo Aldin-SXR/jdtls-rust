@@ -333,7 +333,6 @@ fn test_extract_lambda_body_to_method() {
 
 // https://github.com/redhat-developer/vscode-java/issues/2370
 #[test]
-#[ignore = "counts 5 refactor actions; \"Surround with try/catch\" (RefactorProcessor.getSurroundWithTryCatchProposal) is not ported yet"]
 fn test_extract_method_in_static_block() {
     let (mut t, root) = setup();
     t.set_only(&["refactor"]);
@@ -665,7 +664,6 @@ fn test_extract_method_duplicate() {
 }
 
 #[test]
-#[ignore = "needs the \"Convert to lambda expression\" refactor proposal (RefactorProcessor.getConvertAnonymousClassCreationsToLambdaProposals), not ported yet"]
 fn test_extract_method_anonymous_class() {
     let (mut t, root) = setup();
     let mut buf = String::new();

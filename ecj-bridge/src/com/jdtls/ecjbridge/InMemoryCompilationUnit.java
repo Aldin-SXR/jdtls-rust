@@ -23,7 +23,7 @@ public class InMemoryCompilationUnit implements ICompilationUnit {
     }
 
     public InMemoryCompilationUnit(String uri, String source, String expectedPackage) {
-        this(uri, source, new String(uriToFileName(uri)), expectedPackage);
+        this(uri, source, uriToFileName(uri), expectedPackage);
     }
 
     /** A unit with an explicit file name (e.g. attached class-file source). */
@@ -32,12 +32,37 @@ public class InMemoryCompilationUnit implements ICompilationUnit {
     }
 
     private InMemoryCompilationUnit(String uri, String source, String fileName, String expectedPackage) {
+        this(uri, source, fileName.toCharArray(), expectedPackage);
+    }
+
+    private InMemoryCompilationUnit(String uri, String source, char[] fileName, String expectedPackage) {
         this.uri = uri;
         this.source = source;
-        this.fileName = fileName.toCharArray();
+        this.fileName = fileName;
         this.packageName = expectedPackage == null ? null
                 : expectedPackage.isEmpty() ? org.eclipse.jdt.core.compiler.CharOperation.NO_CHAR_CHAR
                 : org.eclipse.jdt.core.compiler.CharOperation.splitOn('.', expectedPackage.toCharArray());
+    }
+
+    String uri() {
+        return uri;
+    }
+
+    String source() {
+        return source;
+    }
+
+    /** The named module this unit belongs to, or null for the unnamed module. */
+    private char[] moduleName;
+
+    public InMemoryCompilationUnit withModule(String module) {
+        this.moduleName = module == null ? null : module.toCharArray();
+        return this;
+    }
+
+    @Override
+    public char[] getModuleName() {
+        return moduleName;
     }
 
     @Override
@@ -81,7 +106,12 @@ public class InMemoryCompilationUnit implements ICompilationUnit {
     public org.eclipse.jdt.internal.compiler.lookup.ModuleBinding module(
             org.eclipse.jdt.internal.compiler.lookup.LookupEnvironment environment) {
         // Workspace sources live in the unnamed module (ECJ >= 3.40 reports
-        // "module not found" for a null module name otherwise).
+        // "module not found" for a null module name otherwise). A unit of a source module
+        // (see ModularNameEnvironment) belongs to that module.
+        if (moduleName != null) {
+            org.eclipse.jdt.internal.compiler.lookup.ModuleBinding module = environment.getModule(moduleName);
+            if (module != null) return module;
+        }
         return environment.UnNamedModule;
     }
 
@@ -90,12 +120,21 @@ public class InMemoryCompilationUnit implements ICompilationUnit {
         return false;
     }
 
+    /** uri → file name: units are created for the same uris on every request. */
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> FILE_NAMES =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static char[] uriToFileName(String uriStr) {
-        try {
-            URI uri = new URI(uriStr);
-            String path = uri.getPath();
-            if (path != null) return path.toCharArray();
-        } catch (Exception ignored) {}
-        return uriStr.toCharArray();
+        String name = FILE_NAMES.get(uriStr);
+        if (name == null) {
+            name = uriStr;
+            try {
+                String path = new URI(uriStr).getPath();
+                if (path != null) name = path;
+            } catch (Exception ignored) {}
+            if (FILE_NAMES.size() > 100_000) FILE_NAMES.clear();
+            FILE_NAMES.put(uriStr, name);
+        }
+        return name.toCharArray();
     }
 }

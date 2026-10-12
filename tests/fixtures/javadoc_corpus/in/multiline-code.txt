@@ -1,0 +1,2 @@
+{@code Map<String, Integer> values =
+    new HashMap<>();}

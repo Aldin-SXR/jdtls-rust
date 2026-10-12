@@ -263,9 +263,8 @@ fn find_conversion<'a>(exp: Node<'a>) -> Option<Conversion<'a>> {
 }
 
 /// `ChangeStringConcatToTextBlock.rewriteAST`.
-fn change_string_concat_to_text_block(ctx: &Context, options: &Options, conversion: &Conversion<'_>) -> Option<ASTRewrite> {
+fn change_string_concat_to_text_block(ctx: &Context, options: &Options, conversion: &Conversion<'_>, rw: &mut ASTRewrite) -> Option<()> {
     let infix = conversion.infix;
-    let mut rw = ASTRewrite::new(ctx.ast.clone());
     let mut indent = "\t".to_owned();
     if options.get("org.eclipse.jdt.core.formatter.tabulation.char").map(String::as_str) == Some("space") {
         indent = " ".repeat(crate::rewrite::indent::tab_width(options).max(0) as usize);
@@ -290,7 +289,7 @@ fn change_string_concat_to_text_block(ctx: &Context, options: &Options, conversi
         rw.set_source_range(statement.id, statement.start(), statement.length());
         rw.replace(RNode::Orig(statement.id), Some(placeholder));
     }
-    Some(rw)
+    Some(())
 }
 
 /// `QuickAssistProcessor.getStringConcatToTextBlockProposal`.
@@ -308,7 +307,42 @@ pub fn string_concat_to_text_block(ctx: &Context, options: &Options, node: Node<
         return;
     }
     let Some(conversion) = find_conversion(exp) else { return };
-    let Some(rw) = change_string_concat_to_text_block(ctx, options, &conversion) else { return };
+    let mut rw = ASTRewrite::new(ctx.ast.clone());
+    if change_string_concat_to_text_block(ctx, options, &conversion, &mut rw).is_none() {
+        return;
+    }
     let label = messages::fix("StringConcatToTextBlockFix_convert_msg");
     out.push(Proposal::rewrite(label, kind::QUICK_ASSIST, relevance::CONVERT_TO_TEXT_BLOCK, rw));
+}
+
+/// `StringConcatToTextBlockFixCore.createCleanUp(unit, false)`: every
+/// convertible concatenation of the unit in one change.
+pub fn cleanup_rewrite(ast: &std::sync::Arc<crate::semantic_ast::Ast>, options: &Options) -> Option<ASTRewrite> {
+    if !super::util::compliance_at_least(options, "15") {
+        return None;
+    }
+    fn collect<'a>(node: Node<'a>, out: &mut Vec<Conversion<'a>>) {
+        if node.is(NodeKind::InfixExpression) {
+            // The finder never visits the children of an infix expression.
+            out.extend(visit_infix(node));
+            return;
+        }
+        for child in node.children() {
+            collect(child, out);
+        }
+    }
+    let mut conversions = Vec::new();
+    collect(ast.root(), &mut conversions);
+    if conversions.is_empty() {
+        return None;
+    }
+    let ctx = Context::new(ast.clone(), 0, 0);
+    let mut rw = ASTRewrite::new(ast.clone());
+    for conversion in &conversions {
+        let backup = rw.clone();
+        if change_string_concat_to_text_block(&ctx, options, conversion, &mut rw).is_none() {
+            rw = backup;
+        }
+    }
+    Some(rw)
 }

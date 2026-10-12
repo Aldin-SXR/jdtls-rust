@@ -29,4 +29,29 @@ final class RuntimeImage {
             return existing;
         }
     }
+
+    /** Raw module-info facts; Rust chooses the project's observable modules. */
+    static java.util.List<Map<String, Object>> moduleDescriptors(String library) throws IOException, org.eclipse.jdt.internal.compiler.classfmt.ClassFormatException {
+        FileSystem image = open(library);
+        java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
+        try (var modules = java.nio.file.Files.list(image.getPath("/modules"))) {
+            for (Path module : modules.toList()) {
+                try (var stream = java.nio.file.Files.newInputStream(module.resolve("module-info.class"))) {
+                    byte[] bytes = stream.readAllBytes();
+                    var reader = new org.eclipse.jdt.internal.compiler.classfmt.ClassFileReader(bytes, "module-info.class".toCharArray());
+                    var binary = reader.getModuleDeclaration();
+                    java.util.List<Map<String, Object>> exports = new java.util.ArrayList<>();
+                    for (var export : binary.exports()) {
+                        exports.add(Map.of("package", new String(export.name()).replace('/', '.'), "targets",
+                                export.targets() == null ? java.util.List.of()
+                                    : java.util.Arrays.stream(export.targets()).map(String::new).toList()));
+                    }
+                    out.add(Map.of("name", new String(binary.name()), "exports", exports,
+                            "requires", java.util.Arrays.stream(binary.requires()).map(r -> new String(r.name())).toList(),
+                            "jdtHash", binary.hashCode()));
+                }
+            }
+        }
+        return out;
+    }
 }

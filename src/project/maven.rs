@@ -69,6 +69,35 @@ pub struct Model {
     pub unresolved_parent: Option<String>,
 }
 
+/// Compiler execution configuration retained when m2e configures a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompilerConfiguration {
+    parameters: (Option<String>, Option<String>, Option<String>),
+    options: BTreeMap<String, String>,
+    arguments: Vec<String>,
+}
+impl CompilerConfiguration {
+    fn from_model(model: &Model) -> Self {
+        Self { parameters: compiler_parameters(model),
+            options: model.compiler.iter().map(|(key, value)| (key.clone(), interpolate(value, &model.properties))).collect(),
+            arguments: model.compiler_args.iter().map(|value| interpolate(value, &model.properties)).collect() }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfiguredCompiler {
+    configuration: CompilerConfiguration,
+    settings: MavenSettings,
+}
+
+pub const CONFIGURATION_UPDATE_REQUIRED: &str = "Project configuration is not up-to-date with pom.xml. Select: Maven->Update Project... from the project context menu or use Quick Fix.";
+
+pub fn compiler_configuration_changed(project: &Project) -> bool {
+    let Some(configured) = &project.maven_compiler_configuration else { return false };
+    let Some(model) = Resolver::with_settings(&configured.settings).model(&project.location.join(POM_FILE)) else { return false };
+    configured.configuration != CompilerConfiguration::from_model(&model)
+}
+
 fn child_text(node: roxmltree::Node, tag: &str) -> Option<String> {
     node.children()
         .find(|n| n.has_tag_name(tag))
@@ -946,12 +975,14 @@ pub fn import(
         .map(|p| p.location.as_path())
         .collect();
     let roots: Vec<PathBuf> = match configs {
-        Some(files) => files
-            .iter()
-            .filter(|f| f.file_name().is_some_and(|n| n == POM_FILE))
-            .filter_map(|f| f.parent().map(Path::to_path_buf))
-            .filter(|d| !non_maven.contains(&d.as_path()))
-            .collect(),
+        Some(files) => super::importer_paths::find_project_path_by_configuration_name(
+            files,
+            &[POM_FILE],
+            true,
+        )
+        .into_iter()
+        .filter(|d| !non_maven.contains(&d.as_path()))
+        .collect(),
         None => {
             let mut detector = FileDetector::new(root, &[POM_FILE])
                 .include_nested(false)
@@ -1050,9 +1081,9 @@ fn source_entry(
     if resources {
         e.exclusions = vec!["**".to_owned()];
     }
+    e.attributes.push(("optional".into(), "true".into()));
     e.attributes
         .push(("maven.pomderived".into(), "true".into()));
-    e.attributes.push(("optional".into(), "true".into()));
     if test {
         e.attributes.push(("test".into(), "true".into()));
     }
@@ -1233,6 +1264,10 @@ fn to_project(
         project.natures = vec![super::MAVEN_NATURE.to_owned()];
         return project;
     }
+    project.maven_compiler_configuration = Some(ConfiguredCompiler {
+        configuration: CompilerConfiguration::from_model(model),
+        settings: settings.maven.clone(),
+    });
     project.natures = vec![
         super::JAVA_NATURE.to_owned(),
         super::MAVEN_NATURE.to_owned(),

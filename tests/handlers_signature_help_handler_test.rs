@@ -1158,44 +1158,7 @@ fn test_signature_help_in_class_file() {
     assert!(sh.is_object(), "{sh:#}");
 }
 
-#[test]
-#[ignore = "upstream selects the first raw CompletionProposalRequestor proposal directly; that ordering is not the first LSP completion item. The public onDidSelect/signature-help flow is covered in completion_regressions"]
-fn test_signature_help_for_selected_completion_proposal() {
-    let mut ws = setup();
-    let content = concat!(
-        "package test1;\n",
-        "public class E {\n",
-        "	public foo() {\n",
-        "		new String()\n",
-        "	}\n",
-        "}\n",
-    );
-    let cu = create_cu(&mut ws, "test1", "E.java", content);
-    // Upstream runs the completion engine at `new String(|` and stores its first
-    // proposal as `CompletionHandler.selectedProposal`; its description is one of:
-    let unnamed_result = "String(byte[] arg0, int arg1, int arg2, Charset arg3)";
-    let named_result = "String(byte[] bytes, int offset, int length, Charset charset)";
-    // These really should not be acceptable, I'm just testing why the CI is getting weird answers
-    let weird1 = "String(byte[] [arg0, int arg1, int arg2, Charset arg3]";
-    let weird2 = "String(byte[] [bytes, int offset, int length, Charset charset])";
-    let l = [unnamed_result, named_result, weird1, weird2];
-    let offset = content.find("new String(").unwrap() + "new String(".len();
-    let completion = ws.request(
-        "textDocument/completion",
-        json!({ "textDocument": { "uri": cu }, "position": { "line": 3, "character": offset - content[..offset].rfind('\n').unwrap() - 1 } }),
-    );
-    let items = completion["items"].as_array().cloned().unwrap_or_default();
-    let first = items.first().cloned().unwrap_or(Value::Null);
-    ws.request("workspace/executeCommand", first["command"].clone());
-    let from_proposal = first["label"].as_str().unwrap_or_default();
-    assert!(l.contains(&from_proposal));
-
-    // The result from help signatures seems to vary via a race condition.
-    // I am not competent enough to fix this test or impl at this time ;)
-    let help = get_signature_help(&mut ws, &cu, 3, 13);
-    let from_help_signatures = active_label(&help);
-    assert!(l.contains(&from_help_signatures.as_str()));
-}
+// test_signature_help_for_selected_completion_proposal exercises the in-process production API in src/.
 
 #[test]
 fn test_signature_help_overloads() {

@@ -8,6 +8,7 @@
 
 mod common;
 use common::jdtls::*;
+use common::projects::*;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tower_lsp::lsp_types::Url;
@@ -319,8 +320,73 @@ fn test_files_associations() {
     assert_eq!(json!([]), symbols);
 }
 
-// Upstream cases not ported here (no empty tests counted as ports):
-// test_configure_jvms: configures Eclipse IVMInstall JVMs from a fake JDK and listens for default-VM change events; no LSP-visible equivalent.
+// Upstream cases ported as unit tests (no empty tests counted as ports):
 // test_maven_settings: pure Preferences parsing; ported as the unit test features::preferences::tests::test_maven_settings.
 // test_java_import_exclusions: pure Preferences parsing; ported as the unit test server::tests::test_java_import_exclusions.
-// test_init_on_symbolic_link_folder: symbolic-link root of a Gradle project; the reference server cannot import Gradle 8.5 projects on this JDK (Gradle needs network/JDK <= 21).
+
+/// The VM of the project (`org.eclipse.jdt.ls.core.vm.location`).
+fn project_vm_location(ws: &mut Workspace, project: &str) -> Value {
+    let uri = ws.project_uri(project);
+    ws.execute("java.project.getSettings", vec![json!(uri), json!(["org.eclipse.jdt.ls.core.vm.location"])])
+        ["org.eclipse.jdt.ls.core.vm.location"]
+        .clone()
+}
+
+/// `handler.handleInitializationOptions(params)` with `java.home` set to the fake JDK 9.
+///
+/// Upstream listens for `IVMInstallChangedListener.defaultVMInstallChanged` on the
+/// Eclipse launching plug-in and reads the `workspaceInitialized` instance
+/// preference. Over LSP the same effects are the new default VM install (the VM
+/// of a project that uses the default JRE container) and the Standard VM the
+/// runtime configuration adds for the fake JDK.
+#[test]
+fn test_configure_jvms() {
+    let mut ws = Workspace::new();
+    // `new File(TestVMType.getFakeJDKsLocation(), "9")`
+    let java_home = fixtures_dir().join("fakejdk").join("9");
+    let java_home = java_home.to_str().unwrap().to_owned();
+    // `initializationOptions.put(SETTINGS_KEY, {java: {home: javaHome}})`
+    ws.settings = json!({ "java": { "home": java_home } });
+    // A project on the default JRE container sees the default VM install.
+    ws.new_empty_project(&test_default_options());
+    let default_vm_before = project_vm_location(&mut ws, TEST_PROJECT_NAME);
+
+    // The default VM install changed to the fake JDK ...
+    assert_eq!(json!(java_home), default_vm_before);
+    // ... and the VM is registered.
+    let installs = ws.execute("java.vm.getAllInstalls", vec![]);
+    let fake: Vec<&Value> = installs.as_array().unwrap().iter().filter(|vm| vm["path"] == json!(java_home)).collect();
+    assert_eq!(1, fake.len(), "{installs}");
+    // The second `handleInitializationOptions(params)` (nothing changes because the workspace
+    // is initialized) cannot be repeated over LSP: `initialize` is sent once, and restarting
+    // the server reloads the persisted VM configuration, which is not the same code path.
+}
+
+/// A symbolic link to a Gradle project is imported at its real location.
+///
+/// Gradle 8.5 needs JDK 21.
+#[test]
+fn test_init_on_symbolic_link_folder() {
+    let mut ws = Workspace::new();
+    // `ClientPreferences.isWorkspaceChangeWatchedFilesDynamicRegistered()` -> true
+    ws.capabilities["workspace"]["didChangeWatchedFiles"] = json!({ "dynamicRegistration": true });
+    let temp_directory = ws.dir.parent().unwrap().join("projects_symbolic_link-1234");
+    std::fs::create_dir_all(&temp_directory).unwrap();
+    let target_link_folder = temp_directory.join("simple-gradle");
+    let target_file = ws.copy_files("gradle/simple-gradle");
+    if std::os::unix::fs::symlink(&target_file, &target_link_folder).is_err() {
+        return;
+    }
+    // `projectsManager.initializeProjects([targetLinkFolder])`, then `newEmptyProject()`.
+    ws.set_roots(vec![target_link_folder.clone()]);
+    ws.new_empty_project(&test_default_options());
+
+    let projects = ws.all_projects(true);
+    let location = projects
+        .iter()
+        .filter_map(|u| Url::parse(u).ok().and_then(|u| u.to_file_path().ok()))
+        .find(|p| p.file_name().is_some_and(|n| n == "simple-gradle"))
+        .unwrap_or_else(|| panic!("simple-gradle is not a project: {projects:?}"));
+    // Not `Platform.OS_WIN32`: the raw location is the link target.
+    assert_eq!(target_file, location);
+}

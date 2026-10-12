@@ -175,6 +175,66 @@ final class AstBindingsService {
      * ({@code fragment}, when it differs from the declaration), and the source
      * units its classpath finds with the package they were looked up in.
      */
+    /** Attached JDK sources belong to the binary type's named module. */
+    static void inModule(ASTParser parser, String module) {
+        if (module == null) return;
+        try {
+            java.lang.reflect.Field field = ASTParser.class.getDeclaredField("unitResolver");
+            field.setAccessible(true);
+            Object delegate = field.get(parser);
+            Class<?> type = Class.forName("org.eclipse.jdt.internal.core.dom.ICompilationUnitResolver");
+            Object proxy = java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type },
+                    (p, method, args) -> {
+                        if (method.getName().equals("toCompilationUnit") && args != null && args.length > 0
+                                && args[0] instanceof org.eclipse.jdt.internal.compiler.env.ICompilationUnit unit) {
+                            args[0] = InMemoryCompilationUnit.withFileName(new String(unit.getFileName()),
+                                    new String(unit.getContents()), new String(unit.getFileName())).withModule(module);
+                        }
+                        try { return method.invoke(delegate, args); }
+                        catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause(); }
+                    });
+            unsafePut(parser, field, proxy);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("cannot assign source attachment module", e);
+        }
+    }
+
+    /** Preserve binary modules while resolving an attached-source batch. */
+    @SuppressWarnings("unchecked")
+    static void inModules(ASTParser parser, Map<String, String> modules) {
+        inModules(parser, modules, Map.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    static void inModules(ASTParser parser, Map<String, String> modules,
+            Map<String, Map<String, java.util.function.Supplier<org.eclipse.jdt.internal.compiler.env.ICompilationUnit>>> sources) {
+        if (modules.isEmpty() && sources.isEmpty()) return;
+        try {
+            java.lang.reflect.Field field = ASTParser.class.getDeclaredField("unitResolver");
+            field.setAccessible(true);
+            Object delegate = field.get(parser);
+            Class<?> type = Class.forName("org.eclipse.jdt.internal.core.dom.ICompilationUnitResolver");
+            Object proxy = java.lang.reflect.Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[] { type },
+                    (p, method, args) -> {
+                        if (method.getName().equals("resolve") && args != null && args.length == 9
+                                && args[0] instanceof String[] paths) {
+                            org.eclipse.jdt.core.dom.ModuleSourceResolver.resolveFiles(paths,
+                                    (String[]) args[1], (String[]) args[2],
+                                    (org.eclipse.jdt.core.dom.FileASTRequestor) args[3], (int) args[4],
+                                    (Map<String, String>) args[5],
+                                    (java.util.List<org.eclipse.jdt.internal.compiler.batch.FileSystem.Classpath>) args[6],
+                                    (int) args[7], (org.eclipse.core.runtime.IProgressMonitor) args[8], modules, sources);
+                            return null;
+                        }
+                        try { return method.invoke(delegate, args); }
+                        catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause(); }
+                    });
+            unsafePut(parser, field, proxy);
+        } catch (ReflectiveOperationException failure) {
+            throw new IllegalStateException("cannot assign source attachment modules", failure);
+        }
+    }
+
     private static void inPackageFragments(ASTParser parser, String fragment) {
         try {
             java.lang.reflect.Field field = ASTParser.class.getDeclaredField("unitResolver");
@@ -252,6 +312,17 @@ final class AstBindingsService {
         sun.misc.Unsafe unsafe = (sun.misc.Unsafe) theUnsafe.get(null);
         unsafe.putObject(target, unsafe.objectFieldOffset(field), value);
     }
+
+    /** Whether the classpath itself supplies the classes of java.lang (an rt.jar or stub library). */
+    static boolean hasBootClasses(List<String> classpath) {
+        return BOOT_CLASSES.computeIfAbsent(List.copyOf(classpath), entries -> {
+            if (BOOT_CLASSES.size() > 64) BOOT_CLASSES.clear();
+            return hasBootClasses(entries.toArray(new String[0]));
+        });
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<List<String>, Boolean> BOOT_CLASSES =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private static boolean hasBootClasses(String[] classpath) {
         for (String entry : classpath) {

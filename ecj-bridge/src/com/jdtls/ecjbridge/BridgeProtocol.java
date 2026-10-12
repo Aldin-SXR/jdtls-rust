@@ -14,6 +14,8 @@ public class BridgeProtocol {
     public static class Request {
         public long id;
         public String method;
+        /** The connection's {@link SourceSet} for this request (see {@link SourceStore}). */
+        @com.google.gson.annotations.JsonAdapter(SourceStore.Adapter.class)
         public Map<String, String> files;
         public List<String> classpath;
         public String sourceLevel;
@@ -31,6 +33,7 @@ public class BridgeProtocol {
         public String lineSeparator;
         public List<BridgeDiagnostic> diagnostics;
         public String data;    // opaque data passed back for typeHierarchy supertypes/subtypes
+        public boolean shallow; // semanticAst: only the unit's own member data (see SemanticAstService)
         // navData / classFileContents / classFileInfo (NavigationDataService)
         public String op;
         public String provider; // classFileContents: source or fernflower raw facts
@@ -47,10 +50,13 @@ public class BridgeProtocol {
         public String entry;    // extractJarEntry
         public String output;   // extractJarEntry
         public List<String> libraries;     // navData references: library roots in search order ("jrt" = JDK)
+        public List<String> searchClasspath; // binary search compiler's project/library roots
         public List<String> skipLibraries; // navData references: library roots already searched
         public List<String> searchKeys;    // navData referencesByKeys: "<includeDeclaration>|<binding key>"
+        public List<String> systemModules; // observable runtime modules selected by Rust
         public List<String> uris;        // renameOccurrences: units to resolve; compile: units to compile
         public boolean collectGeneratedSources;
+        public boolean collectClassFiles;
         public Map<String, String> expectedPackages; // compile: package each unit must declare
         public List<String> names;       // renameOccurrences: identifiers of interest
         public String packageName;       // renameOccurrences: package whose references to collect
@@ -106,6 +112,7 @@ public class BridgeProtocol {
 
     public static class DiagnosticsResponse extends Response {
         public Map<String, String> generatedSources;
+        public Map<String, Map<String, String>> classFiles;
         public List<BridgeDiagnostic> items;
         public DiagnosticsResponse(long id, List<BridgeDiagnostic> items) {
             this.id = id; this.method = "diagnostics"; this.items = items;

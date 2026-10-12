@@ -114,6 +114,9 @@ final class SemanticIndexService {
         boolean virtual;
         String declClassKey;
         boolean defaultCtor;
+        boolean anonymousAllocation;
+        String allocatedSuperclass;
+        List<String> allocatedInterfaces;
     }
 
     static final class TypeInfo {
@@ -136,7 +139,8 @@ final class SemanticIndexService {
     static final class NameOcc {
         int start, end;
         String key;
-        String kind;            // member kinds, or "local"/"other"
+        String kind;            // member kinds, or "local"
+        boolean parameter;
     }
 
     static final class FileIndex {
@@ -165,26 +169,187 @@ final class SemanticIndexService {
         final List<Ref> refs = new ArrayList<>();
         final List<Elem> sourceTypes = new ArrayList<>();
         final List<Elem> sourceMethods = new ArrayList<>();
+        final List<Object> lambdas = new ArrayList<>();
+    }
+
+    // ─── Recorded files ──────────────────────────────────────────────────────
+
+    /**
+     * What indexing one file does to the shared index, as steps that can be applied
+     * again. The index is built file by file in uri order, and whether a step has an
+     * effect depends on the files before it (the first file naming an element
+     * describes it, a declaration replaces a description). Recording the steps keeps
+     * that order-dependent result exact while the work on a file (visiting its DOM,
+     * describing bindings) is done once per resolved unit: after an edit only the
+     * units resolved again are recorded again, and the index is assembled by applying
+     * the steps of every file in order.
+     */
+    static final class Recorded {
+        final List<Step> steps = new ArrayList<>();
+        FileIndex file;
+        /** A step of this file read the index in a way that is not recorded: index its DOM directly. */
+        boolean direct;
+        /** The file names what a batch compiler could not (see {@code ResolvedUnits.namesConcealed}): nothing else is recorded. */
+        boolean concealed;
+    }
+
+    /** One recorded effect on the index. Steps and what they hold are never changed once recorded. */
+    private abstract static class Step {
+        abstract void apply(Index idx);
+    }
+
+    /** {@code Indexer.declare}: a declaration replaces any earlier description. */
+    private static final class Declare extends Step {
+        final Elem element;
+
+        Declare(Elem element) {
+            this.element = element;
+        }
+
+        @Override
+        void apply(Index idx) {
+            idx.elements.put(element.key, element);
+            if ("type".equals(element.kind)) idx.sourceTypes.add(element);
+            if ("method".equals(element.kind)) idx.sourceMethods.add(element);
+        }
+    }
+
+    /** {@code Indexer.ensureElement}: describe an element unless the index has it. */
+    private static final class EnsureElement extends Step {
+        final String lookupKey;
+        /** The steps of the description itself (the light descriptors of supertypes). */
+        final List<Step> describing = new ArrayList<>();
+        Elem element;
+
+        EnsureElement(String lookupKey) {
+            this.lookupKey = lookupKey;
+        }
+
+        @Override
+        void apply(Index idx) {
+            if (idx.elements.get(lookupKey) != null) return;
+            for (Step step : describing) step.apply(idx);
+            if (element != null && !idx.elements.containsKey(element.key)) {
+                idx.elements.put(element.key, element);
+            }
+        }
+    }
+
+    /** {@code Indexer.ensureLight}: a supertype's descriptor and type info unless the index has it. */
+    private static final class EnsureLight extends Step {
+        final String key;
+        final Elem element;
+        final TypeNode type;
+        /** Describes a library type through library types only: shared by all units. */
+        final boolean library;
+
+        EnsureLight(String key, Elem element, TypeNode type, boolean library) {
+            this.key = key;
+            this.element = element;
+            this.type = type;
+            this.library = library;
+        }
+
+        @Override
+        void apply(Index idx) {
+            if (idx.elements.containsKey(key)) return;
+            idx.elements.put(key, element);
+            type.apply(idx);
+        }
+    }
+
+    /** {@code Indexer.ensureTypeInfo}. */
+    private static final class EnsureTypes extends Step {
+        final TypeNode type;
+
+        EnsureTypes(TypeNode type) {
+            this.type = type;
+        }
+
+        @Override
+        void apply(Index idx) {
+            type.apply(idx);
+        }
+    }
+
+    /** The type info of a type and its supertypes, as {@code ensureTypeInfo} walks them. */
+    private static final class TypeNode {
+        final String key;
+        TypeInfo info;
+        /** The superclass, then the interfaces. */
+        final List<TypeNode> supertypes = new ArrayList<>();
+        /** A library type with library supertypes only: shared by all units. */
+        boolean library;
+
+        TypeNode(String key) {
+            this.key = key;
+        }
+
+        void apply(Index idx) {
+            Deque<TypeNode> work = new ArrayDeque<>(List.of(this));
+            while (!work.isEmpty()) {
+                TypeNode node = work.poll();
+                if (node.key == null || idx.types.containsKey(node.key)) continue;
+                work.addAll(node.supertypes);
+                idx.types.put(node.key, node.info);
+            }
+        }
+    }
+
+    private static final class AddRef extends Step {
+        final Ref ref;
+
+        AddRef(Ref ref) {
+            this.ref = ref;
+        }
+
+        @Override
+        void apply(Index idx) {
+            idx.refs.add(ref);
+        }
+    }
+
+    private static final class AddLambda extends Step {
+        final Object lambda;
+
+        AddLambda(Object lambda) {
+            this.lambda = lambda;
+        }
+
+        @Override
+        void apply(Index idx) {
+            idx.lambdas.add(lambda);
+        }
     }
 
     // ─── Cache ───────────────────────────────────────────────────────────────
 
     private static final int CACHE_SIZE = 6;
-    private static final LinkedHashMap<String, Index> CACHE = new LinkedHashMap<>(16, 0.75f, true);
+    private static final LinkedHashMap<Object, Index> CACHE = new LinkedHashMap<>(16, 0.75f, true);
+
+    /** The cache key of a connection's source set: the set itself, which knows its hash. */
+    private record SetKey(SourceSet files, List<String> classpath, String sourceLevel, Map<String, String> options,
+            Set<String> owned) {}
 
     private Index index(Map<String, String> files, List<String> classpath, String sourceLevel, List<String> owned) {
         Map<String, String> all = files == null ? Map.of() : files;
         List<String> own = owned == null ? new ArrayList<>(all.keySet()) : owned;
-        String key = cacheKey(all, classpath, sourceLevel, own);
+        // Hashing every source text for each query cost more than most queries.
+        Object key = all instanceof SourceSet set
+                ? new SetKey(set, classpath == null ? List.of() : List.copyOf(classpath), String.valueOf(sourceLevel),
+                        BridgeOptions.shared(sourceLevel), owned == null ? null : new TreeSet<>(owned))
+                : cacheKey(all, classpath, sourceLevel, own);
         synchronized (CACHE) {
             Index cached = CACHE.get(key);
             if (cached != null) return cached;
         }
-        Index built = build(all, classpath, sourceLevel, own);
+        Index built = all instanceof SourceSet set ? assemble(set, classpath, sourceLevel, own) : null;
+        if (built != null && VERIFY != null) verifyAssembled(built, build(all, classpath, sourceLevel, own));
+        if (built == null) built = build(all, classpath, sourceLevel, own);
         synchronized (CACHE) {
             CACHE.put(key, built);
             while (CACHE.size() > CACHE_SIZE) {
-                String eldest = CACHE.keySet().iterator().next();
+                Object eldest = CACHE.keySet().iterator().next();
                 CACHE.remove(eldest);
             }
         }
@@ -222,8 +387,24 @@ final class SemanticIndexService {
         String op = str(query, "op");
         if (op == null) return Map.of();
         switch (op) {
+            case "sourceDeclarations":
+                return SourceDeclarationsService.declarations(files == null ? null : files.get(str(query, "uri")),
+                    str(query, "uri"), sourceLevel);
+            case "libraryIndexInfo":
+            case "writeLibraryIndex":
+                try {
+                    return op.equals("writeLibraryIndex")
+                            ? LibraryIndexService.write(str(query, "archive"), str(query, "output"))
+                            : LibraryIndexService.info(str(query, "archive"), str(query, "output"));
+                } catch (IOException failure) {
+                    return Map.of("error", failure.toString());
+                }
             case "listTypes":
                 return listTypes(query);
+            case "binaryReferences":
+                return binaryReferences(files, classpath, sourceLevel, query);
+            case "binaryDeclarations":
+                return binaryDeclarations(classpath, sourceLevel, query);
             default:
                 break;
         }
@@ -255,6 +436,17 @@ final class SemanticIndexService {
         return switch (op) {
             case "select" -> select(idx, str(query, "uri"), intOf(query, "line"), intOf(query, "character"));
             case "references" -> references(idx, str(query, "key"), str(query, "mode"));
+            case "declaredMethods" -> Map.of("elements", idx.sourceMethods);
+            // Return binding identities and locations without serializing the
+            // unrelated member/type descriptor fields. Matching and shaping
+            // the language-server response remain in Rust.
+            // `key` (optional) keeps only the declaration of that method and the
+            // declarations overriding it, so a search does not transfer every method.
+            case "methodDeclarations" -> Map.of("elements", idx.sourceMethods.stream()
+                    .filter(method -> !query.has("key") || method.key.equals(str(query, "key"))
+                            || method.overrides.contains(str(query, "key")))
+                    .map(method -> new SourceMethodLocation(method.key, method.overrides, method.uri, method.nameRange))
+                    .toList());
             case "callees" -> callees(idx, str(query, "key"));
             case "implementations" -> implementations(idx, str(query, "key"));
             case "element" -> elementResult(idx, str(query, "key"));
@@ -266,6 +458,105 @@ final class SemanticIndexService {
     }
 
     // ─── select / element ────────────────────────────────────────────────────
+
+    private record SourceMethodLocation(String key, List<String> overrides, String uri, Rng nameRange) {}
+
+    /** Compiler search occurrences and their enclosing attached-source declarations. */
+    private Object binaryReferences(Map<String, String> files, List<String> classpath, String sourceLevel, JsonObject query) {
+        var options = new NavigationDataService.Options();
+        options.classpath = classpath == null ? List.of() : classpath;
+        options.sourceLevel = sourceLevel;
+        options.includeClassFiles = true;
+        options.includeMemberOutlines = true;
+        options.includeDecompiled = false;
+        Map<String, String> attachments = new HashMap<>();
+        if (query.has("sourceAttachments")) query.getAsJsonObject("sourceAttachments").entrySet()
+                .forEach(e -> attachments.put(e.getKey(), e.getValue().getAsString()));
+        options.attachments = attachments;
+        if (query.has("systemModules") && query.get("systemModules").isJsonArray()) {
+            options.systemModules = new HashSet<>();
+            for (var module : query.getAsJsonArray("systemModules")) options.systemModules.add(module.getAsString());
+        }
+        var gson = new com.google.gson.Gson();
+        var desc = query.has("classFile") ? ClassFileService.complete(gson.fromJson(query.get("classFile"),
+                ClassFileService.ClassFileDesc.class)) : null;
+        var units = NavigationDataService.parse(files, options, str(query, "uri"), desc, List.of(str(query, "key")));
+        var binding = units.keyBindings.get(str(query, "key"));
+        if (binding == null && units.target != null) binding = NavigationDataService.elementAt(units.target,
+                units.target.offset(intOf(query, "line"), intOf(query, "character")));
+        List<NavigationDataService.RawLocation> locations = new ArrayList<>();
+        if (binding != null) NavigationDataService.search(units, binding, false, locations, (unit, matches) -> {
+            Index idx = new Index();
+            var indexer = new Indexer(idx, "jdt:binary", unit.source, unit.cu);
+            var indexed = indexer.run();
+            for (var location : matches) {
+                Elem enclosing = null;
+                for (var declaration : indexed.decls) {
+                    if (declaration.start <= location.startOffset && location.startOffset < declaration.end
+                            && (enclosing == null || declaration.start >= enclosing.start && declaration.end <= enclosing.end)) {
+                        enclosing = declaration;
+                    }
+                }
+                location.enclosingMember = enclosing;
+                List<Map<String, Object>> lambdas = new ArrayList<>();
+                for (ASTNode node = org.eclipse.jdt.core.dom.NodeFinder.perform(unit.cu, location.startOffset, 0);
+                        node != null; node = node.getParent()) {
+                    if (node instanceof LambdaExpression lambda) {
+                        Map<String, Object> raw = new LinkedHashMap<>(CompilerAstFacts.lambda(lambda));
+                        if (!raw.isEmpty()) {
+                            raw.put("range", indexer.rng(lambda.getStartPosition(), lambda.getStartPosition() + lambda.getLength()));
+                            lambdas.add(raw);
+                        }
+                    } else if (node instanceof MethodDeclaration || node instanceof FieldDeclaration
+                            || node instanceof Initializer || node instanceof AbstractTypeDeclaration) break;
+                }
+                Collections.reverse(lambdas);
+                location.lambdaAncestors = lambdas;
+            }
+        });
+        locations.removeIf(location -> location.classFile == null || location.enclosingMember == null);
+        return Map.of("locations", locations, "binarySourceTypes", units.binarySourceTypes, "sourceOutlines", units.sourceOutlines);
+    }
+
+    /** Attached-source AST declarations and buffer bounds, without hierarchy policy. */
+    private Object binaryDeclarations(List<String> classpath, String sourceLevel, JsonObject query) {
+        var options = new NavigationDataService.Options();
+        options.classpath = classpath == null ? List.of() : classpath;
+        options.sourceLevel = sourceLevel;
+        Map<String, String> attachments = new HashMap<>();
+        if (query.has("sourceAttachments")) query.getAsJsonObject("sourceAttachments").entrySet()
+                .forEach(e -> attachments.put(e.getKey(), e.getValue().getAsString()));
+        options.attachments = attachments;
+        var gson = new com.google.gson.Gson();
+        List<ClassFileService.ClassFileDesc> descs = new ArrayList<>();
+        Map<String, List<JsonObject>> requests = new LinkedHashMap<>();
+        for (JsonElement item : query.getAsJsonArray("classFiles")) {
+            JsonObject entry = item.getAsJsonObject();
+            var desc = ClassFileService.complete(gson.fromJson(entry.get("classFile"), ClassFileService.ClassFileDesc.class));
+            if (desc == null || ClassFileService.attachedSource(desc, attachments) == null) continue;
+            String identity = desc.root + "|" + desc.module + "|" + desc.packageName + "|" + desc.sourceFileName;
+            List<JsonObject> matching = requests.computeIfAbsent(identity, ignored -> new ArrayList<>());
+            matching.add(entry);
+            if (matching.size() == 1) descs.add(desc);
+        }
+        List<Object> result = new ArrayList<>();
+        for (var unit : NavigationDataService.parseClassFiles(descs, options)) {
+            var desc = unit.classFile;
+            List<JsonObject> matching = requests.get(desc.root + "|" + desc.module + "|" + desc.packageName + "|" + desc.sourceFileName);
+            if (matching == null) continue;
+            String uri = matching.getFirst().get("uri").getAsString();
+            Index idx = new Index();
+            Indexer indexer = new Indexer(idx, uri, unit.source, unit.cu);
+            indexer.run();
+            var outline = SourceOutlineService.types(unit.source, ClassFileService.unitName(desc), sourceLevel);
+            for (JsonObject request : matching) {
+                var requested = ClassFileService.complete(gson.fromJson(request.get("classFile"), ClassFileService.ClassFileDesc.class));
+                result.add(Map.of("uri", request.get("uri").getAsString(), "classFile", requested,
+                        "range", indexer.rng(0, unit.source.length()), "elements", idx.elements.values(), "outline", outline));
+            }
+        }
+        return Map.of("units", result);
+    }
 
     private Map<String, Object> select(Index idx, String uri, int line, int character) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -283,6 +574,7 @@ final class SemanticIndexService {
             }
             if (best != null) {
                 out.put("selectedKind", best.kind);
+                out.put("selectedParameter", best.parameter);
                 Elem e = best.key == null ? null : idx.elements.get(best.key);
                 if (e != null) selected.add(e);
             }
@@ -491,6 +783,8 @@ final class SemanticIndexService {
         }
         out.put("calls", calls);
         out.put("elements", elements);
+        out.put("references", idx.refs.stream().filter(reference -> key != null && key.equals(reference.enclosing))
+                .filter(reference -> !reference.javadoc).toList());
         return out;
     }
 
@@ -589,6 +883,7 @@ final class SemanticIndexService {
             }
         }
         out.put("items", items);
+        out.put("lambdas", idx.lambdas);
         return out;
     }
 
@@ -646,6 +941,156 @@ final class SemanticIndexService {
 
     // ─── Building ────────────────────────────────────────────────────────────
 
+    /** {@code JDTLS_INDEX_NO_REUSE}: build every index from a batch compilation of all owned files. */
+    private static final boolean BATCH_ONLY = System.getenv("JDTLS_INDEX_NO_REUSE") != null;
+    /** {@code JDTLS_INDEX_VERIFY=<file>}: compare every assembled index with the batch-built one. */
+    private static final String VERIFY = System.getenv("JDTLS_INDEX_VERIFY");
+
+    /**
+     * The index of a connection's source set, assembled from the recorded steps of
+     * its resolved units (see {@link Recorded} and {@link ResolvedUnits}): only the
+     * units an edit invalidated are resolved and visited again, several at a time.
+     * Null when the sources need the batch build (modules, units that are not Java
+     * files or cannot be resolved one by one, libraries the batch would see in
+     * another order, names of JDK packages that a batch could not resolve).
+     */
+    private Index assemble(SourceSet files, List<String> classpath, String sourceLevel, List<String> owned) {
+        if (BATCH_ONLY || ResolvedUnits.DISABLED) return null;
+        if (files.isEmpty() || owned.isEmpty()) return new Index();
+        for (String uri : files.keySet()) {
+            if (!uri.endsWith(".java") || uri.endsWith("/module-info.java") || uri.startsWith("jdt:")) return null;
+        }
+        List<String> libraries = classpath == null ? List.of() : classpath;
+        if (!ResolvedUnits.sameLibrariesAsParser(libraries)) return null;
+        Map<String, String> options = BridgeOptions.shared(sourceLevel);
+        Object environment = CompilerSnapshotCache.environment(libraries, options);
+        if (environment == null) return null;
+        List<String> ownedSorted = new ArrayList<>();
+        for (String uri : owned) {
+            if (files.containsKey(uri)) ownedSorted.add(uri);
+        }
+        Collections.sort(ownedSorted);
+        List<String> requestClasspath = CLASSPATH.get();
+        synchronized (files.shape()) {
+            ResolvedUnits store = ResolvedUnits.of(files, libraries, options, environment);
+            store.resolveAll(ownedSorted, resolved -> {
+                if (resolved.indexed != null) return;
+                // Runs on a resolver thread for a unit resolved now.
+                List<String> previous = CLASSPATH.get();
+                CLASSPATH.set(requestClasspath);
+                try {
+                    resolved.indexed = record(resolved, store);
+                } finally {
+                    CLASSPATH.set(previous);
+                }
+            });
+            Index idx = new Index();
+            Map<String, FileIndex> byUri = new HashMap<>();
+            for (String uri : ownedSorted) {
+                ResolvedUnits.Resolved resolved = store.get(uri);
+                if (resolved == null) return null;
+                Recorded recorded = (Recorded) resolved.indexed;
+                if (recorded == null) {
+                    recorded = record(resolved, store);
+                    resolved.indexed = recorded;
+                }
+                // The batch build reports an error where this unit resolved a name.
+                if (recorded.concealed) return null;
+                if (recorded.direct) {
+                    try {
+                        byUri.put(uri, new Indexer(idx, uri, resolved.unit.source, resolved.unit.cu).run());
+                    } catch (RuntimeException e) {
+                        LOG.log(java.util.logging.Level.WARNING, "semantic index: failed to index " + uri, e);
+                    }
+                } else {
+                    for (Step step : recorded.steps) step.apply(idx);
+                    byUri.put(uri, recorded.file);
+                }
+            }
+            for (String uri : ownedSorted) {
+                FileIndex f = byUri.get(uri);
+                if (f != null) idx.files.put(uri, f);
+            }
+            return idx;
+        }
+    }
+
+    private Recorded record(ResolvedUnits.Resolved resolved, ResolvedUnits store) {
+        Recorded recorded = new Recorded();
+        recorded.concealed = store.namesConcealed(resolved);
+        if (recorded.concealed) return recorded;
+        try {
+            recorded.file = new Indexer(recorded, store.libraryFacts(), resolved.unit.uri, resolved.unit.source,
+                    resolved.unit.cu).run();
+        } catch (RuntimeException e) {
+            // The batch build keeps what a failing file did before it failed: redo it there.
+            recorded.direct = true;
+        }
+        return recorded;
+    }
+
+    private static final java.util.regex.Pattern RECOVERED_TYPE =
+            java.util.regex.Pattern.compile("Recovered#typeBinding(L[^;]*;)\\d+(?:<.*>)?");
+
+    /**
+     * For the comparison only: a type that cannot be resolved has a recovered
+     * binding or a missing-type binding depending on what the compiler looked up
+     * before in the same compilation (a missing type is registered in its package,
+     * so the next reference finds it). A batch and a unit compiled alone can
+     * therefore name the same unresolved type with different keys and modifiers;
+     * neither has a location. Give them one key and reduce their descriptors (and
+     * every binary descriptor without a location) to their identity.
+     */
+    private static com.google.gson.JsonElement unresolvedTypesAlike(com.google.gson.JsonElement element) {
+        if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
+            java.util.regex.Matcher matcher = RECOVERED_TYPE.matcher(element.getAsString());
+            return matcher.matches() ? new com.google.gson.JsonPrimitive(matcher.group(1)) : element;
+        }
+        if (element.isJsonArray()) {
+            com.google.gson.JsonArray array = new com.google.gson.JsonArray();
+            for (com.google.gson.JsonElement item : element.getAsJsonArray()) array.add(unresolvedTypesAlike(item));
+            return array;
+        }
+        if (element.isJsonObject()) {
+            com.google.gson.JsonObject object = new com.google.gson.JsonObject();
+            for (var entry : element.getAsJsonObject().entrySet()) {
+                String key = entry.getKey();
+                java.util.regex.Matcher matcher = RECOVERED_TYPE.matcher(key);
+                object.add(matcher.matches() ? matcher.group(1) : key, unresolvedTypesAlike(entry.getValue()));
+            }
+            boolean descriptor = object.has("kind") && object.has("fromSource") && object.has("archive");
+            if (descriptor && !object.get("fromSource").getAsBoolean() && object.get("archive").isJsonNull()
+                    && object.get("module").isJsonNull() && object.get("uri").isJsonNull()) {
+                com.google.gson.JsonObject identity = new com.google.gson.JsonObject();
+                for (String field : new String[] {"key", "kind", "name"}) identity.add(field, object.get(field));
+                return identity;
+            }
+            return object;
+        }
+        return element;
+    }
+
+    private static void verifyAssembled(Index assembled, Index batch) {
+        // Every field, the positions kept out of responses included; maps compare without order.
+        com.google.gson.Gson gson = new com.google.gson.GsonBuilder().serializeNulls()
+                .excludeFieldsWithModifiers(java.lang.reflect.Modifier.STATIC).create();
+        String line;
+        try {
+            com.google.gson.JsonElement first = unresolvedTypesAlike(gson.toJsonTree(assembled));
+            com.google.gson.JsonElement second = unresolvedTypesAlike(gson.toJsonTree(batch));
+            line = first.equals(second) ? "MATCH index files=" + assembled.files.size()
+                    : "MISMATCH index files=" + assembled.files.keySet() + "\n  assembled=" + first + "\n  batch=" + second;
+        } catch (RuntimeException e) {
+            line = "VERIFY-ERROR index " + e;
+        }
+        try {
+            Files.writeString(Path.of(VERIFY), line + "\n", java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND);
+        } catch (IOException | RuntimeException e) {
+            System.err.println("INDEX-VERIFY " + line);
+        }
+    }
+
     private Index build(Map<String, String> files, List<String> classpath, String sourceLevel, List<String> owned) {
         Index idx = new Index();
         if (files.isEmpty() || owned.isEmpty()) return idx;
@@ -657,7 +1102,11 @@ final class SemanticIndexService {
             parser.setResolveBindings(true);
             parser.setBindingsRecovery(true);
             parser.setStatementsRecovery(true);
-            parser.setCompilerOptions(BridgeOptions.map(sourceLevel));
+            Map<String, String> parserOptions = BridgeOptions.map(sourceLevel);
+            if (files.keySet().stream().anyMatch(uri -> uri.startsWith("jdt:"))) {
+                parserOptions.put("org.eclipse.jdt.core.compiler.ignoreUnnamedModuleForSplitPackage", "enabled");
+            }
+            parser.setCompilerOptions(parserOptions);
             String[] cp = classpath == null ? new String[0] : classpath.toArray(new String[0]);
             BridgeOptions.configureEnvironment(parser, cp, new String[] { mirror.root.toString() });
             Map<String, String> pathToUri = new HashMap<>();
@@ -680,7 +1129,7 @@ final class SemanticIndexService {
                     try {
                         byUri.put(uri, new Indexer(idx, uri, files.get(uri), ast).run());
                     } catch (RuntimeException e) {
-                        LOG.warning("semantic index: failed to index " + uri + ": " + e);
+                        LOG.log(java.util.logging.Level.WARNING, "semantic index: failed to index " + uri, e);
                     }
                 }
             }, null);
@@ -705,10 +1154,45 @@ final class SemanticIndexService {
         boolean inImport;
         boolean inPackage;
         int javadocDepth;
+        int lambdaOrdinal;
+        /** Recording mode: what the file does to the shared index is kept, not done (see {@link Recorded}). */
+        final Recorded recorded;
+        /** The step list being recorded: the file's, or the steps a description is conditional on. */
+        private List<Step> steps;
+        /** Recording mode: the elements this file has declared so far. */
+        private final Map<String, Elem> declaredHere = new HashMap<>();
+        private final Map<String, EnsureElement> ensuredElements = new HashMap<>();
+        private final Map<String, EnsureLight> ensuredLights = new HashMap<>();
+        private final Map<String, TypeNode> typeNodes = new HashMap<>();
+        private java.util.concurrent.ConcurrentHashMap<Object, Object> libraryFacts;
+
+        /** Whether what is derived from {@code t} is the same in every unit: a resolved library type. */
+        private boolean libraryType(ITypeBinding t) {
+            return libraryFacts != null && t != null && !t.isFromSource() && !t.isRecovered() && !t.isArray()
+                    && !t.isPrimitive() && !t.isNullType() && !t.isTypeVariable() && !t.isWildcardType() && !t.isCapture()
+                    && !t.isIntersectionType() && !t.isLocal() && !t.isAnonymous() && t.getBinaryName() != null;
+        }
 
         Indexer(Index idx, String uri, String source, CompilationUnit cu) {
+            this(idx, null, uri, source, cu);
+        }
+
+        /**
+         * An indexer that records the file's steps into {@code recorded} instead of
+         * changing an index. {@code libraryFacts} keeps the steps that describe binary
+         * types and members: they are the same whichever unit describes them.
+         */
+        Indexer(Recorded recorded, java.util.concurrent.ConcurrentHashMap<Object, Object> libraryFacts, String uri,
+                String source, CompilationUnit cu) {
+            this(null, recorded, uri, source, cu);
+            this.libraryFacts = libraryFacts;
+        }
+
+        private Indexer(Index idx, Recorded recorded, String uri, String source, CompilationUnit cu) {
             super(true);
             this.idx = idx;
+            this.recorded = recorded;
+            this.steps = recorded == null ? null : recorded.steps;
             this.uri = uri;
             this.source = source;
             this.cu = cu;
@@ -749,7 +1233,12 @@ final class SemanticIndexService {
             e.uri = uri;
             e.start = node.getStartPosition();
             e.end = node.getStartPosition() + node.getLength();
-            e.range = rng(e.start, e.end);
+            int rangeStart = uri.startsWith("jdt:") ? cu.getExtendedStartPosition(node) : e.start;
+            if (uri.startsWith("jdt:") && CompilerAstFacts.node(node)
+                    instanceof org.eclipse.jdt.internal.compiler.ast.AbstractMethodDeclaration method) {
+                rangeStart = method.declarationSourceStart;
+            }
+            e.range = rng(rangeStart, e.end);
             if (name != null) {
                 e.nameRange = rng(name.getStartPosition(), name.getStartPosition() + name.getLength());
             }
@@ -766,10 +1255,16 @@ final class SemanticIndexService {
             int occ = occurrences.merge(occKey, 1, Integer::sum);
             e.occurrence = occ;
             if (e.packageName == null) e.packageName = packageName;
-            idx.elements.put(e.key, e);
-            file.decls.add(e);
-            if ("type".equals(e.kind)) idx.sourceTypes.add(e);
-            if ("method".equals(e.kind)) idx.sourceMethods.add(e);
+            if (recorded != null) {
+                steps.add(new Declare(e));
+                declaredHere.put(e.key, e);
+                file.decls.add(e);
+            } else {
+                idx.elements.put(e.key, e);
+                file.decls.add(e);
+                if ("type".equals(e.kind)) idx.sourceTypes.add(e);
+                if ("method".equals(e.kind)) idx.sourceMethods.add(e);
+            }
             if (name != null) addName(name, e.key, e.kind);
             return e;
         }
@@ -781,6 +1276,47 @@ final class SemanticIndexService {
             n.key = key;
             n.kind = kind;
             file.names.add(n);
+        }
+
+        @Override
+        public boolean visit(LambdaExpression node) {
+            ITypeBinding type = node.resolveTypeBinding();
+            IMethodBinding descriptor = type == null ? null : type.getFunctionalInterfaceMethod();
+            if (descriptor == null) return true;
+            descriptor = descriptor.getMethodDeclaration();
+            ensureElement(descriptor);
+            // SelectionOnLambdaExpression selects the functional descriptor
+            // at its arrow. Scan tokens so arrows inside comments or parameter
+            // annotations cannot be mistaken for that operator.
+            org.eclipse.jdt.core.compiler.IScanner scanner =
+                    org.eclipse.jdt.core.ToolFactory.createScanner(false, false, false, "25");
+            scanner.setSource(source.toCharArray());
+            scanner.resetTo(node.getStartPosition(), node.getBody().getStartPosition() - 1);
+            try {
+                int token;
+                while ((token = scanner.getNextToken()) != org.eclipse.jdt.core.compiler.ITerminalSymbols.TokenNameEOF) {
+                    if (token == org.eclipse.jdt.core.compiler.ITerminalSymbols.TokenNameARROW) {
+                        NameOcc occurrence = new NameOcc();
+                        occurrence.start = scanner.getCurrentTokenStartPosition();
+                        occurrence.end = scanner.getCurrentTokenEndPosition() + 1;
+                        occurrence.key = descriptor.getKey();
+                        occurrence.kind = "method";
+                        file.names.add(occurrence);
+                        Elem enclosingType = stack.stream().filter(e -> "type".equals(e.kind)).findFirst().orElse(null);
+                        if (enclosingType != null && type != null) {
+                            Object lambda = Map.of(
+                                "owner", enclosingType, "functionalTypeKey", typeKey(type), "ordinal", ++lambdaOrdinal,
+                                "range", rng(node.getStartPosition(), node.getStartPosition() + node.getLength()),
+                                "nameRange", rng(node.getStartPosition(), occurrence.end));
+                            if (recorded != null) steps.add(new AddLambda(lambda)); else idx.lambdas.add(lambda);
+                        }
+                        break;
+                    }
+                }
+            } catch (org.eclipse.jdt.core.compiler.InvalidInputException failure) {
+                // An incomplete lambda has no resolvable selection token.
+            }
+            return true;
         }
 
         private boolean typeDecl(AbstractTypeDeclaration node, ITypeBinding b) {
@@ -837,12 +1373,23 @@ final class SemanticIndexService {
                 String text = typeText(p.getType());
                 for (int i = 0; i < p.getExtraDimensions(); i++) text += "[]";
                 if (p.isVarargs()) text += "[]";
-                sigs.add(Signature.createTypeSignature(text, false));
+                String sig;
+                try {
+                    sig = Signature.createTypeSignature(text, false);
+                } catch (IllegalArgumentException ex) {
+                    // Type text the signature parser rejects (annotations, ...): the erasure.
+                    ITypeBinding pb = p.resolveBinding() == null ? null : p.resolveBinding().getType();
+                    sig = pb == null ? "QObject;" : Signature.createTypeSignature(pb.getErasure().getName(), false);
+                }
+                sigs.add(sig);
             }
             if (!uri.startsWith("jdt:")) e.paramSigs = sigs;
             declare(e, node, node.getName());
             e.overrides = overridden(b);
-            Elem owner = idx.elements.get(e.declaringTypeKey);
+            Elem owner = recorded != null ? declaredHere.get(e.declaringTypeKey) : idx.elements.get(e.declaringTypeKey);
+            // The owner of a constructor is the type this file just declared; anything
+            // else depends on what other files put into the index: index directly then.
+            if (recorded != null && b.isConstructor() && owner == null) recorded.direct = true;
             if (b.isConstructor() && owner != null) {
                 if (owner.constructorKeys == null) owner.constructorKeys = new ArrayList<>();
                 owner.constructorKeys.add(e.key);
@@ -969,6 +1516,7 @@ final class SemanticIndexService {
                     ITypeBinding t = (ITypeBinding) b;
                     if (t.isTypeVariable() || t.isPrimitive() || t.isNullType()) return true;
                     if (t.isArray()) t = t.getElementType();
+                    if (t.isTypeVariable() || t.isPrimitive() || t.isNullType()) return true;
                     ITypeBinding decl = t.getTypeDeclaration();
                     if (decl == null) return true;
                     ensureElement(decl);
@@ -978,7 +1526,7 @@ final class SemanticIndexService {
                     // `new Foo()`: codeSelect on the type name selects the constructor
                     ASTNode p = node.getParent();
                     if (p instanceof SimpleType st && st.getParent() instanceof ClassInstanceCreation cic && cic.getType() == st) {
-                        IMethodBinding ctor = cic.resolveConstructorBinding();
+                        IMethodBinding ctor = NavigationDataService.selectedConstructor(cic);
                         if (ctor != null && !ctor.isDefaultConstructor() && ctor.getDeclaringClass() != null
                                 && !ctor.getDeclaringClass().isAnonymous()) {
                             ensureElement(ctor.getMethodDeclaration());
@@ -989,12 +1537,13 @@ final class SemanticIndexService {
                     addName(node, selectKey, selectKind);
                     Ref r = baseRef("type", node.getStartPosition(), node.getStartPosition() + node.getLength(), node);
                     r.targetKey = target;
-                    idx.refs.add(r);
+                    addRef(r);
                 }
                 case IBinding.VARIABLE -> {
                     IVariableBinding v = (IVariableBinding) b;
                     if (!v.isField()) {
                         addName(node, null, "local");
+                        file.names.getLast().parameter = v.isParameter();
                         return true;
                     }
                     IVariableBinding decl = v.getVariableDeclaration();
@@ -1002,15 +1551,28 @@ final class SemanticIndexService {
                     addName(node, decl.getKey(), v.isEnumConstant() ? "enumConstant" : "field");
                     Ref r = baseRef("field", node.getStartPosition(), node.getStartPosition() + node.getLength(), node);
                     r.targetKey = decl.getKey();
-                    idx.refs.add(r);
+                    addRef(r);
                 }
                 case IBinding.METHOD -> {
                     IMethodBinding m = (IMethodBinding) b;
                     IMethodBinding decl = m.getMethodDeclaration();
                     ensureElement(decl);
                     addName(node, decl.getKey(), decl.isConstructor() ? "constructor" : "method");
+                    if (inImport) {
+                        ASTNode parent = node;
+                        while (parent != null && !(parent instanceof ImportDeclaration)) parent = parent.getParent();
+                        if (parent instanceof ImportDeclaration imported && imported.isStatic() && !imported.isOnDemand()) {
+                            Name importedName = imported.getName();
+                            addRef("method", decl, importedName.getStartPosition(),
+                                    importedName.getStartPosition() + importedName.getLength(), importedName);
+                        }
+                    }
                 }
-                default -> addName(node, null, "other");
+                default -> {
+                    // A package: nothing is selected by its name. Which parent packages
+                    // have a binding depends on the compiler's environment (the unnamed
+                    // module cannot name `java` of `java.util`), so none is kept.
+                }
             }
             return true;
         }
@@ -1114,7 +1676,14 @@ final class SemanticIndexService {
                     IMethodBinding superCtor = sup == null ? null : findConstructor(sup, b);
                     if (superCtor != null) target = superCtor;
                 }
-                addRef("ctor", target, node.getStartPosition(), node.getStartPosition() + node.getLength(), node);
+                Ref reference = addRef("ctor", target, node.getStartPosition(), node.getStartPosition() + node.getLength(), node);
+                ITypeBinding allocated = b.getDeclaringClass();
+                if (allocated != null && allocated.isAnonymous()) {
+                    reference.anonymousAllocation = true;
+                    reference.allocatedSuperclass = allocated.getSuperclass() == null ? null
+                            : allocated.getSuperclass().getQualifiedName();
+                    reference.allocatedInterfaces = Arrays.stream(allocated.getInterfaces()).map(SemanticIndexService::typeKey).toList();
+                }
             }
             return true;
         }
@@ -1173,8 +1742,12 @@ final class SemanticIndexService {
             int mods = decl.getModifiers();
             r.virtual = !decl.isConstructor() && !Modifier.isStatic(mods) && !Modifier.isPrivate(mods);
             if (dc != null) ensureTypeInfo(dc);
-            idx.refs.add(r);
+            addRef(r);
             return r;
+        }
+
+        private void addRef(Ref r) {
+            if (recorded != null) steps.add(new AddRef(r)); else idx.refs.add(r);
         }
 
         private void setReceiver(Ref r, IMethodBinding b, ITypeBinding receiver) {
@@ -1201,7 +1774,9 @@ final class SemanticIndexService {
         }
 
         private String typeText(Type t) {
-            return source.substring(t.getStartPosition(), t.getStartPosition() + t.getLength()).replaceAll("\\s+", "");
+            // Whitespace only matters between words (`? super T`, `final String`).
+            return source.substring(t.getStartPosition(), t.getStartPosition() + t.getLength()).replaceAll("\\s+", " ")
+                    .replaceAll(" ?([<>,\\[\\].&]) ?", "$1");
         }
 
         // ── element descriptors ──
@@ -1210,22 +1785,53 @@ final class SemanticIndexService {
             if (b == null) return null;
             String key = b instanceof ITypeBinding t ? typeKey(t) : b.getKey();
             if (key == null) return null;
-            Elem e = idx.elements.get(key);
-            if (e != null) return e;
-            if (b instanceof ITypeBinding t) {
-                e = describeType(t.getTypeDeclaration());
-            } else if (b instanceof IMethodBinding m) {
-                e = describeMethod(m);
-            } else if (b instanceof IVariableBinding v) {
-                e = describeField(v);
-            } else {
+            if (recorded != null) {
+                // Whether the element is described depends on the index at that moment:
+                // record the description and what it is conditional on, once per file.
+                EnsureElement step = ensuredElements.get(key);
+                if (step == null) {
+                    ITypeBinding owner = b instanceof ITypeBinding t ? t.getTypeDeclaration()
+                            : b instanceof IMethodBinding m ? m.getDeclaringClass()
+                            : b instanceof IVariableBinding v ? v.getDeclaringClass() : null;
+                    boolean library = !b.isRecovered() && libraryType(owner == null ? null : owner.getTypeDeclaration());
+                    Object fact = library ? List.of("element", key) : null;
+                    step = library ? (EnsureElement) libraryFacts.get(fact) : null;
+                    if (step == null) {
+                        step = new EnsureElement(key);
+                        List<Step> outer = steps;
+                        steps = step.describing;
+                        try {
+                            step.element = describe(b);
+                        } finally {
+                            steps = outer;
+                        }
+                        if (step.element != null) locateBinary(step.element);
+                        if (library && step.describing.stream().allMatch(nested -> nested instanceof EnsureLight light && light.library)) {
+                            EnsureElement known = (EnsureElement) libraryFacts.putIfAbsent(fact, step);
+                            if (known != null) step = known;
+                        }
+                    }
+                    ensuredElements.put(key, step);
+                }
+                steps.add(step);
                 return null;
             }
+            Elem e = idx.elements.get(key);
+            if (e != null) return e;
+            e = describe(b);
+            if (e == null) return null;
             if (!idx.elements.containsKey(e.key)) {
                 locateBinary(e);
                 idx.elements.put(e.key, e);
             }
             return idx.elements.get(e.key);
+        }
+
+        private Elem describe(IBinding b) {
+            if (b instanceof ITypeBinding t) return describeType(t.getTypeDeclaration());
+            if (b instanceof IMethodBinding m) return describeMethod(m);
+            if (b instanceof IVariableBinding v) return describeField(v);
+            return null;
         }
 
         Elem describeType(ITypeBinding b) {
@@ -1274,7 +1880,40 @@ final class SemanticIndexService {
         private void ensureLight(ITypeBinding s) {
             ITypeBinding d = s.getTypeDeclaration();
             String k = typeKey(d);
+            if (recorded != null) {
+                EnsureLight step = ensuredLights.get(k);
+                if (step == null) {
+                    boolean library = k != null && libraryType(d);
+                    Object fact = library ? List.of("light", k) : null;
+                    step = library ? (EnsureLight) libraryFacts.get(fact) : null;
+                    if (step == null) {
+                        Elem light = lightElement(d, k);
+                        if (!d.isFromSource()) locateBinary(light);
+                        TypeNode type = typeNode(d);
+                        step = new EnsureLight(k, light, type, library && type.library);
+                        if (step.library) {
+                            EnsureLight known = (EnsureLight) libraryFacts.putIfAbsent(fact, step);
+                            if (known != null) step = known;
+                        }
+                    }
+                    ensuredLights.put(k, step);
+                }
+                steps.add(step);
+                return;
+            }
             if (idx.elements.containsKey(k)) return;
+            Elem e = lightElement(d, k);
+            if (d.isFromSource()) {
+                // the declaration will be indexed with its source location if it is one of our units
+                idx.elements.put(k, e);
+            } else {
+                locateBinary(e);
+                idx.elements.put(k, e);
+            }
+            ensureTypeInfo(d);
+        }
+
+        private Elem lightElement(ITypeBinding d, String k) {
             Elem e = new Elem();
             e.key = k;
             e.kind = "type";
@@ -1296,14 +1935,7 @@ final class SemanticIndexService {
             List<String> tps = new ArrayList<>();
             for (ITypeBinding tp : d.getTypeParameters()) tps.add(typeParameterLabel(tp));
             e.typeParams = tps;
-            if (d.isFromSource()) {
-                // the declaration will be indexed with its source location if it is one of our units
-                idx.elements.put(k, e);
-            } else {
-                locateBinary(e);
-                idx.elements.put(k, e);
-            }
-            ensureTypeInfo(d);
+            return e;
         }
 
         Elem describeMethod(IMethodBinding b) {
@@ -1378,11 +2010,15 @@ final class SemanticIndexService {
             while (!work.isEmpty()) {
                 ITypeBinding t = work.poll();
                 if (!seen.add(t.getErasure().getKey())) continue;
-                for (IMethodBinding sm : t.getDeclaredMethods()) {
-                    if (m.overrides(sm)) {
-                        IMethodBinding d = sm.getMethodDeclaration();
-                        ensureElement(d);
-                        out.add(d.getKey());
+                // Only a method of the same name can be overridden; the other methods
+                // of the supertype need not be resolved to know there is none.
+                if (org.eclipse.jdt.core.dom.BridgeDomResolver.mayDeclareMethodNamed(t, m.getName())) {
+                    for (IMethodBinding sm : t.getDeclaredMethods()) {
+                        if (m.overrides(sm)) {
+                            IMethodBinding d = sm.getMethodDeclaration();
+                            ensureElement(d);
+                            out.add(d.getKey());
+                        }
                     }
                 }
                 if (t.getSuperclass() != null) work.add(t.getSuperclass());
@@ -1392,6 +2028,10 @@ final class SemanticIndexService {
         }
 
         void ensureTypeInfo(ITypeBinding b) {
+            if (recorded != null) {
+                steps.add(new EnsureTypes(typeNode(b)));
+                return;
+            }
             Deque<ITypeBinding> work = new ArrayDeque<>(List.of(b));
             while (!work.isEmpty()) {
                 ITypeBinding t = work.poll().getTypeDeclaration();
@@ -1420,6 +2060,60 @@ final class SemanticIndexService {
                 }
                 idx.types.put(k, ti);
             }
+        }
+
+        /** The type info of {@code b} and of its supertypes, described once per file. */
+        private TypeNode typeNode(ITypeBinding b) {
+            ITypeBinding t = b.getTypeDeclaration();
+            String k = typeKey(t);
+            TypeNode node = typeNodes.get(k);
+            if (node != null) return node;
+            boolean library = k != null && libraryType(t);
+            Object fact = library ? List.of("type", k) : null;
+            if (library) {
+                node = (TypeNode) libraryFacts.get(fact);
+                if (node != null) {
+                    typeNodes.put(k, node);
+                    return node;
+                }
+            }
+            node = new TypeNode(k);
+            // Before the supertypes: an erroneous hierarchy may be cyclic.
+            typeNodes.put(k, node);
+            if (k == null) return node;
+            TypeInfo ti = new TypeInfo();
+            ti.key = k;
+            ti.qualifiedName = t.getErasure().getQualifiedName();
+            ti.isInterface = t.isInterface();
+            ti.isAbstract = Modifier.isAbstract(t.getModifiers());
+            if (t.getSuperclass() != null) {
+                ti.superKey = typeKey(t.getSuperclass());
+                node.supertypes.add(typeNode(t.getSuperclass()));
+            }
+            for (ITypeBinding i : t.getInterfaces()) {
+                ti.interfaceKeys.add(typeKey(i));
+                node.supertypes.add(typeNode(i));
+            }
+            for (IMethodBinding m : t.getDeclaredMethods()) {
+                MethodInfo mi = new MethodInfo();
+                mi.selector = m.getName();
+                mi.erasures = erasures(m);
+                mi.isAbstract = Modifier.isAbstract(m.getModifiers());
+                mi.key = m.getMethodDeclaration().getKey();
+                ti.methods.add(mi);
+            }
+            node.info = ti;
+            // A library type whose supertypes are all library types (and complete:
+            // a cycle leaves one of them unfinished) is described once for all units.
+            if (library && node.supertypes.stream().allMatch(parent -> parent.library)) {
+                node.library = true;
+                TypeNode known = (TypeNode) libraryFacts.putIfAbsent(fact, node);
+                if (known != null) {
+                    typeNodes.put(k, known);
+                    return known;
+                }
+            }
+            return node;
         }
     }
 
@@ -1507,6 +2201,9 @@ final class SemanticIndexService {
         String top = fqn.contains("$") ? fqn.substring(0, fqn.indexOf('$')) : fqn;
         String classFileType = e.kind.equals("type") ? fqn : e.declaringTypeFqn;
         String pkg = e.packageName == null ? "" : e.packageName;
+        // Recovered bindings can have an unqualified binary name even when
+        // their package is known. They do not identify a loadable class file.
+        if (!pkg.isEmpty() && !classFileType.startsWith(pkg + ".")) return;
         String simple = classFileType.substring(pkg.isEmpty() ? 0 : pkg.length() + 1);
         e.classFile = simple + ".class";
         String entry = (pkg.isEmpty() ? "" : pkg.replace('.', '/') + "/") + top.substring(pkg.isEmpty() ? 0 : pkg.length() + 1) + ".class";
@@ -1728,12 +2425,11 @@ final class SemanticIndexService {
     private static List<Object> readType(byte[] bytes, String entryName) throws Exception {
         if (entryName.endsWith("module-info.class") || entryName.endsWith("package-info.class")) return null;
         ClassFileReader r = new ClassFileReader(bytes, entryName.toCharArray());
-        if (r.isAnonymous() || r.isLocal()) return null;
         String name = new String(r.getName()); // a/b/C$D
         int slash = name.lastIndexOf('/');
         String pkg = slash < 0 ? "" : name.substring(0, slash).replace('/', '.');
         String simple = name.substring(slash + 1);
-        List<Object> t = new ArrayList<>(7);
+        List<Object> t = new ArrayList<>(11);
         t.add(pkg);
         t.add(simple);
         t.add(r.getModifiers());
@@ -1744,6 +2440,16 @@ final class SemanticIndexService {
         t.add(ifs);
         t.add(null);
         t.add(ClassFileService.sourceFileName(bytes));
+        t.add(r.getEnclosingTypeName() == null ? null : new String(r.getEnclosingTypeName()));
+        t.add(r.isMember());
+        t.add(r.isAnonymous());
+        t.add(r.isLocal());
+        t.add(r.getEnclosingMethod() == null ? null : new String(r.getEnclosingMethod()));
+        List<List<String>> methods = new ArrayList<>();
+        if (r.getMethods() != null) for (var method : r.getMethods()) {
+            methods.add(List.of(new String(method.getSelector()), new String(method.getMethodDescriptor())));
+        }
+        t.add(methods);
         return t;
     }
 
@@ -1791,6 +2497,8 @@ final class SemanticIndexService {
         e.classFile = simple + ".class";
         e.archive = archive;
         e.module = module != null ? module : t.size() > 5 ? (String) t.get(5) : null;
+        e.anonymous = t.size() > 9 && Boolean.TRUE.equals(t.get(9));
+        e.local = t.size() > 10 && Boolean.TRUE.equals(t.get(10));
         e.superclassKey = sup == null ? null : "L" + sup.replace('.', '/') + ";";
         List<String> ik = new ArrayList<>();
         for (String i : ifs) ik.add("L" + i.replace('.', '/') + ";");
@@ -1879,6 +2587,11 @@ final class SemanticIndexService {
             if (path == null || path.isEmpty()) path = uri;
             String name = path.substring(Math.max(path.lastIndexOf('/'), path.lastIndexOf(':')) + 1);
             if (name.isEmpty()) name = "Untitled";
+            if (uri.startsWith("jdt:") && name.endsWith(".class")) {
+                name = name.substring(0, name.length() - ".class".length());
+                int nested = name.indexOf('$');
+                if (nested >= 0) name = name.substring(0, nested);
+            }
             if (!name.endsWith(".java")) name = name + ".java";
             return name;
         }

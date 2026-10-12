@@ -91,7 +91,11 @@ impl LspClient {
         Self::spawn_in_with_java_options(data_dir, &[], None)
     }
 
-    fn spawn_in_with_java_options(data_dir: Option<&Path>, java_options: &[String], oracle_home: Option<&Path>) -> Self {
+    fn spawn_in_with_java_options(
+        data_dir: Option<&Path>,
+        java_options: &[String],
+        oracle_home: Option<&Path>,
+    ) -> Self {
         let mut cmd = if is_oracle() {
             let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/oracle-jdtls.sh");
             let data = data_dir.map(Path::to_path_buf).unwrap_or_else(|| {
@@ -109,7 +113,11 @@ impl LspClient {
             if let Some(d) = data_dir {
                 c.arg("-data").arg(d.join("workspace"));
             }
-            c.args(java_options.iter().filter(|o| o.starts_with("-D")));
+            c.args(
+                java_options
+                    .iter()
+                    .filter(|o| o.starts_with("-D") || o.starts_with("-javaagent:")),
+            );
             c
         };
         if is_oracle() && !java_options.is_empty() {
@@ -360,37 +368,106 @@ impl Workspace {
     /// Use the upstream TestVMType library matching the fixture's JRE
     /// container, without source attachments. Keep its other entries.
     pub fn use_upstream_test_jdk(&mut self, project: &str) {
-        assert!(self.client.is_none(), "configure the test JDK before starting the server");
+        assert!(
+            self.client.is_none(),
+            "configure the test JDK before starting the server"
+        );
         let root = self.project_root(project);
         std::fs::create_dir_all(root.join("lib")).unwrap();
         let path = root.join(".classpath");
         let mut text = std::fs::read_to_string(&path).unwrap();
         let doc = roxmltree::Document::parse(&text).unwrap();
-        let ranges: Vec<_> = doc.descendants().filter(|n| n.tag_name().name() == "classpathentry"
-            && n.attribute("kind") == Some("con")
-            && n.attribute("path").is_some_and(|p| p.starts_with("org.eclipse.jdt.launching.JRE_CONTAINER")))
-            .map(|n| n.range()).collect();
-        assert_eq!(ranges.len(), 1, "missing or ambiguous JRE container: {}",path.display());
+        let ranges: Vec<_> = doc
+            .descendants()
+            .filter(|n| {
+                n.tag_name().name() == "classpathentry"
+                    && n.attribute("kind") == Some("con")
+                    && n.attribute("path")
+                        .is_some_and(|p| p.starts_with("org.eclipse.jdt.launching.JRE_CONTAINER"))
+            })
+            .map(|n| n.range())
+            .collect();
+        assert_eq!(
+            ranges.len(),
+            1,
+            "missing or ambiguous JRE container: {}",
+            path.display()
+        );
         let container = doc.descendants().find(|n| n.range() == ranges[0]).unwrap();
-        let version = container.attribute("path").unwrap().rsplit('/').next().unwrap()
-            .strip_prefix("JavaSE-").unwrap_or("21");
-        std::fs::copy(fixtures_dir().join(format!("fakejdk/{version}/rtstubs.jar")), root.join("lib/rtstubs.jar")).unwrap();
-        text.replace_range(ranges[0].clone(), "<classpathentry kind=\"lib\" path=\"lib/rtstubs.jar\"/>");
-        std::fs::write(path,text).unwrap();
+        let version = container
+            .attribute("path")
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .strip_prefix("JavaSE-")
+            .unwrap_or("21");
+        std::fs::copy(
+            fixtures_dir().join(format!("fakejdk/{version}/rtstubs.jar")),
+            root.join("lib/rtstubs.jar"),
+        )
+        .unwrap();
+        text.replace_range(
+            ranges[0].clone(),
+            "<classpathentry kind=\"lib\" path=\"lib/rtstubs.jar\"/>",
+        );
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// The real-runtime equivalent of TestVMType.setTestJREAsDefault.
+    pub fn use_default_runtime(&mut self, version: &str) {
+        assert!(
+            self.client.is_none(),
+            "configure the runtime before starting the server"
+        );
+        let mut roots = Vec::new();
+        if let Some(root) = std::env::var_os("JDTLS_TEST_JDKS") {
+            roots.push(PathBuf::from(root));
+        }
+        if let Some(home) = std::env::var_os("JAVA_HOME") {
+            if let Some(root) = Path::new(&home).parent() {
+                roots.push(root.to_owned());
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join(".local/jdks"));
+        }
+        let home = roots
+            .into_iter()
+            .map(|root| root.join(format!("jdk{version}")))
+            .find(|home| {
+                home.join("lib/jrt-fs.jar").is_file()
+                    || home.join("lib/rt.jar").is_file()
+                    || home.join("jre/lib/rt.jar").is_file()
+            })
+            .unwrap_or_else(|| {
+                panic!("JDK {version} is required; set JDTLS_TEST_JDKS to its parent directory")
+            });
+        self.settings["java"]["configuration"]["runtimes"] = json!([{ "name": format!("JavaSE-{}", if version == "8" { "1.8" } else { version }), "path": home, "default": true }]);
     }
 
     /// m2e retains explicit libraries in .classpath. Make the test VM's
     /// sourceless classes available alongside the unchanged Maven dependencies.
     pub fn use_upstream_maven_test_jdk(&mut self, project: &str, version: &str) {
-        assert!(self.client.is_none(), "configure the test JDK before starting the server");
+        assert!(
+            self.client.is_none(),
+            "configure the test JDK before starting the server"
+        );
         let root = self.project_root(project);
         std::fs::create_dir_all(root.join("lib")).unwrap();
-        std::fs::copy(fixtures_dir().join(format!("fakejdk/{version}/rtstubs.jar")), root.join("lib/rtstubs.jar")).unwrap();
+        std::fs::copy(
+            fixtures_dir().join(format!("fakejdk/{version}/rtstubs.jar")),
+            root.join("lib/rtstubs.jar"),
+        )
+        .unwrap();
         let path = root.join(".classpath");
         let mut text = std::fs::read_to_string(&path).unwrap_or_else(|_| "<classpath><classpathentry kind=\"src\" path=\"src/main/java\"/><classpathentry kind=\"src\" path=\"src/test/java\"/><classpathentry kind=\"con\" path=\"org.eclipse.m2e.MAVEN2_CLASSPATH_CONTAINER\"/><classpathentry kind=\"output\" path=\"target/classes\"/></classpath>".to_owned());
         let end = text.rfind("</classpath>").unwrap();
-        text.insert_str(end, "<classpathentry kind=\"lib\" path=\"lib/rtstubs.jar\"/>");
-        std::fs::write(path,text).unwrap();
+        text.insert_str(
+            end,
+            "<classpathentry kind=\"lib\" path=\"lib/rtstubs.jar\"/>",
+        );
+        std::fs::write(path, text).unwrap();
     }
 
     /// `AbstractProjectsManagerBasedTest.newEmptyProject`: an Eclipse Java
@@ -454,18 +531,28 @@ impl Workspace {
 
     /// `JavaProjectHelper.addToClasspath(project, JavaCore.newProjectEntry(..))`.
     pub fn add_project_dependency(&mut self, root: &Path, project: &str, module: bool) {
-        assert!(self.client.is_none(), "add dependencies before the server starts");
+        assert!(
+            self.client.is_none(),
+            "add dependencies before the server starts"
+        );
         let path = root.join(".classpath");
         let mut text = std::fs::read_to_string(&path).unwrap();
         let end = text.rfind("</classpath>").unwrap();
-        let attributes = if module { "<attributes><attribute name=\"module\" value=\"true\"/></attributes>" } else { "" };
+        let attributes = if module {
+            "<attributes><attribute name=\"module\" value=\"true\"/></attributes>"
+        } else {
+            ""
+        };
         text.insert_str(end, &format!("\t<classpathentry combineaccessrules=\"false\" kind=\"src\" path=\"/{project}\">{attributes}</classpathentry>\n"));
         std::fs::write(path, text).unwrap();
     }
 
     /// `JavaProjectHelper.addLibrary`: a library jar copied into the project.
     pub fn add_library(&mut self, root: &Path, jar: &Path) {
-        assert!(self.client.is_none(), "add libraries before the server starts");
+        assert!(
+            self.client.is_none(),
+            "add libraries before the server starts"
+        );
         let lib = root.join("lib");
         std::fs::create_dir_all(&lib).unwrap();
         let name = jar.file_name().unwrap().to_string_lossy().into_owned();
@@ -473,7 +560,10 @@ impl Workspace {
         let path = root.join(".classpath");
         let mut text = std::fs::read_to_string(&path).unwrap();
         let end = text.rfind("</classpath>").unwrap();
-        text.insert_str(end, &format!("\t<classpathentry kind=\"lib\" path=\"lib/{name}\"/>\n"));
+        text.insert_str(
+            end,
+            &format!("\t<classpathentry kind=\"lib\" path=\"lib/{name}\"/>\n"),
+        );
         std::fs::write(path, text).unwrap();
     }
 
@@ -525,7 +615,8 @@ impl Workspace {
     /// settings it triggers (null analysis options, ...) have been applied.
     pub fn wait_projects_built(&mut self) {
         self.wait_idle();
-        self.client().settle(Duration::from_secs(4), Duration::from_secs(60));
+        self.client()
+            .settle(Duration::from_secs(4), Duration::from_secs(60));
     }
 
     /// Start the server (if needed) and return the client.
@@ -657,8 +748,13 @@ impl Workspace {
             // The fixture explicitly supplies the upstream test VM library.
             // Maven also retains the host VM, so select the fixture's class
             // file when workspace/symbol reports both binary roots.
-            if let Some(s) = symbols.iter().find(|s| matches(s, exact) && in_project(s)
-                && s["location"]["uri"].as_str().is_some_and(|uri| uri.starts_with("jdt://contents/rtstubs.jar/"))) {
+            if let Some(s) = symbols.iter().find(|s| {
+                matches(s, exact)
+                    && in_project(s)
+                    && s["location"]["uri"]
+                        .as_str()
+                        .is_some_and(|uri| uri.starts_with("jdt://contents/rtstubs.jar/"))
+            }) {
                 return s["location"]["uri"].as_str().map(str::to_owned);
             }
             if let Some(s) = symbols

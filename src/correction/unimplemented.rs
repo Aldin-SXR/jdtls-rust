@@ -178,7 +178,7 @@ fn selected_type<'a>(ctx: &'a Context, problem: &ProblemLocation) -> Option<Node
         _ => None,
     }
 }
-fn methods<'a>(ast: &'a Ast, declaration: NodeId) -> Vec<BindingRef<'a>> {
+pub(crate) fn methods<'a>(ast: &'a Ast, declaration: NodeId) -> Vec<BindingRef<'a>> {
     let Some(owner) = ast.node(declaration).binding().and_then(|b| {
         if b.is_variable() {
             b.declaring_class()

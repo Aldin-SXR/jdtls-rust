@@ -136,13 +136,24 @@ fn runtime_classpath(project: &Project) -> Vec<(PathBuf, bool)> {
     out
 }
 
+/// The non-test source folders of the projects `project` depends on: `IJavaProject.findType`
+/// also finds the types of the required projects.
+pub fn dependency_source_roots(ws: &super::Workspace, project: &Project) -> Vec<PathBuf> {
+    ws.project_closure_for_scope(project, true)
+        .into_iter()
+        .skip(1)
+        .flat_map(|p| p.source_folders.iter().filter(|sf| !sf.is_test).map(|sf| sf.path.clone()))
+        .collect()
+}
+
 /// `findTypeInProject`: the type in a source folder or a library that is not a test entry.
-fn find_type_in_project(project: &Project, fqn: &str) -> bool {
+fn find_type_in_project(project: &Project, extra_roots: &[PathBuf], fqn: &str) -> bool {
     let rel = format!("{}.java", fqn.replace('.', "/"));
     if project
         .source_folders
         .iter()
         .any(|sf| !sf.is_test && sf.path.join(&rel).is_file())
+        || extra_roots.iter().any(|root| root.join(&rel).is_file())
     {
         return true;
     }
@@ -152,7 +163,7 @@ fn find_type_in_project(project: &Project, fqn: &str) -> bool {
 }
 
 /// `getAnnotationType`: the first configured type available to `project`.
-fn annotation_type(project: &Project, types: &[String]) -> Option<String> {
+fn annotation_type(project: &Project, extra_roots: &[PathBuf], types: &[String]) -> Option<String> {
     let classpath: Vec<String> = runtime_classpath(project)
         .into_iter()
         .filter(|(_, test)| !test)
@@ -168,7 +179,7 @@ fn annotation_type(project: &Project, types: &[String]) -> Option<String> {
                 return Some(t.clone());
             }
         }
-        if find_type_in_project(project, t) {
+        if find_type_in_project(project, extra_roots, t) {
             return Some(t.clone());
         }
     }
@@ -231,6 +242,7 @@ pub fn update_project(
     project: &mut Project,
     settings: &NullAnalysisSettings,
     vm: Option<&str>,
+    dependency_roots: &[PathBuf],
 ) -> bool {
     if project.kind == ProjectKind::Default || !project.is_java() {
         return false;
@@ -246,9 +258,9 @@ pub fn update_project(
             && settings.nullable.is_empty()
             && settings.nonnullbydefault.is_empty())
     {
-        let nonnull = annotation_type(project, &settings.nonnull);
-        let nullable = annotation_type(project, &settings.nullable);
-        let mut nonnullbydefault = annotation_type(project, &settings.nonnullbydefault);
+        let nonnull = annotation_type(project, dependency_roots, &settings.nonnull);
+        let nullable = annotation_type(project, dependency_roots, &settings.nullable);
+        let mut nonnullbydefault = annotation_type(project, dependency_roots, &settings.nonnullbydefault);
         if nonnullbydefault.is_none() && nonnull.is_some() && nullable.is_some() {
             // there is not NonNullByDefault in org.jetbrains:annotations
             nonnullbydefault = Some("org.eclipse.jdt.annotation.NonNullByDefault".to_owned());

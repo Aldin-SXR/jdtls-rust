@@ -76,7 +76,9 @@ pub struct StoredBuildConfiguration {
 fn load_build_configuration(root: &Path) -> StoredBuildConfiguration {
     let prefs = buildship_prefs(root);
     StoredBuildConfiguration {
-        override_workspace_settings: prefs.get("override.workspace.settings").is_some_and(|v| v == "true"),
+        override_workspace_settings: prefs
+            .get("override.workspace.settings")
+            .is_some_and(|v| v == "true"),
         arguments: prefs
             .get("arguments")
             .map(|a| a.split_whitespace().map(str::to_owned).collect())

@@ -35,7 +35,12 @@ pub(crate) fn import_names(text: &str) -> HashSet<String> {
         .collect()
 }
 
-struct SearchTypes(Vec<TypeEntry>);
+pub(crate) struct SearchTypes(Vec<TypeEntry>);
+impl SearchTypes {
+    pub(crate) fn entries(&self) -> &[TypeEntry] {
+        &self.0
+    }
+}
 impl TypeLookup for SearchTypes {
     fn type_exists(&self, container: &str, name: &str) -> bool {
         self.0
@@ -602,7 +607,7 @@ pub(crate) async fn types_named(d: &Dispatcher, uri: &Url, simple_name: &str) ->
         .collect()
 }
 
-async fn search_types(d: &Dispatcher, uri: &Url, ctx: &RequestContext) -> SearchTypes {
+pub(crate) async fn search_types(d: &Dispatcher, uri: &Url, ctx: &RequestContext) -> SearchTypes {
     let ws = d
         .workspace
         .read()
@@ -667,6 +672,10 @@ async fn search_types(d: &Dispatcher, uri: &Url, ctx: &RequestContext) -> Search
 /// Check lexical and inherited declarations before importing a member type
 /// or static member (`ScopeAnalyzer.isDeclaredInScope`).
 fn declared_in_scope(name: Node<'_>, binding: BindingRef<'_>) -> bool {
+    // The constants of the enum switched on are in scope in its case labels.
+    if binding.is_enum_constant() && name.parent().is_some_and(|p| p.is(NodeKind::SwitchCase)) {
+        return true;
+    }
     let Some(owner) = binding.declaring_class() else {
         return false;
     };

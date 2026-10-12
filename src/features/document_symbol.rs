@@ -12,6 +12,98 @@ use super::client_caps;
 use super::java_model::{self, flags, CompilationUnit, FieldDecl, Member, MethodDecl, Span, TypeDecl, TypeKind};
 use super::scanner::LineIndex;
 
+/// Include compiler-produced methods when the client asks to show generated code.
+pub async fn document_symbols_with_generated(
+    dispatcher: &crate::analysis::dispatcher::Dispatcher,
+    uri: &Url,
+    src: &str,
+) -> DocumentSymbolResponse {
+    let mut cu = java_model::parse(src);
+    let context = dispatcher.context_for(Some(uri)).await;
+    let mut context = context;
+    context.files.insert(uri.to_string(), src.to_owned());
+    if let Ok(facts) = dispatcher.semantic_search(&context, serde_json::json!({"op":"sourceDeclarations", "uri":uri})).await {
+        if let Some(methods) = facts["methods"].as_array() {
+            add_generated_methods(&mut cu.types, methods, src, &context.options);
+        }
+    }
+    symbols(uri, src, &cu)
+}
+
+fn utf16_offset(source: &str, offset: i64) -> usize {
+    let offset = offset.max(0) as usize;
+    let mut units = 0;
+    for (byte, character) in source.char_indices() {
+        if units >= offset { return byte; }
+        units += character.len_utf16();
+    }
+    source.len()
+}
+
+fn add_generated_methods(
+    types: &mut [TypeDecl],
+    methods: &[serde_json::Value],
+    source: &str,
+    options: &std::collections::BTreeMap<String, String>,
+) {
+    use crate::features::accessors::naming;
+    for ty in types {
+        let mut generated = Vec::new();
+        for fact in methods {
+            let Some(owner) = fact["ownerNameStart"].as_i64() else { continue };
+            if utf16_offset(source, owner) != ty.name_range.0 { continue; }
+            let (Some(name_start), Some(name_end), Some(source_start), Some(source_end)) = (
+                fact["nameStart"].as_i64(), fact["nameEnd"].as_i64(),
+                fact["sourceStart"].as_i64(), fact["sourceEnd"].as_i64(),
+            ) else { continue };
+            // JDTUtils.isGenerated: unavailable name range or equal name/source ranges.
+            if name_end > name_start && (name_start != source_start || name_end != source_end) { continue; }
+            let Some(name) = fact["name"].as_str() else { continue };
+            let parameters: Vec<String> = fact["parameters"].as_array().into_iter().flatten()
+                .filter_map(|value| value.as_str().map(naming::simple_type)).collect();
+            if ty.members.iter().any(|member| matches!(member, Member::Method(method)
+                if method.name == name && method.params == parameters)) { continue; }
+            let full_range = (utf16_offset(source, source_start), utf16_offset(source, source_end));
+            let mut name_range = if name_end > name_start {
+                (utf16_offset(source, name_start), utf16_offset(source, name_end))
+            } else { full_range };
+            // JDTUtils.toLocation maps a generated accessor to its source field.
+            for member in &ty.members {
+                let Member::Field(field) = member else { continue };
+                let getter = naming::getter(ty, field, options, true);
+                let setter = naming::setter(field, options, true);
+                let getter_matches = name == getter && parameters.is_empty();
+                let setter_matches = name == setter && parameters.len() == 1
+                    && field.type_signature.as_ref().or(field.type_label.as_ref())
+                        .is_some_and(|field_type| naming::method_type(field_type) == naming::method_type(&parameters[0]));
+                if getter_matches || setter_matches { name_range = field.name_range; break; }
+            }
+            generated.push(Member::Method(MethodDecl {
+                name: name.to_owned(), name_range, source: full_range,
+                flags: fact["flags"].as_u64().unwrap_or_default() as u32,
+                constructor: fact["constructor"].as_bool().unwrap_or(false),
+                params: parameters,
+                type_params: fact["typeParameters"].as_array().into_iter().flatten().filter_map(|value| value.as_str().map(str::to_owned)).collect(),
+                return_type: fact["returnType"].as_str().map(naming::simple_type), children: Vec::new(),
+            }));
+        }
+        generated.append(&mut ty.members);
+        generated.sort_by_key(|member| match member {
+            Member::Method(method) => method.source.0, Member::Field(field) => field.source.0,
+            Member::Type(ty) => ty.source.0, Member::Initializer(initializer) => initializer.source.0,
+        });
+        ty.members = generated;
+        for member in &mut ty.members {
+            match member {
+                Member::Type(child) => add_generated_methods(std::slice::from_mut(child), methods, source, options),
+                Member::Method(method) => add_generated_methods(&mut method.children, methods, source, options),
+                Member::Field(field) => add_generated_methods(&mut field.children, methods, source, options),
+                Member::Initializer(initializer) => add_generated_methods(&mut initializer.children, methods, source, options),
+            }
+        }
+    }
+}
+
 pub fn document_symbols(uri: &Url, src: &str) -> DocumentSymbolResponse {
     let cu = java_model::parse(src);
     symbols(uri, src, &cu)
@@ -35,15 +127,20 @@ pub fn class_file_symbols(uri: &Url, src: &str, attached: bool) -> DocumentSymbo
     }
     let mut result = symbols(uri, src, &cu);
     match &mut result {
-        DocumentSymbolResponse::Nested(symbols) if attached => {
+        DocumentSymbolResponse::Nested(symbols) => {
             // The Java model's package-fragment symbol covers the package
             // keyword (inclusive scanner end), rather than its name.
             if let Some(package) = symbols.iter_mut().find(|s| s.kind == SymbolKind::PACKAGE) {
                 if let Some(p) = &cu.package {
-                    let range = LineIndex::new(src).range(src, p.source.0, p.source.0 + 6);
-                    package.range = range;
-                    package.selection_range = range;
-                    package.children = Some(Vec::new());
+                    let index = LineIndex::new(src);
+                    if attached {
+                        let range = index.range(src, p.source.0, p.source.0 + 6);
+                        package.range = range;
+                        package.selection_range = range;
+                        package.children = Some(Vec::new());
+                    } else {
+                        package.selection_range = index.range(src, p.name_range.0, p.name_range.1);
+                    }
                 }
             }
         }
@@ -211,7 +308,7 @@ impl Ctx<'_> {
                 tags: None,
                 deprecated: None,
                 range: self.range(p.source),
-                selection_range: self.range(p.name_range),
+                selection_range: self.range(p.source),
                 children: None,
             });
         }

@@ -235,13 +235,6 @@ pub fn requires_body(ctx: &Context, problem: &ProblemLocation, proposals: &mut V
             } else {
                 modifier::ABSTRACT
             };
-            let mut rw = ASTRewrite::new(ctx.ast.clone());
-            modifiers(
-                &mut rw,
-                decl,
-                included,
-                modifier::STATIC | modifier::DEFAULT,
-            );
             let name = format!(
                 "{}.{}",
                 owner.map(|t| t.name()).unwrap_or(""),
@@ -253,11 +246,17 @@ pub fn requires_body(ctx: &Context, problem: &ProblemLocation, proposals: &mut V
                 ),
                 &[&name],
             );
-            proposals.push(Proposal::rewrite(
+            // `ModifierChangeCorrectionProposalCore`: also makes the declaring class abstract.
+            proposals.push(super::change::ModifierChange::proposal(
                 label,
-                kind::QUICK_FIX,
                 relevance::ADD_ABSTRACT_MODIFIER,
-                rw,
+                super::change::ModifierChange {
+                    source: ctx.ast.clone(),
+                    target_uri: None,
+                    binding: binding.key().to_owned(),
+                    included,
+                    excluded: modifier::STATIC | modifier::DEFAULT,
+                },
             ));
         }
     }

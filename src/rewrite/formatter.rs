@@ -349,6 +349,7 @@ pub async fn rewrite_with_bridge(
         };
         let missing = std::mem::take(&mut cache.missing);
         for (req, res) in missing.into_iter().zip(results) {
+            if std::env::var("JDTLS_DEBUG_FORMAT").is_ok() { eprintln!("FORMAT kind={} indent={} src={:?} -> {:?}", req.kind, req.indent, req.source, res); }
             cache.results.insert(req, res.map(|edits| edits.into_iter().map(|e| (e.offset, e.length, e.text)).collect()));
         }
     }

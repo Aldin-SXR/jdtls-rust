@@ -2552,7 +2552,7 @@ fn ui_prepare_rename_returns_range() {
 #[test]
 fn ui_linked_editing_returns_symbol_ranges() {
     let mut c = LspClient::spawn();
-    c.initialize();
+    c.initialize_as_lms_monaco();
 
     let uri = test_uri("ui_linked_editing");
     let src = indoc(r#"

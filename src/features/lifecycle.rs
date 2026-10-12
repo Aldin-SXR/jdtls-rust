@@ -39,7 +39,6 @@ const SYNTAX: u32 = 0x4000_0000;
 const TYPE_RELATED: u32 = 0x0100_0000;
 const IMPORT_RELATED: u32 = 0x1000_0000;
 const PACKAGE_IS_NOT_EXPECTED_PACKAGE: u32 = 536_871_240;
-const PUBLIC_CLASS_MUST_MATCH_FILE_NAME: u32 = 16_777_541;
 /// Problems `BaseDiagnosticsHandler.isSyntaxLikeError` never reports in
 /// syntax mode.
 const NOT_SYNTAX_LIKE: &[u32] = &[
@@ -181,6 +180,9 @@ impl MovingAverage {
 struct State {
     /// Problem markers per file, from the last build of its project.
     markers: HashMap<Url, Vec<Diagnostic>>,
+    /// Files whose markers the next build reports again even if they did not
+    /// change (markers deleted and added again by a clean build or a project update).
+    republish: HashSet<Url>,
     /// `toValidate`, in insertion order.
     to_validate: Vec<Url>,
     /// `DiagnosticsState`: per-document error level (`true` = syntax only).
@@ -189,6 +191,94 @@ struct State {
     global_syntax_only: Option<bool>,
     /// Package a default-project file is linked under (`src/<package>/`).
     linked_packages: HashMap<Url, String>,
+}
+
+/// `IProblem.PreviewFeaturesNotAllowed`.
+const PREVIEW_FEATURES_NOT_ALLOWED: i32 = 2098258;
+/// `EventType.PreviewFeaturesNotAllowed`.
+const PREVIEW_FEATURES_NOT_ALLOWED_EVENT: u32 = 600;
+/// `IProblem.DuplicateTypes`.
+const DUPLICATE_TYPES: i32 = 16777539;
+/// `IProblem.PublicClassMustMatchFileName`.
+const PUBLIC_CLASS_MUST_MATCH_FILE_NAME: i32 = 16777541;
+
+/// The builder compiles a file that duplicates a type of the project against the classes of the
+/// rest of the project, and so reports the duplicated public type of a file of another name
+/// (`A1.java` declaring `public class A`) as well as a type of the wrong file: add the
+/// `PublicClassMustMatchFileName` problem that ECJ skips for a duplicate within one compilation.
+fn with_file_name_problems(items: Vec<BridgeDiagnostic>, text_of: impl Fn(&str) -> Option<String>) -> Vec<BridgeDiagnostic> {
+    let mut out = Vec::with_capacity(items.len());
+    for d in items {
+        if d.problem_id == Some(DUPLICATE_TYPES) && d.start_line == d.end_line {
+            if let Some(extra) = text_of(&d.uri).and_then(|text| public_type_in_other_file(&d, &text)) {
+                out.push(extra);
+            }
+        }
+        out.push(d);
+    }
+    out
+}
+
+fn public_type_in_other_file(d: &BridgeDiagnostic, text: &str) -> Option<BridgeDiagnostic> {
+    let lines: Vec<&str> = text.lines().collect();
+    let line = lines.get(d.start_line as usize)?;
+    let units: Vec<u16> = line.encode_utf16().collect();
+    let name = String::from_utf16(units.get(d.start_char as usize..d.end_char as usize)?).ok()?;
+    let file_stem = d.uri.rsplit('/').next()?.strip_suffix(".java")?;
+    if name.is_empty() || name == file_stem {
+        return None;
+    }
+    // The declaration's modifiers: the text since the previous statement or block delimiter.
+    let first = (d.start_line as usize).saturating_sub(3);
+    let mut before = lines[first..d.start_line as usize].join("\n");
+    before.push('\n');
+    before.push_str(&String::from_utf16(&units[..d.start_char as usize]).ok()?);
+    let declaration = before.rsplit(|c| matches!(c, ';' | '{' | '}')).next().unwrap_or("");
+    if !declaration.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "public") {
+        return None;
+    }
+    Some(BridgeDiagnostic {
+        message: format!("The public type {name} must be defined in its own file"),
+        code: Some(PUBLIC_CLASS_MUST_MATCH_FILE_NAME.to_string()),
+        problem_id: Some(PUBLIC_CLASS_MUST_MATCH_FILE_NAME),
+        arguments: Some(vec![name]),
+        ..d.clone()
+    })
+}
+
+/// jdt.ls `language/eventNotification`.
+enum EventNotification {}
+
+impl tower_lsp::lsp_types::notification::Notification for EventNotification {
+    type Params = serde_json::Value;
+    const METHOD: &'static str = "language/eventNotification";
+}
+
+/// A build monitor can be cancelled independently of the LSP request that owns it.
+#[derive(Clone)]
+pub struct BuildMonitor {
+    cancelled: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for BuildMonitor {
+    fn default() -> Self {
+        Self { cancelled: tokio::sync::watch::channel(false).0 }
+    }
+}
+
+impl BuildMonitor {
+    pub fn set_cancelled(&self, cancelled: bool) {
+        self.cancelled.send_replace(cancelled);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        *self.cancelled.borrow()
+    }
+
+    async fn cancelled(&self) {
+        let mut receiver = self.cancelled.subscribe();
+        let _ = receiver.wait_for(|cancelled| *cancelled).await;
+    }
 }
 
 pub struct Lifecycle {
@@ -383,7 +473,8 @@ impl Lifecycle {
 
         let non_project_file = !matches!(kind, UnitKind::OnClasspath { .. });
         let is_default = kind == UnitKind::Default;
-        let syntax_mode = non_project_file && self.is_only_syntax_reported(uri);
+        // `SyntaxDocumentLifeCycleHandler.isSyntaxMode`: always in the syntax server.
+        let syntax_mode = crate::features::syntax_server::enabled() || (non_project_file && self.is_only_syntax_reported(uri));
         let mut problems: Vec<BridgeDiagnostic> = Vec::new();
         if non_project_file {
             // `DiagnosticsHandler.createNonProjectProblem`.
@@ -417,7 +508,9 @@ impl Lifecycle {
                 arguments: None,
             });
         }
-        for d in items.into_iter().filter(|d| d.uri == key) {
+        // `PreviewFeaturesNotAllowed` is a project-level marker (`JavaBuilder`), not a problem of a unit.
+        let items = with_file_name_problems(items, |uri| (uri == key).then(|| content.clone()));
+        for d in items.into_iter().filter(|d| d.uri == key && d.problem_id != Some(PREVIEW_FEATURES_NOT_ALLOWED)) {
             let id: u32 = d.code.as_deref().and_then(|c| c.parse().ok()).unwrap_or(0);
             if !syntax_mode || is_syntax_like_error(id, is_default) {
                 problems.push(d);
@@ -425,13 +518,19 @@ impl Lifecycle {
         }
         let doc = diag_conv::Doc16::new(&content);
         let tag_support = crate::features::client_caps::diagnostic_tags();
-        Some(
-            problems
-                .iter()
-                .filter_map(|d| diag_conv::to_lsp(d, Some(&doc), tag_support))
-                .map(|(_, d)| d)
-                .collect(),
-        )
+        let mut diagnostics: Vec<Diagnostic> = problems.iter()
+            .filter_map(|problem| diag_conv::to_lsp(problem, Some(&doc), tag_support))
+            .map(|(_, diagnostic)| diagnostic).collect();
+        // BaseDiagnosticsHandler.collectNonJavaProblems preserves other builders' markers.
+        if let Some(resource) = ws.find_file(uri) {
+            let markers: Vec<crate::features::markers::Marker> = ws.markers.find(&resource, 1).into_iter()
+                .map(|marker| crate::features::markers::Marker { marker_type: marker.marker_type, attributes: marker.attributes, exists: true })
+                .filter(|marker| !marker.is_subtype_of(crate::features::markers::types::JAVA_MODEL_PROBLEM)
+                    && !marker.is_subtype_of(crate::features::markers::types::JAVA_TASK)).collect();
+            let references: Vec<_> = markers.iter().map(Some).collect();
+            diagnostics.extend(crate::features::markers::to_diagnostics_array(&doc, &references, tag_support));
+        }
+        Some(diagnostics)
     }
 
     // ── Default-project package links ───────────────────────────────────────
@@ -443,11 +542,9 @@ impl Lifecycle {
         if let Some(p) = self.state().linked_packages.get(uri) {
             return p.clone();
         }
-        let disk = uri
-            .to_file_path()
-            .ok()
-            .and_then(|p| std::fs::read_to_string(p).ok());
-        let pkg = crate::project::invisible::declared_package(disk.as_deref().unwrap_or(content));
+        let pkg = uri.to_file_path().ok().filter(|path| path.is_file())
+            .map(|path| crate::project::invisible::package_name(&path, &path))
+            .unwrap_or_else(|| crate::project::invisible::declared_package(content));
         self.state()
             .linked_packages
             .insert(uri.clone(), pkg.clone());
@@ -553,7 +650,7 @@ impl Lifecycle {
         let exists = path.as_ref().is_some_and(|p| p.is_file());
         let buffer = self.store.get(uri).map(|s| s.content_string());
         self.store.close(uri);
-        if !matches!(kind, UnitKind::OnClasspath { .. }) || !exists {
+        if crate::features::syntax_server::enabled() || !matches!(kind, UnitKind::OnClasspath { .. }) || !exists {
             // Syntax-mode units and deleted files: clear their problems.
             if !matches_diagnostic_filter(uri) {
                 self.client
@@ -592,6 +689,8 @@ impl Lifecycle {
             .workspace()
             .project_for_uri(uri)
             .map(|p| p.name.clone())
+            // The syntax server reports no semantic problems of a project build.
+            .filter(|_| !crate::features::syntax_server::enabled())
         {
             self.build(Some(&[project])).await;
         }
@@ -622,7 +721,7 @@ impl Lifecycle {
         };
         let problem = items.iter().find(|d| {
             d.uri == uri.as_str()
-                && d.code.as_deref().and_then(|c| c.parse::<u32>().ok())
+                && d.code.as_deref().and_then(|c| c.parse::<i32>().ok())
                     == Some(PUBLIC_CLASS_MUST_MATCH_FILE_NAME)
         });
         let Some(problem) = problem else { return };
@@ -657,6 +756,22 @@ impl Lifecycle {
 
     // ── Workspace diagnostics (markers) ─────────────────────────────────────
 
+    /// `BuildWorkspaceHandler.buildWorkspace`: a pre-cancelled monitor returns
+    /// before cleaning markers or waiting for the compiler.
+    pub async fn build_workspace(&self, force: bool, monitor: &BuildMonitor) -> u32 {
+        if monitor.is_cancelled() {
+            return BUILD_CANCELLED;
+        }
+        if force {
+            self.forget_markers();
+        }
+        tokio::select! {
+            biased;
+            _ = monitor.cancelled() => BUILD_CANCELLED,
+            errors = self.build(None) => build_status(errors),
+        }
+    }
+
     /// Build `projects` (every project when `None`) from the saved files and
     /// publish the marker changes (`WorkspaceDiagnosticsHandler.visit`).
     /// Returns the error markers of the built projects.
@@ -682,9 +797,12 @@ impl Lifecycle {
                 .collect(),
         };
         targets.retain(|p| p.kind != ProjectKind::Default);
+        let configuration_changes: Vec<String> = targets.iter().filter(|project| ws.markers.validate_maven_configuration(project)).map(|project| project.name.clone()).collect();
         let disk = self.store.disk_contents();
         let mut built: HashMap<Url, Vec<Diagnostic>> = HashMap::new();
         let mut built_files: HashSet<Url> = HashSet::new();
+        let mut resource_markers: HashMap<Url, Vec<(String, HashMap<String, Value>)>> = HashMap::new();
+        let mut preview_errors: Vec<serde_json::Value> = Vec::new();
         let mut marker_workspace = ws.clone();
         marker_workspace
             .projects
@@ -699,6 +817,17 @@ impl Lifecycle {
                     .collect();
                 built_files.insert(uri.clone());
                 built.insert(uri, diagnostics);
+            }
+        }
+        // A project marker delta also publishes the project's empty report.
+        // Keep it in the normal change batch so POM diagnostics are sent once.
+        for name in &configuration_changes {
+            if let Some(project) = ws.project(name) {
+                if let Ok(uri) = Url::parse(&crate::project::resource_uri(&project.location)) {
+                    built_files.insert(uri.clone());
+                    built.entry(uri.clone()).or_default();
+                    self.state().republish.insert(uri);
+                }
             }
         }
         for project in &targets {
@@ -734,7 +863,28 @@ impl Lifecycle {
                 }
                 let own: HashSet<String> = roots.iter().cloned().collect();
                 match self.dispatcher.build_units(ctx, roots, expected).await {
-                    Ok((items, generated_sources)) => {
+                    Ok((items, generated_sources, class_files)) => {
+                        for (uri, classes) in class_files.iter().filter(|(uri, _)| own.contains(*uri)) {
+                            let Some(source) = Url::parse(uri).ok().and_then(|uri| crate::project::uri_to_path(&uri)) else { continue };
+                            let Some(folder) = project.source_folder_for(&source) else { continue };
+                            let output = project.classpath.iter().find(|entry| entry.kind == crate::project::EntryKind::Source
+                                    && entry.location.as_deref() == Some(folder.path.as_path()))
+                                .and_then(|entry| entry.output.as_ref()).or(project.output.as_ref());
+                            let Some(output) = output else { continue };
+                            for (relative, encoded) in classes {
+                                let relative = Path::new(relative);
+                                if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) { continue };
+                                let Some(bytes) = crate::correction::serial_hash::base64_decode(encoded) else { continue };
+                                let path = output.join(relative);
+                                // An unchanged build keeps the existing class file and timestamp.
+                                if std::fs::read(&path).is_ok_and(|previous| previous == bytes) { continue };
+                                if let Some(parent) = path.parent() {
+                                    if let Err(error) = std::fs::create_dir_all(parent).and_then(|_| std::fs::write(&path, bytes)) {
+                                        tracing::warn!("compiled class {}: {error}", path.display());
+                                    }
+                                }
+                            }
+                        }
                         if let Some(folder) = project
                             .classpath
                             .iter()
@@ -759,11 +909,37 @@ impl Lifecycle {
                                 }
                             }
                         }
+                        // `WorkspaceDiagnosticsHandler.checkPreviewFeatureValidity`.
+                        for d in items.iter().filter(|d| d.problem_id == Some(PREVIEW_FEATURES_NOT_ALLOWED)) {
+                            let project_uri = Url::parse(&crate::project::java_file_uri(&project.root, true))
+                                .expect("project file URI");
+                            let diagnostic = Diagnostic {
+                                range: tower_lsp::lsp_types::Range::default(),
+                                severity: Some(tower_lsp::lsp_types::DiagnosticSeverity::ERROR),
+                                code: d.code.clone().map(tower_lsp::lsp_types::NumberOrString::String),
+                                source: Some(diag_conv::SERVER_SOURCE_ID.into()),
+                                message: d.message.clone(),
+                                ..Diagnostic::default()
+                            };
+                            built_files.insert(project_uri.clone());
+                            let diagnostics = built.entry(project_uri).or_default();
+                            if !diagnostics.contains(&diagnostic) {
+                                diagnostics.push(diagnostic);
+                            }
+                            let entry = serde_json::json!({
+                                "uri": crate::project::java_file_uri(&project.root, true),
+                                "message": d.message,
+                            });
+                            if !preview_errors.contains(&entry) {
+                                preview_errors.push(entry);
+                            }
+                        }
                         // WorkspaceDiagnosticsHandler: the build's problem and
                         // task markers of each file.
                         let tag_support = crate::features::client_caps::diagnostic_tags();
                         let mut docs: HashMap<String, diag_conv::Doc16> = HashMap::new();
-                        for d in items.into_iter().filter(|d| own.contains(&d.uri)) {
+                        let items = with_file_name_problems(items, |uri| disk.get(uri).cloned());
+                        for d in items.into_iter().filter(|d| own.contains(&d.uri) && d.problem_id != Some(PREVIEW_FEATURES_NOT_ALLOWED)) {
                             let (Some(problem), Some(text), Ok(u)) =
                                 (diag_conv::RawProblem::from_bridge(&d), disk.get(&d.uri), Url::parse(&d.uri))
                             else {
@@ -774,6 +950,7 @@ impl Lifecycle {
                             };
                             let doc = docs.entry(d.uri.clone()).or_insert_with(|| diag_conv::Doc16::new(text));
                             let marker = crate::features::markers::Marker::from_problem(&problem);
+                            resource_markers.entry(u.clone()).or_default().push((marker.marker_type.clone(), marker.attributes.clone()));
                             built
                                 .entry(u)
                                 .or_default()
@@ -782,6 +959,21 @@ impl Lifecycle {
                     }
                     Err(e) => tracing::warn!("build of {}: {e}", project.name),
                 }
+            }
+        }
+        if !preview_errors.is_empty() {
+            // Preview features enabled on a release that does not support them.
+            self.client
+                .send_notification::<EventNotification>(serde_json::json!({
+                    "eventType": PREVIEW_FEATURES_NOT_ALLOWED_EVENT,
+                    "data": preview_errors,
+                }))
+                .await;
+        }
+        for uri in &built_files {
+            if let Some(resource) = ws.find_file(uri).filter(|resource| resource.location.is_file()) {
+                ws.markers.replace(resource, &[crate::features::markers::types::JAVA_MODEL_PROBLEM, crate::features::markers::types::JAVA_TASK],
+                    resource_markers.remove(uri).unwrap_or_default());
             }
         }
         let target_names: HashSet<&str> = targets.iter().map(|p| p.name.as_str()).collect();
@@ -810,7 +1002,7 @@ impl Lifecycle {
             for u in &built_files {
                 let new = built.remove(u).unwrap_or_default();
                 let old = st.markers.get(u).cloned().unwrap_or_default();
-                if old != new {
+                if old != new || st.republish.remove(u) {
                     changed.push((u.clone(), new.clone()));
                 }
                 st.markers.insert(u.clone(), new);
@@ -824,6 +1016,7 @@ impl Lifecycle {
                 self.client.publish_diagnostics(uri, diags, None).await;
             }
         }
+        crate::features::index_utils::copy_indexes_to_shared_location(&self.dispatcher, &ws).await;
         let st = self.state();
         st.markers
             .iter()
@@ -834,6 +1027,30 @@ impl Lifecycle {
                     .count()
             })
             .sum()
+    }
+
+    /// `IncrementalProjectBuilder.CLEAN_BUILD`: the markers are deleted and
+    /// added again, so the next build reports every resource that has some.
+    pub fn forget_markers(&self) {
+        let mut st = self.state();
+        let urls: Vec<Url> = st.markers.iter().filter(|(_, d)| !d.is_empty()).map(|(u, _)| u.clone()).collect();
+        st.republish.extend(urls);
+    }
+
+    /// `ProjectsManager.updateProject`: the markers of the projects are deleted
+    /// and added again, so the next build reports every resource of them that has some.
+    pub fn forget_project_markers(&self, projects: &[String]) {
+        let ws = self.workspace();
+        let mut st = self.state();
+        let urls: Vec<Url> = st
+            .markers
+            .iter()
+            .filter(|(uri, d)| {
+                !d.is_empty() && ws.project_for_uri(uri).is_some_and(|p| projects.contains(&p.name))
+            })
+            .map(|(u, _)| u.clone())
+            .collect();
+        st.republish.extend(urls);
     }
 
     /// `BuildWorkspaceHandler.buildProjects`: build the projects owning
@@ -1113,5 +1330,451 @@ mod moving_average_test {
         average.update(100);
         // (200 + 100) / 2
         assert_eq!(150, average.value);
+    }
+}
+
+#[cfg(test)]
+mod jdt_utils_test_parametrized {
+    //! Port of `org.eclipse.jdt.ls.core.internal.JDTUtilsTestParametrized`:
+    //! `JDTUtils.isExcludedFile(patterns, uri)` is the glob matching of
+    //! `matches_diagnostic_filter`, with the patterns taken from the
+    //! `java.diagnostic.filter` preference.
+
+    use super::matches_diagnostic_filter;
+    use serde_json::json;
+    use tower_lsp::lsp_types::Url;
+
+    #[test]
+    fn test_is_excluded_file() {
+        crate::features::preferences::update(
+            &json!({ "java.diagnostic.filter": ["**/some/excluded/path/**", "**/*.excluded"] }),
+        );
+        let data = [
+            ("file:///home/some/excluded/path/build.gradle", true),
+            ("file:///home/some/path/build.excluded", true),
+            ("file:///home/some/path/build.gradle", false),
+            ("file:///C:/abc/.excluded", true),
+            ("file:///C:/abc/.included", false),
+        ];
+        let results: Vec<(&str, bool)> =
+            data.iter().map(|(file_path, _)| (*file_path, matches_diagnostic_filter(&Url::parse(file_path).unwrap()))).collect();
+        crate::features::preferences::update(&json!({ "java.diagnostic.filter": [] }));
+        for ((file_path, is_excluded), (_, actual)) in data.iter().zip(results) {
+            assert_eq!(*is_excluded, actual, "{file_path}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod jdt_utils_test {
+    use crate::project::{Workspace, DEFAULT_PROJECT_NAME};
+    use std::path::Path;
+    use tower_lsp::lsp_types::Url;
+
+    #[test]
+    fn test_resolve_standalone_compilation_unit_within_job() {
+        use crate::features::{java_model, status_factory::Status};
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace {
+            default_project: Some(tmp.path().join(DEFAULT_PROJECT_NAME)),
+            ..Workspace::default()
+        };
+        ws.ensure_default_project().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/projects/eclipse/hello/src");
+        std::fs::create_dir_all(external.path().join("java")).unwrap();
+        for name in ["java/Foo.java", "NoPackage.java"] {
+            std::fs::copy(fixtures.join(name), external.path().join(name)).unwrap();
+        }
+        let operation = ws.clone();
+        let job = ws.jobs.schedule("Create link", ws.default_project.clone().unwrap(), move || {
+            for (name, count) in [("java/Foo.java", 2), ("NoPackage.java", 1)] {
+                let uri = Url::from_file_path(external.path().join(name)).unwrap();
+                let resource = operation.resolve_compilation_unit(&uri).unwrap()
+                    .unwrap_or_else(|| panic!("Could not find compilation unit for {uri}"));
+                assert_eq!(DEFAULT_PROJECT_NAME, resource.project.file_name().unwrap());
+                let unit = java_model::parse(&std::fs::read_to_string(&resource.location).unwrap());
+                let children = unit.types.len() + usize::from(unit.package.is_some())
+                    + usize::from(unit.import_container().is_some());
+                assert_eq!(count, children);
+                if count == 2 {
+                    assert!(unit.package.is_some());
+                    assert!(resource.is_linked());
+                    assert_eq!(resource, operation.find_file(&uri).unwrap());
+                }
+                assert_eq!(1, unit.types.len());
+                assert_eq!(java_model::TypeKind::Class, unit.types[0].kind);
+            }
+            Status { message: "OK".into(), severity: 0, plugin: "org.eclipse.core.runtime".into(), exception: None }
+        }).unwrap();
+        let status = job.join(std::time::Duration::from_millis(2000)).expect("job result");
+        assert!(status.exception.is_none(), "{status:?}");
+        assert_eq!(0, status.severity, "{}", status.message);
+    }
+
+}
+
+#[cfg(test)]
+pub(crate) mod resource_marker_fixture {
+    use super::*;
+    use futures::StreamExt;
+    use crate::{config::Config, project::{ImportSettings, runtime::{RuntimeRegistry, VmInstall, VmLibrary, TEST_VM_TYPE}}};
+    use tower_lsp::lsp_types::MessageType;
+
+    pub struct Fixture {
+        pub _temporary: tempfile::TempDir,
+        pub dispatcher: Arc<Dispatcher>,
+        pub root: PathBuf,
+        pub lifecycle: Arc<Lifecycle>,
+        pub reports: Arc<Mutex<Vec<Value>>>,
+        pub client_messages: Arc<Mutex<Vec<Value>>>,
+        barrier: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>,
+    }
+
+    impl Fixture {
+        pub async fn new() -> Self {
+            Self::for_project("eclipse/hello", ImportSettings::jdtls_defaults(), "1.8").await
+        }
+
+        pub async fn for_project(project: &str, mut settings: ImportSettings, version: &str) -> Self {
+            let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path().join(Path::new(project).file_name().unwrap());
+            let original = fixtures.join("projects").join(project);
+            for entry in walkdir::WalkDir::new(&original) {
+                let entry = entry.unwrap();
+                let destination = root.join(entry.path().strip_prefix(&original).unwrap());
+                if entry.file_type().is_dir() { std::fs::create_dir_all(destination).unwrap(); }
+                else if entry.file_type().is_file() { std::fs::copy(entry.path(), destination).unwrap(); }
+            }
+            let vm = VmInstall { id: version.into(), kind: TEST_VM_TYPE.into(), name: String::new(),
+                home: fixtures.join("fakejdk").join(version), version: Some(version.into()), libraries: vec![VmLibrary {
+                    path: fixtures.join("fakejdk").join(version).join("rtstubs.jar"), source: None, javadoc: None
+                }] };
+            settings.runtime_registry = Some(RuntimeRegistry { default_vm: Some(vm.key()), installs: vec![vm], ..Default::default() });
+            let workspace = Workspace::import(&[root.clone()], &settings);
+            let store = Arc::new(DocumentStore::new());
+            store.set_workspace_files(workspace.java_files().keys().map(|path| Url::from_file_path(path).unwrap()));
+            let dispatcher = Dispatcher::new(store.clone(), Arc::new(tokio::sync::RwLock::new(Config::default().with_defaults())));
+            *dispatcher.workspace.write().unwrap() = workspace;
+            dispatcher.start_ecj().await.unwrap();
+            let (client, mut socket, service) = crate::features::client_connection::test_support::connect().await;
+            let reports = Arc::new(Mutex::new(Vec::new()));
+            let captured = reports.clone();
+            let client_messages = Arc::new(Mutex::new(Vec::new()));
+            let captured_messages = client_messages.clone();
+            let (send, receive) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                let _service = service;
+                while let Some(request) = socket.next().await {
+                    if request.method() == "textDocument/publishDiagnostics" {
+                        captured.lock().unwrap().push(request.params().cloned().unwrap());
+                    } else if request.method() == "window/logMessage" && request.params().is_some_and(|params| params["message"] == "diagnostic capture barrier") {
+                        let _ = send.send(());
+                    } else if request.method() == "window/logMessage" {
+                        captured_messages.lock().unwrap().push(request.params().cloned().unwrap());
+                    }
+                }
+            });
+            let dispatcher = Arc::new(dispatcher);
+            Self { _temporary: temporary, root, dispatcher: dispatcher.clone(), lifecycle: Lifecycle::new(client, store, dispatcher), reports, client_messages, barrier: tokio::sync::Mutex::new(receive) }
+        }
+
+        pub async fn flush(&self) {
+            self.lifecycle.client.log_message(MessageType::LOG, "diagnostic capture barrier").await;
+            tokio::time::timeout(Duration::from_secs(10), self.barrier.lock().await.recv()).await.unwrap().unwrap();
+        }
+
+        pub fn open(&self, uri: &Url, source: &str) {
+            self.lifecycle.store.open(uri.clone(), "java".into(), 1, source.into(), &mut crate::analysis::syntax::parser::JavaParser::new());
+        }
+    }
+}
+
+#[cfg(test)]
+mod document_life_cycle_handler_test {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_non_jdt_error() {
+        let fixture = resource_marker_fixture::Fixture::new().await;
+        let file = fixture.root.join("src/org/sample/Foo.java");
+        let uri = Url::from_file_path(&file).unwrap();
+        let workspace = fixture.lifecycle.workspace();
+        let resource = workspace.find_file(&uri).unwrap();
+        let marker = workspace.markers.create(resource.clone(), "testNonJdtError", HashMap::from([
+            ("message".into(), json!("Non-JDT errors.")), ("severity".into(), json!(2))
+        ])).unwrap();
+        let source = std::fs::read_to_string(file).unwrap();
+        fixture.open(&uri, &source);
+        fixture.lifecycle.did_open(&uri, &[fixture.root.clone()]).await;
+        fixture.lifecycle.publish_pending().await;
+        fixture.flush().await;
+        assert_eq!(resource, fixture.lifecycle.workspace().find_file(&uri).unwrap());
+        assert_eq!(source, fixture.lifecycle.store.get(&uri).unwrap().content_string());
+        {
+            let reports = fixture.reports.lock().unwrap();
+            assert_eq!(1, reports.len(), "{reports:#?}");
+            assert_eq!(1, reports[0]["diagnostics"].as_array().unwrap().len(), "{reports:#?}");
+        }
+        fixture.lifecycle.did_close(&uri).await;
+        fixture.flush().await;
+        // Upstream getClientRequests() retains the same notification history.
+        let reports = fixture.reports.lock().unwrap();
+        assert_eq!(1, reports.len(), "{reports:#?}");
+        assert_eq!(1, reports[0]["diagnostics"].as_array().unwrap().len(), "{reports:#?}");
+        assert_eq!("Non-JDT errors.", reports[0]["diagnostics"][0]["message"]);
+        assert!(marker.exists());
+    }
+}
+
+#[cfg(test)]
+mod workspace_diagnostics_handler_test {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_working_copy() {
+        let fixture = resource_marker_fixture::Fixture::new().await;
+        fixture.lifecycle.build(None).await;
+        fixture.flush().await;
+        let file = fixture.root.join("src/test1/A.java");
+        let uri = Url::from_file_path(&file).unwrap();
+        let source = std::fs::read_to_string(&file).unwrap();
+        // becomeWorkingCopy(null) without a DocumentLifeCycleHandler.
+        fixture.open(&uri, &source);
+        fixture.reports.lock().unwrap().clear();
+        std::fs::write(&file, "package test1;\npublic class A() {}\n").unwrap();
+        fixture.lifecycle.files_changed(&[uri.clone()]).await;
+        fixture.flush().await;
+        let reports = fixture.reports.lock().unwrap();
+        assert!(reports.len() <= 2, "{reports:#?}");
+        assert!(!fixture.lifecycle.state().markers.get(&uri).unwrap().is_empty());
+        assert_eq!(source, fixture.lifecycle.store.get(&uri).unwrap().content_string());
+        assert!(fixture.lifecycle.state().to_validate.contains(&uri));
+        fixture.lifecycle.store.close(&uri);
+    }
+
+    #[tokio::test]
+    async fn test_project_configuration_is_not_up_to_date() {
+        let fixture = resource_marker_fixture::Fixture::for_project("maven/salut", crate::project::ImportSettings::jdtls_defaults(), "1.8").await;
+        let pom = fixture.root.join("pom.xml");
+        assert!(pom.exists());
+        let content = std::fs::read_to_string(&pom).unwrap().replace("1.8", "11");
+        std::fs::write(&pom, content).unwrap();
+        assert_eq!(0, fixture.lifecycle.build(None).await);
+        fixture.flush().await;
+        let workspace = fixture.lifecycle.workspace();
+        let project = workspace.project("salut").unwrap();
+        let resource = workspace.find_folder(&Url::from_directory_path(&project.root).unwrap()).unwrap();
+        let warnings = workspace.markers.find(&resource, usize::MAX);
+        assert!(warnings.iter().any(|marker| marker.attributes.get("message") == Some(&json!(crate::project::maven::CONFIGURATION_UPDATE_REQUIRED))));
+        let reports = fixture.reports.lock().unwrap();
+        let project_report = reports.iter().rev().find(|report| Url::parse(report["uri"].as_str().unwrap()).unwrap().to_file_path().unwrap() == project.location);
+        assert!(project_report.is_some(), "No maven/salut errors were found: {reports:#?}");
+        let pom_report = reports.iter().rev().find(|report| report["uri"].as_str().unwrap().ends_with("pom.xml")).expect("pom.xml diagnostics");
+        let diagnostics = pom_report["diagnostics"].as_array().unwrap();
+        assert_eq!(1, diagnostics.len(), "{diagnostics:?}");
+        assert_eq!("Project configuration is not up-to-date with pom.xml, requires an update.", diagnostics[0]["message"]);
+        assert_eq!(json!(2), diagnostics[0]["severity"]);
+    }
+    #[tokio::test]
+    async fn test_reset_pom_diagnostics() {
+        let mut settings = crate::project::ImportSettings::jdtls_defaults();
+        let fixture = resource_marker_fixture::Fixture::for_project("maven/multimodule", settings.clone(), "1.8").await;
+        settings.runtime_registry = fixture.lifecycle.workspace().runtime_registry.clone();
+        let pom = fixture.root.join("pom.xml");
+        assert!(pom.exists());
+        let compiler_plugin = "\n<build>\n".to_owned()
+            + "    <pluginManagement>\n"
+            + "        <plugins>\n"
+            + "            <plugin>\n"
+            + "                <artifactId>maven-compiler-plugin</artifactId>\n"
+            + "                <version>3.8.0</version>\n"
+            + "                <configuration>\n"
+            + "                    <release>9</release>\n"
+            + "                </configuration>\n"
+            + "            </plugin>\n"
+            + "        </plugins>\n"
+            + "    </pluginManagement>\n"
+            + "</build>\n";
+        let content = std::fs::read_to_string(&pom).unwrap().replace("<profiles>", &format!("{compiler_plugin}\n<profiles>"));
+        // ResourceUtils.setContent: build the saved resource without an LSP
+        // file watcher reconfiguring the Maven project first.
+        std::fs::write(&pom, content).unwrap();
+        fixture.lifecycle.build(None).await;
+        fixture.flush().await;
+        {
+            let calls = fixture.reports.lock().unwrap();
+            let reports = calls.iter().filter(|report| report["uri"].as_str().unwrap().ends_with("pom.xml")
+                && !report["diagnostics"].as_array().unwrap().is_empty()).collect::<Vec<_>>();
+            assert_eq!(3, reports.len(), "No pom.xml errors were found: {reports:#?}");
+            for (report, name) in reports.iter().zip(["childmodule", "module2", "module3"]) {
+                assert!(report["uri"].as_str().unwrap().ends_with(&format!("{name}/pom.xml")), "{report:#?}");
+                assert_eq!(1, report["diagnostics"].as_array().unwrap().len());
+                assert_eq!("Project configuration is not up-to-date with pom.xml, requires an update.", report["diagnostics"][0]["message"]);
+            }
+        }
+        fixture.reports.lock().unwrap().clear();
+        let previous = fixture.lifecycle.workspace();
+        let updated = crate::project::maven::collect_projects(&previous, previous.project("multimodule").unwrap());
+        let mut workspace = Workspace::import_with_previous(&[fixture.root.clone()], &settings, Some(&previous));
+        workspace.keep_unupdated_projects(&previous, &updated);
+        fixture.lifecycle.forget_project_markers(&updated);
+        *fixture.dispatcher.workspace.write().unwrap() = workspace;
+        fixture.lifecycle.build(None).await;
+        let names = previous.projects.iter().map(|project| project.name.clone()).collect::<Vec<_>>();
+        fixture.lifecycle.publish_project_markers(&names).await;
+        fixture.flush().await;
+        let calls = fixture.reports.lock().unwrap();
+        let mut reset1 = false;
+        let mut reset2 = false;
+        let mut reset3 = true;
+        for report in calls.iter().filter(|report| report["uri"].as_str().unwrap().ends_with("pom.xml")) {
+            let uri = report["uri"].as_str().unwrap();
+            if uri.ends_with("childmodule/pom.xml") {
+                assert_eq!(0, report["diagnostics"].as_array().unwrap().len(), "{report:#?}");
+                reset1 = true;
+            } else if uri.ends_with("module2/pom.xml") {
+                assert_eq!(0, report["diagnostics"].as_array().unwrap().len(), "{report:#?}");
+                reset2 = true;
+            } else if uri.ends_with("module3/pom.xml") {
+                assert_eq!(1, report["diagnostics"].as_array().unwrap().len(), "{report:#?}");
+                reset3 = false;
+            }
+        }
+        assert!(reset1, "childmodule/pom.xml diagnostics were not reset");
+        assert!(reset2, "module2/pom.xml diagnostics were not reset");
+        assert!(!reset3, "module3/pom.xml diagnostics were reset");
+    }
+
+}
+
+#[cfg(test)]
+mod eclipse_project_importer_test {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_null_analysis() {
+        let mut settings = crate::project::ImportSettings::jdtls_defaults();
+        settings.null_analysis = crate::project::null_analysis::NullAnalysisSettings {
+            nonnull: vec!["org.springframework.lang.NonNull".into(), "javax.annotation.Nonnull".into(), "org.eclipse.jdt.annotation.NonNull".into()],
+            nullable: vec!["org.springframework.lang.Nullable".into(), "org.eclipse.jdt.annotation.Nullable".into(), "javax.annotation.Nonnull".into()],
+            mode: "automatic".into(), ..Default::default()
+        };
+        let fixture = resource_marker_fixture::Fixture::for_project("eclipse/testnullable2", settings, "21").await;
+        let workspace = fixture.lifecycle.workspace();
+        let project = workspace.project("testnullable2").unwrap();
+        assert!(project.is_java());
+        fixture.lifecycle.build(None).await;
+        let resource = workspace.find_folder(&Url::from_directory_path(&project.root).unwrap()).unwrap();
+        let markers = workspace.markers.find(&resource, usize::MAX);
+        assert_eq!(2, markers.len(), "{markers:#?}");
+        let marker = markers.iter().find(|marker| marker.attributes.get("severity") == Some(&json!(1)) &&
+            marker.attributes.get("message") == Some(&json!("Null type mismatch: required '@Nonnull Test' but the provided value is null"))).expect("null type mismatch warning");
+        assert_eq!(crate::project::resources::ResourceKind::File, marker.resource.kind);
+        assert_eq!("Main.java", marker.resource.path.file_name().unwrap());
+        assert_eq!(Some(&"enabled".to_string()), project.compiler_options().get("org.eclipse.jdt.core.compiler.annotation.nullanalysis"));
+        assert!(markers.iter().all(|marker| marker.attributes.get("severity") != Some(&json!(2))), "{markers:#?}");
+        fixture.flush().await;
+    }
+
+    #[tokio::test]
+    async fn ignore_missing_resource_filters() {
+        let fixture = resource_marker_fixture::Fixture::for_project("eclipse/ignored-filter", crate::project::ImportSettings::jdtls_defaults(), "1.8").await;
+        let workspace = fixture.lifecycle.workspace();
+        let project = workspace.project("ignored-filter").unwrap();
+        assert!(project.is_java());
+        assert_eq!(0, fixture.lifecycle.build(None).await);
+        fixture.flush().await;
+        let errors = project.resource_filters.platform_errors();
+        assert_eq!(1, errors.len(), "{errors:?}");
+        assert!(errors[0].starts_with("Missing resource filter type: 'org.eclipse.ui.ide.missingFilter'"), "{errors:?}");
+        assert!(fixture.client_messages.lock().unwrap().is_empty());
+        assert!(workspace.java_files().is_empty(), "missing INCLUDE_ONLY matcher accepts no resources");
+        assert_eq!(errors, project.resource_filters.platform_errors(), "failed matcher is logged once");
+    }
+
+}
+
+#[cfg(test)]
+mod resource_marker_regressions {
+    use super::*;
+
+    #[tokio::test]
+    async fn maven_marker_tracks_semantic_configuration_and_preserves_other_builders() {
+        let fixture = resource_marker_fixture::Fixture::for_project("maven/salut", crate::project::ImportSettings::jdtls_defaults(), "1.8").await;
+        let workspace = fixture.lifecycle.workspace();
+        let project = workspace.project("salut").unwrap();
+        let resource = workspace.find_folder(&Url::from_directory_path(&project.root).unwrap()).unwrap();
+        let custom = workspace.markers.create(resource.clone(), "custom.builder", HashMap::from([("message".into(), json!("Keep this marker"))])).unwrap();
+        let pom = fixture.root.join("pom.xml");
+        let original = std::fs::read_to_string(&pom).unwrap();
+        std::fs::write(&pom, original.replace("</project>", "<!-- comment -->\n</project>")).unwrap();
+        assert!(!workspace.markers.validate_maven_configuration(project));
+        std::fs::write(&pom, original.replace("1.8", "11")).unwrap();
+        assert!(workspace.markers.validate_maven_configuration(project));
+        let configuration = || workspace.markers.find(&resource, 0).into_iter().filter(|marker| marker.marker_type == crate::features::markers::types::MAVEN_CONFIGURATION).collect::<Vec<_>>();
+        let id = configuration()[0].id;
+        assert!(!workspace.markers.validate_maven_configuration(project));
+        assert_eq!(id, configuration()[0].id);
+        std::fs::write(&pom, original).unwrap();
+        assert!(workspace.markers.validate_maven_configuration(project));
+        assert!(configuration().is_empty());
+        assert!(custom.exists());
+    }
+
+    #[tokio::test]
+    async fn inherited_compiler_changes_warn_only_projects_with_compiler_executions() {
+        let fixture = resource_marker_fixture::Fixture::for_project("maven/multimodule", crate::project::ImportSettings::jdtls_defaults(), "1.8").await;
+        let pom = fixture.root.join("pom.xml");
+        let original = std::fs::read_to_string(&pom).unwrap();
+        let compiler = "<build><pluginManagement><plugins><plugin><artifactId>maven-compiler-plugin</artifactId><version>3.8.0</version><configuration><release>9</release></configuration></plugin></plugins></pluginManagement></build>";
+        std::fs::write(pom, original.replace("<profiles>", &format!("{compiler}\n<profiles>"))).unwrap();
+        let workspace = fixture.lifecycle.workspace();
+        let mut stale = Vec::new();
+        for project in &workspace.projects {
+            if workspace.markers.validate_maven_configuration(project) { stale.push(project.name.clone()); }
+        }
+        stale.sort();
+        assert_eq!(vec!["childmodule", "module2", "module3"], stale);
+        for name in ["multimodule", "module1"] {
+            assert!(workspace.project(name).unwrap().maven_compiler_configuration.is_none());
+        }
+    }
+
+}
+
+#[cfg(test)]
+mod build_workspace_handler_test {
+    use super::*;
+    use crate::config::Config;
+
+    #[tokio::test]
+    async fn test_canceled_case() {
+        let original = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/projects/maven/salut2");
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("salut2");
+        for entry in walkdir::WalkDir::new(&original) {
+            let entry = entry.unwrap();
+            let destination = root.join(entry.path().strip_prefix(&original).unwrap());
+            if entry.file_type().is_dir() {
+                std::fs::create_dir_all(destination).unwrap();
+            } else if entry.file_type().is_file() {
+                std::fs::copy(entry.path(), destination).unwrap();
+            }
+        }
+        let workspace = Workspace::import(&[root], &crate::project::ImportSettings::jdtls_defaults());
+        let store = Arc::new(DocumentStore::new());
+        let dispatcher = Arc::new(Dispatcher::new(store.clone(), Arc::new(tokio::sync::RwLock::new(Config::default().with_defaults()))));
+        *dispatcher.workspace.write().unwrap() = workspace;
+        let (client, _socket, _service) = crate::features::client_connection::test_support::connect().await;
+        let handler = Lifecycle::new(client, store, dispatcher);
+        let monitor = BuildMonitor::default();
+        monitor.set_cancelled(true);
+        let result = tokio::time::timeout(Duration::from_secs(2), handler.build_workspace(false, &monitor))
+            .await.expect("a pre-cancelled build must not wait for the compiler");
+        assert_eq!(BUILD_CANCELLED, result);
     }
 }

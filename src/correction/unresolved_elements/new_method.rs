@@ -7,10 +7,11 @@ use std::sync::Arc;
 use super::names;
 use super::scope;
 use super::types::{self, normalize, normalize_wildcard, well_known};
+use crate::correction::type_mismatch::bindings::relaxing_types;
 use crate::correction::edit::Env;
-use crate::correction::{CuChange, LazyChange};
+use crate::correction::{snippet_edits, CuChange, LazyChange};
 use crate::features::constructors::ConstructorImportContext;
-use crate::rewrite::import_rewrite::{ImportRewrite, TypeLocation};
+use crate::rewrite::import_rewrite::{DefaultContext, ImportRewrite, TypeLocation};
 use crate::rewrite::{ASTRewrite, RNode};
 use crate::semantic_ast::{modifier, Ast, BindingRef, Node, NodeId, NodeKind};
 
@@ -78,6 +79,29 @@ impl LazyChange for NewMethod {
         };
         rw.list_insert_at(RNode::Orig(type_decl.id), "bodyDeclarations", stub, index as i32);
         Ok(vec![CuChange::rewrite(rw).with_imports(imports)])
+    }
+}
+
+/// `ImportRewrite.addImport(binding)` of a fresh rewrite: the text a type proposal of a linked group inserts.
+fn binding_text(ast: &Arc<Ast>, options: &BTreeMap<String, String>, binding: BindingRef<'_>) -> String {
+    ImportRewrite::create_for_corrections(ast.clone(), options).add_import_binding(binding, &DefaultContext)
+}
+
+/// `ModifierCorrectionSubProcessorCore.installLinkedVisibilityProposals`.
+pub(super) fn install_linked_visibility_proposals(rw: &mut ASTRewrite, modifiers: &[RNode], in_interface: bool) {
+    let keyword = |rw: &ASTRewrite, n: RNode| rw.new_value(n, "keyword").simple().map(str::to_owned);
+    let Some((node, selected)) = modifiers
+        .iter()
+        .find_map(|&m| keyword(rw, m).filter(|k| matches!(k.as_str(), "public" | "protected" | "private")).map(|k| (m, k)))
+    else {
+        return;
+    };
+    snippet_edits::add_linked_position(rw, "modifier", node, false);
+    snippet_edits::add_linked_proposal(rw, "modifier", selected.clone());
+    // The other visibilities; the package-private (default) choice has no text.
+    let others: &[&str] = if in_interface { &["public", ""] } else { &["public", "", "protected", "private"] };
+    for other in others.iter().filter(|o| **o != selected) {
+        snippet_edits::add_linked_proposal(rw, "modifier", *other);
     }
 }
 
@@ -255,20 +279,42 @@ impl NewMethod {
         }
     }
 
-    /// The guessed return type binding (`getNewMethodType` / `addNewTypeParameters`);
-    /// `Err(true)` means `void` (expression statement).
-    fn return_type_binding(&self) -> (Option<BindingRef<'_>>, bool) {
+    /// `ASTResolving.getQualifierGuess` when the invocation is the qualifier of another method invocation.
+    fn qualifier_guesses(&self) -> Vec<BindingRef<'_>> {
         let sender = self.source.binding_by_key(&self.sender);
         let node = self.source.node(self.invocation);
         if let Some(parent) = node.parent() {
             if parent.is(NodeKind::MethodInvocation) && node.location_is("expression") {
                 let selector = parent.child("name").map(|n| n.identifier()).unwrap_or_default();
                 let n_args = parent.list("arguments").len();
-                let guesses = scope::qualifier_guess(node.root(), &selector, n_args, sender);
-                if let Some(first) = guesses.first() {
-                    return (Some(*first), true);
-                }
+                return scope::qualifier_guess(node.root(), &selector, n_args, sender);
             }
+        }
+        Vec::new()
+    }
+
+    /// `getInvocationNameNode`.
+    fn invocation_name_node(&self) -> Option<NodeId> {
+        let node = self.source.node(self.invocation);
+        match node.kind() {
+            NodeKind::MethodInvocation | NodeKind::SuperMethodInvocation => node.child("name").map(|n| n.id),
+            NodeKind::ClassInstanceCreation => {
+                let mut typ = node.child("type")?;
+                while typ.is(NodeKind::ParameterizedType) {
+                    typ = typ.child("type")?;
+                }
+                Some(typ.id)
+            }
+            _ => None,
+        }
+    }
+
+    /// The guessed return type binding (`getNewMethodType` / `addNewTypeParameters`);
+    /// `Err(true)` means `void` (expression statement).
+    fn return_type_binding(&self) -> (Option<BindingRef<'_>>, bool) {
+        let node = self.source.node(self.invocation);
+        if let Some(first) = self.qualifier_guesses().first() {
+            return (Some(*first), true);
         }
         let mut binding = scope::guess_binding_for_reference(node);
         if let Some(b) = binding.filter(|b| b.is_wildcard_type()) {
@@ -299,6 +345,7 @@ impl NewMethod {
         rw.put_simple(decl, "constructor", if is_constructor { "true" } else { "false" });
         let mods = self.evaluate_modifiers(sender, target_decl);
         let modifiers = rw.new_modifiers(mods);
+        install_linked_visibility_proposals(rw, &modifiers, sender.is_interface());
         rw.put_list(decl, "modifiers", modifiers);
 
         // addNewTypeParameters
@@ -331,6 +378,11 @@ impl NewMethod {
         rw.put_list(decl, "typeParameters", type_params);
         let name_node = rw.new_simple_name(&name);
         rw.put_child(decl, "name", name_node);
+        // `getNewName`: the new name is linked with the invocation's name (in the same unit).
+        snippet_edits::add_linked_position(rw, "name", name_node, false);
+        if let Some(invocation_name) = self.invocation_name_node().filter(|_| self.target_uri.is_none()) {
+            snippet_edits::add_linked_position(rw, "name", RNode::Orig(invocation_name), true);
+        }
         for f in sender.declared_fields().unwrap_or_default() {
             taken.push(f.name().to_owned());
         }
@@ -387,6 +439,13 @@ impl NewMethod {
                 }
             };
             rw.put_child(decl, "returnType2", return_type);
+            snippet_edits::add_linked_position(rw, "type", return_type, false);
+            if guessed {
+                for guess in self.qualifier_guesses() {
+                    let text = binding_text(imports.ast(), options, guess);
+                    snippet_edits::add_linked_proposal(rw, "type", text);
+                }
+            }
             if !is_abstract_method {
                 if let Some(d) = default {
                     body_statement = format!("return {d};");
@@ -396,7 +455,7 @@ impl NewMethod {
 
         // addNewParameters
         let mut params = Vec::new();
-        for arg in &self.arguments {
+        for (index, arg) in self.arguments.iter().enumerate() {
             let arg = source.node(*arg);
             let mut binding = normalize(arg.type_binding());
             if let Some(b) = binding.filter(|b| b.is_wildcard_type()) {
@@ -405,6 +464,11 @@ impl NewMethod {
             let (typ, type_binding) = match binding {
                 Some(b) => {
                     let b = self.class_type_parameter(b);
+                    // `evaluateParameterType`: the relaxing types are the choices of the parameter type.
+                    for relaxing in relaxing_types(b) {
+                        let text = binding_text(imports.ast(), options, relaxing);
+                        snippet_edits::add_linked_proposal(rw, &format!("arg_type_{index}"), text);
+                    }
                     (imports.add_import_type(b, rw, context, TypeLocation::Parameter), Some(b))
                 }
                 None => {
@@ -416,12 +480,19 @@ impl NewMethod {
                 Some(b) => names::type_base_name(b),
                 None => Some(("Object".to_owned(), 0)),
             };
-            let name = names::parameter_name(arg, type_name, &taken, options);
+            // `evaluateParameterName`: all suggestions are choices, the first one is used.
+            let candidates = names::parameter_names(arg, type_name, &taken, options);
+            for candidate in &candidates {
+                snippet_edits::add_linked_proposal(rw, &format!("arg_name_{index}"), candidate.clone());
+            }
+            let name = candidates[0].clone();
             taken.push(name.clone());
             let param = rw.new_node(NodeKind::SingleVariableDeclaration);
             rw.put_child(param, "type", typ);
             let n = rw.new_simple_name(&name);
             rw.put_child(param, "name", n);
+            snippet_edits::add_linked_position(rw, &format!("arg_type_{index}"), typ, false);
+            snippet_edits::add_linked_position(rw, &format!("arg_name_{index}"), n, false);
             rw.put_simple(param, "varargs", "false");
             params.push(param);
         }
@@ -520,5 +591,7 @@ pub fn method_body_content(
         }
         return Ok(None);
     }
-    Ok(Some(result))
+    // `JavaFormatter.format` ends with `trimBegin`: leading whitespace (blank lines of an empty
+    // `${body_statement}`) is dropped.
+    Ok(Some(result.trim_start().to_owned()))
 }

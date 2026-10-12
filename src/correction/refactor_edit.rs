@@ -69,6 +69,14 @@ pub async fn get_refactor_edit(env: &Env<'_>, params: Value) -> Option<Value> {
             let (cus, positions) = change.create(options);
             refactor_workspace_edit(env, &ast, cus, first_by_sequence_rank(&positions)).await
         }
+        "convertVariableToField" => {
+            let initialize_in = to_string_model(arguments.first());
+            let temp = crate::refactoring::promote_temp::PromoteTempToField::declaration_for_selection(&ast, ctx.covered_node(), ctx.covering_node(), ctx.selection_length)?;
+            let change = super::quick_assist::ConvertVariableToFieldChange { ast: ast.clone(), temp, initialize_in: super::quick_assist::initialize_scope_from_name(initialize_in.as_deref()) };
+            let options = env.options(&ast.uri).await;
+            let (cus, positions) = change.create(options);
+            refactor_workspace_edit(env, &ast, cus, first_by_sequence_rank(&positions)).await
+        }
         "extractMethod" => {
             if let Some((offset, length)) = to_selection_info(arguments.first()) {
                 ctx = Context::new(ast.clone(), offset, length);
@@ -87,11 +95,17 @@ pub async fn get_refactor_edit(env: &Env<'_>, params: Value) -> Option<Value> {
             let tracked = cus.first().and_then(|cu| cu.rewrite.as_ref()).and_then(new_declaration_name);
             refactor_workspace_edit(env, &ast, cus, tracked).await
         }
+        "convertAnonymousClassToNestedCommand" => {
+            let (cus, tracked) = crate::refactoring::anonymous_to_nested::refactor_edit_change(env, &ctx).await?;
+            refactor_workspace_edit(env, &ast, cus, tracked).await
+        }
         super::invert_boolean::INVERT_VARIABLE_COMMAND => {
             let covering = ctx.covering_node()?;
             let (rewrite, tracked) = super::invert_boolean::invert_variable_rewrite(&ctx, covering)?;
             refactor_workspace_edit(env, &ast, vec![CuChange::rewrite(rewrite)], Some(tracked)).await
         }
+        "changeSignature" => crate::refactoring::change_signature::get_refactor_edit(env, &ast, &arguments).await,
+        "introduceParameter" => crate::refactoring::introduce_parameter::get_refactor_edit(env, &ast, ctx.selection_offset, ctx.selection_length).await,
         _ => None,
     }
 }
@@ -179,7 +193,7 @@ fn stand_in(name: &str) -> String {
 /// `new RefactorWorkspaceEdit(ChangeUtil.convertToWorkspaceEdit(change),
 /// renameCommand)`: the edit plus a `java.action.rename` command at the
 /// tracked name in the changed document.
-async fn refactor_workspace_edit(env: &Env<'_>, ast: &Arc<Ast>, mut cus: Vec<CuChange>, tracked: Option<RNode>) -> Option<Value> {
+pub(crate) async fn refactor_workspace_edit(env: &Env<'_>, ast: &Arc<Ast>, mut cus: Vec<CuChange>, tracked: Option<RNode>) -> Option<Value> {
     let uri = ast.uri.clone();
     let mut rename = None;
     if let (Some(RNode::New(id)), Some(cu)) = (tracked, cus.first_mut()) {
@@ -208,6 +222,16 @@ async fn refactor_workspace_edit(env: &Env<'_>, ast: &Arc<Ast>, mut cus: Vec<CuC
             let tracked_result = String::from_utf16_lossy(&tracked_tree.apply(&ast.source));
             let offset = tracked_result[..tracked_result.find(&marker)?].encode_utf16().count();
             rename = Some(json!({ "title": "Rename", "command": RENAME_COMMAND, "arguments": [{ "uri": uri, "offset": offset, "length": name.encode_utf16().count() }] }));
+            *cu = CuChange::edits(ast.clone(), tree);
+        }
+    }
+    if let (Some(RNode::Orig(id)), Some(cu)) = (tracked, cus.first_mut()) {
+        // A tracked node of the document (`rewrite.track(node)`): its range in the changed text.
+        let tree = super::edit::cu_tree(env, cu).await.ok()?;
+        if let Some(&(marker, _)) = tree.tracks.iter().find(|(_, n)| *n == RNode::Orig(id)) {
+            let offset = tree.rendered_offset(marker, &ast.source);
+            let length = tree.length(marker).max(0) as usize;
+            rename = Some(json!({ "title": "Rename", "command": RENAME_COMMAND, "arguments": [{ "uri": uri, "offset": offset, "length": length }] }));
             *cu = CuChange::edits(ast.clone(), tree);
         }
     }

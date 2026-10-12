@@ -1,0 +1,218 @@
+[
+  {
+    "containerName": "Test",
+    "kind": 6,
+    "location": {
+      "range": {
+        "end": {
+          "character": 23,
+          "line": 6
+        },
+        "start": {
+          "character": 19,
+          "line": 6
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "getName()"
+  },
+  {
+    "containerName": "Test",
+    "kind": 6,
+    "location": {
+      "range": {
+        "end": {
+          "character": 18,
+          "line": 7
+        },
+        "start": {
+          "character": 16,
+          "line": 7
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "getId()"
+  },
+  {
+    "containerName": "Test",
+    "kind": 6,
+    "location": {
+      "range": {
+        "end": {
+          "character": 23,
+          "line": 6
+        },
+        "start": {
+          "character": 19,
+          "line": 6
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "setName(String)"
+  },
+  {
+    "containerName": "Test",
+    "kind": 6,
+    "location": {
+      "range": {
+        "end": {
+          "character": 18,
+          "line": 7
+        },
+        "start": {
+          "character": 16,
+          "line": 7
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "setId(int)"
+  },
+  {
+    "containerName": "Test",
+    "kind": 6,
+    "location": {
+      "range": {
+        "end": {
+          "character": 5,
+          "line": 4
+        },
+        "start": {
+          "character": 0,
+          "line": 4
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "equals(Object)"
+  },
+  {
+    "containerName": "Test",
+    "kind": 6,
+    "location": {
+      "range": {
+        "end": {
+          "character": 5,
+          "line": 4
+        },
+        "start": {
+          "character": 0,
+          "line": 4
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "canEqual(Object)"
+  },
+  {
+    "containerName": "Test",
+    "kind": 6,
+    "location": {
+      "range": {
+        "end": {
+          "character": 5,
+          "line": 4
+        },
+        "start": {
+          "character": 0,
+          "line": 4
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "hashCode()"
+  },
+  {
+    "containerName": "Test",
+    "kind": 6,
+    "location": {
+      "range": {
+        "end": {
+          "character": 5,
+          "line": 4
+        },
+        "start": {
+          "character": 0,
+          "line": 4
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "toString()"
+  },
+  {
+    "containerName": "Test",
+    "kind": 9,
+    "location": {
+      "range": {
+        "end": {
+          "character": 5,
+          "line": 4
+        },
+        "start": {
+          "character": 0,
+          "line": 4
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "Test()"
+  },
+  {
+    "containerName": "Test",
+    "kind": 8,
+    "location": {
+      "range": {
+        "end": {
+          "character": 23,
+          "line": 6
+        },
+        "start": {
+          "character": 19,
+          "line": 6
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "name"
+  },
+  {
+    "containerName": "Test",
+    "kind": 8,
+    "location": {
+      "range": {
+        "end": {
+          "character": 18,
+          "line": 7
+        },
+        "start": {
+          "character": 16,
+          "line": 7
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "id"
+  },
+  {
+    "containerName": "Test.java",
+    "kind": 5,
+    "location": {
+      "range": {
+        "end": {
+          "character": 17,
+          "line": 5
+        },
+        "start": {
+          "character": 13,
+          "line": 5
+        }
+      },
+      "uri": "Test.java"
+    },
+    "name": "Test"
+  }
+]

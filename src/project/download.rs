@@ -246,3 +246,14 @@ fn record_origin(file: &Path, repo_id: &str) {
     text.push('\n');
     let _ = write_atomically(&path, text.as_bytes());
 }
+
+/// A GET with its own total timeout (`MavenCentralIdentifier`'s search).
+pub fn get_with_timeout(url: &str, timeout: Duration) -> Option<Vec<u8>> {
+    if globally_offline() {
+        return None;
+    }
+    let resp = agent_for(url).get(url).timeout(timeout).call().ok()?;
+    let mut bytes = Vec::new();
+    resp.into_reader().take(16 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}

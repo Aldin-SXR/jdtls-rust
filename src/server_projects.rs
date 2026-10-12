@@ -11,7 +11,7 @@ impl JavaLanguageServer {
     /// `MavenSourceDownloader.discoverSource` for the library of the class
     /// file `uri`: download its sources (waiting up to `MAX_TIME_MILLIS`) and
     /// attach them to the projects using the library.
-    pub(crate) async fn discover_source(&self, uri: &str) {
+    pub(crate) async fn discover_source(&self, uri: &str) -> bool {
         use crate::project::source_discovery as discovery;
         let mut changed = false;
         let mut ws = self.workspace_snapshot();
@@ -36,7 +36,12 @@ impl JavaLanguageServer {
                 let settings = self.current_import_settings().await;
                 let job = tokio::task::spawn_blocking(move || {
                     let resolver = crate::project::maven::Resolver::with_settings(&settings.maven);
-                    let key = discovery::identify_in_local_repository(&jar, &resolver.local_repo)?;
+                    // Identify embedded coordinates first, then verified local-cache copies,
+                    // Maven Central by SHA-1, and the local repository path.
+                    let key = crate::project::maven_identifiers::identify_by_pom_properties(&jar)
+                        .or_else(|| crate::project::maven_identifiers::identify_by_local_checksum(&jar, &resolver.local_repo))
+                        .or_else(|| crate::project::maven_identifiers::identify_by_maven_central(&jar))
+                        .or_else(|| discovery::identify_in_local_repository(&jar, &resolver.local_repo))?;
                     let download = |classifier: &str| {
                         resolver.download_artifact(&key.group, &key.artifact, &key.version, Some(classifier), "jar")
                     };
@@ -62,6 +67,7 @@ impl JavaLanguageServer {
             }
             self.install_workspace(current).await;
         }
+        changed
     }
 
     pub(crate) async fn change_source_path(&self, uri: String, add: bool) -> LspResult<Value> {
@@ -130,7 +136,9 @@ impl JavaLanguageServer {
             self.register_watchers().await;
             self.send_classpath_updates(&previous).await;
         }
-        if self.legacy_diagnostics().await {
+        if crate::features::syntax_server::enabled() {
+            // The syntax server doesn't build projects; the opened document is validated by its lifecycle.
+        } else if self.legacy_diagnostics().await {
             self.request_compile();
         } else {
             self.lifecycle.build(None).await;
@@ -181,9 +189,18 @@ impl JavaLanguageServer {
     /// (`loadInvisibleProject`); a file of an invisible project that is not
     /// on its classpath gets its source root inferred (`inferSourceRoot`).
     pub(crate) async fn on_document_opened(&self, uri: &Url) {
-        // `JDTUtils.getFakeCompilationUnit` creates the default project when
-        // opening a standalone unit. This also covers virtual buffers; only
-        // the metadata is materialized, never the user's source file.
+        if crate::features::syntax_server::enabled() {
+            self.syntax_resolve_unit(uri).await;
+            return;
+        }
+        self.ensure_default_project_for(uri).await;
+        self.on_document_opened_in_project(uri).await;
+    }
+
+    /// `JDTUtils.getFakeCompilationUnit` creates the default project when
+    /// resolving a standalone unit (opening it, or any request resolving it). This also
+    /// covers virtual buffers; only the metadata is materialized, never the user's source file.
+    pub(crate) async fn ensure_default_project_for(&self, uri: &Url) {
         if crate::features::lifecycle::is_java_like(uri)
             && crate::features::lifecycle::classify(&self.workspace_snapshot(), uri)
                 == crate::features::lifecycle::UnitKind::Default
@@ -194,7 +211,13 @@ impl JavaLanguageServer {
             if let Err(error) = ws.ensure_default_project() {
                 tracing::error!("Unable to create default Java project: {error}");
             }
+            if let Err(error) = ws.resolve_compilation_unit(uri) {
+                tracing::warn!(%uri, %error, "cannot link standalone compilation unit");
+            }
         }
+    }
+
+    async fn on_document_opened_in_project(&self, uri: &Url) {
         let Some(path) = crate::project::uri_to_path(uri) else {
             return;
         };
@@ -279,8 +302,8 @@ impl JavaLanguageServer {
                         .any(|i| matches(&invisible::expand_path(i), path))
             });
             if relevant {
-                invisible::update_referenced_libraries(p, &libs);
-                changed = true;
+                // `InvisibleProjectBuildSupport.fileChanged`: `UpdateClasspathJob.updateClasspath`.
+                self.queue_classpath_update(p.root.clone(), libs.clone());
             }
         }
         let touches_libraries = paths.iter().any(|p| {
@@ -377,16 +400,24 @@ impl JavaLanguageServer {
                 .filter(|p| p.kind == ProjectKind::Invisible)
             {
                 invisible::update_referenced_libraries(p, &new.referenced_libraries);
+                // The job's queue merges it with the requests still waiting.
+                self.queue_classpath_update(p.root.clone(), new.referenced_libraries.clone());
                 changed = true;
             }
         }
         if old.null_analysis != new.null_analysis {
             let vm = ws.vm_version.clone();
-            for p in ws.projects.iter_mut() {
+            let roots: Vec<Vec<std::path::PathBuf>> = ws
+                .projects
+                .iter()
+                .map(|p| crate::project::null_analysis::dependency_source_roots(&ws, p))
+                .collect();
+            for (p, roots) in ws.projects.iter_mut().zip(roots) {
                 changed |= crate::project::null_analysis::update_project(
                     p,
                     &new.null_analysis,
                     vm.as_deref(),
+                    &roots,
                 );
             }
         }
@@ -396,6 +427,54 @@ impl JavaLanguageServer {
         if changed {
             ws.finish();
             self.install_workspace(ws).await;
+        }
+        self.on_gradle_settings_changed(old, new).await;
+    }
+
+    /// `GradlePreferenceChangeListener`: a changed Gradle Java home, a changed set of allowed
+    /// wrapper checksums or a toggled language support updates the Gradle projects.
+    async fn on_gradle_settings_changed(&self, old: &ImportSettings, new: &ImportSettings) {
+        let (old, new) = (&old.gradle, &new.gradle);
+        let checksums_changed = old.wrapper_checksums != new.wrapper_checksums;
+        if checksums_changed {
+            crate::project::gradle::checksums::put_sha256(&new.wrapper_checksums);
+        }
+        let java_home_changed = old.java_home != new.java_home;
+        let support_changed = (old.protobuf_support, old.android_support, old.aspectj_support)
+            != (new.protobuf_support, new.android_support, new.aspectj_support)
+            || (old.kotlin_support, old.groovy_support, old.scala_support)
+                != (new.kotlin_support, new.groovy_support, new.scala_support);
+        let ws = self.workspace_snapshot();
+        let gradle_roots: Vec<PathBuf> = ws
+            .projects
+            .iter()
+            .filter(|p| p.has_nature(crate::project::GRADLE_NATURE))
+            .map(crate::project::gradle::build_root)
+            .collect();
+        if gradle_roots.is_empty() {
+            return;
+        }
+        let mut update = java_home_changed || support_changed;
+        if !update && checksums_changed && new.wrapper_enabled {
+            // `updateProject`: a build without a usable wrapper, or one whose wrapper jar is
+            // still not published, is imported again.
+            update = tokio::task::spawn_blocking(move || {
+                gradle_roots.iter().any(|root| {
+                    root.join("gradlew").exists()
+                        && !root.join("gradle/wrapper/gradle-wrapper.properties").exists()
+                        || crate::project::gradle::checksums::WrapperValidator::default()
+                            .check_wrapper(&root.to_string_lossy())
+                            .is_ok_and(|result| !result.is_valid())
+                })
+            })
+            .await
+            .unwrap_or(false);
+        }
+        if update {
+            self.reimport_workspace().await;
+            if !self.legacy_diagnostics().await {
+                self.lifecycle.build(None).await;
+            }
         }
     }
 }
@@ -517,6 +596,64 @@ pub(crate) fn update_digest(path: &Path) -> bool {
 }
 
 impl JavaLanguageServer {
+    /// `GradleProjectImporter.checkWrapperChecksum` for the Gradle builds of the workspace:
+    /// a `gradle-wrapper.jar` that is not a published wrapper (and not explicitly
+    /// disallowed) is reported with a security warning, or with the
+    /// `gradle/checksum/prompt` client command for clients that handle it.
+    pub(crate) fn check_gradle_wrapper_checksums(&self) {
+        let ws = self.workspace_snapshot();
+        let mut roots: Vec<PathBuf> = ws
+            .projects
+            .iter()
+            .filter(|p| p.has_nature(crate::project::GRADLE_NATURE))
+            .map(crate::project::gradle::build_root)
+            .collect();
+        roots.sort();
+        roots.dedup();
+        let prompt = self.client_prefs().ext("gradleChecksumWrapperPromptSupport");
+        for root in roots {
+            if !root.join(crate::project::gradle::checksums::GRADLE_WRAPPER_JAR).exists() {
+                continue;
+            }
+            let client = self.client.clone();
+            tokio::spawn(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::project::gradle::checksums::WrapperValidator::default()
+                        .check_wrapper(&root.to_string_lossy())
+                })
+                .await;
+                let result = match result {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(message)) => {
+                        tracing::error!("{message}");
+                        return;
+                    }
+                    Err(_) => return,
+                };
+                if result.is_valid() || crate::project::gradle::checksums::contains(&result.checksum) {
+                    return;
+                }
+                if prompt {
+                    crate::features::client_connection::send_notification(
+                        &client,
+                        "gradle/checksum/prompt",
+                        vec![json!(result.wrapper_jar), json!(result.checksum)],
+                    )
+                    .await;
+                } else {
+                    let message = format!(
+                        "Security Warning! The gradle wrapper '{}' could be malicious. If you trust it, please add \n`{{\"sha256\": \"{}\",\n\"allowed\": true}}`\n to the `java.imports.gradle.wrapper.checksums` preference.",
+                        result.wrapper_jar, result.checksum
+                    );
+                    client.show_message(MessageType::ERROR, message).await;
+                }
+            });
+        }
+    }
+
+}
+
+impl JavaLanguageServer {
     /// Record the digests of every imported build file (the importers do it
     /// for the build files they import).
     pub(crate) fn record_build_file_digests(&self) {
@@ -562,6 +699,9 @@ impl JavaLanguageServer {
                 .unwrap_or("interactive")
                 .to_owned()
         };
+        if status != "automatic" && crate::project::BuildSupport::of(&project) == crate::project::BuildSupport::Maven {
+            self.refresh_maven_classpath(&project.name).await;
+        }
         match status.as_str() {
             "automatic" => {
                 self.update_projects(&[project.name.clone()]).await;
@@ -590,6 +730,38 @@ impl JavaLanguageServer {
         true
     }
 
+    /// m2e's `ProjectRegistryRefreshJob` after a changed `pom.xml`: the Maven
+    /// classpath container and the markers of the resolution are refreshed,
+    /// the rest of the project configuration waits for the project update.
+    async fn refresh_maven_classpath(&self, name: &str) {
+        let _guard = self.import_lock.lock().await;
+        let roots = self.roots.read().await.clone();
+        let settings = self.current_import_settings().await;
+        let before = self.workspace_snapshot();
+        let previous = before.clone();
+        let Ok(fresh) = tokio::task::spawn_blocking(move || {
+            crate::project::Workspace::import_with_previous(&roots, &settings, Some(&previous))
+        })
+        .await
+        else {
+            return;
+        };
+        let mut ws = before;
+        let (Some(new), Some(p)) = (fresh.project(name), ws.projects.iter_mut().find(|p| p.name == name)) else {
+            return;
+        };
+        for entry in p.classpath.iter_mut().filter(|e| e.kind == crate::project::EntryKind::Container && e.path == crate::project::MAVEN_CONTAINER) {
+            if let Some(updated) = new.classpath.iter().find(|e| e.kind == entry.kind && e.path == entry.path) {
+                *entry = updated.clone();
+            }
+        }
+        p.markers.retain(|m| m.derived || m.message == BUILD_FILE_CHANGED);
+        p.markers.extend(new.markers.iter().filter(|m| !m.derived && m.message != BUILD_FILE_CHANGED).cloned());
+        p.derive_views();
+        ws.finish();
+        self.install_workspace(ws).await;
+    }
+
     async fn append_build_file_marker(&self, project: &str, path: &Path) {
         let mut ws = self.workspace_snapshot();
         let Some(p) = ws.projects.iter_mut().find(|p| p.name == project) else {
@@ -614,7 +786,19 @@ impl JavaLanguageServer {
         self.send_projects_status("Message", "Updating project configurations...")
             .await;
         let before = self.workspace_snapshot();
-        self.reimport_workspace().await;
+        let mut updated = Vec::new();
+        for name in names {
+            if let Some(project) = before.project(name) {
+                let collected = if project.kind == crate::project::ProjectKind::Maven {
+                    crate::project::maven::collect_projects(&before, project)
+                } else { vec![name.clone()] };
+                for name in collected {
+                    if !updated.contains(&name) { updated.push(name); }
+                }
+            }
+        }
+        let names = &updated;
+        self.reimport_projects(Some(names)).await;
         let mut ws = self.workspace_snapshot();
         for p in ws.projects.iter_mut() {
             let updated = names.contains(&p.name);
@@ -640,7 +824,10 @@ impl JavaLanguageServer {
                 }
             }
         }
+        self.lifecycle.forget_project_markers(names);
+        let projects = ws.projects.iter().map(|project| project.name.clone()).collect::<Vec<_>>();
         self.install_workspace(ws).await;
+        self.lifecycle.publish_project_markers(&projects).await;
         self.report_projects_status().await;
     }
 
@@ -853,6 +1040,7 @@ pub(crate) enum EventType {
     ClasspathUpdated = 100,
     ProjectsImported = 200,
     ProjectsDeleted = 210,
+    SourceInvalidated = 500,
 }
 
 pub(crate) const PROJECTS_IMPORTED: u64 = EventType::ProjectsImported as u64;

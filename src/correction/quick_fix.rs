@@ -127,6 +127,11 @@ async fn process(env: &Env<'_>, req: &Request<'_>, problem: &ProblemLocation, pr
         | p::IndirectAccessToStaticField
         | p::IndirectAccessToStaticMethod => super::local_corrections::correct_access_to_static(env, ctx, problem, proposals).await,
         p::StaticMethodRequested | p::NonStaticFieldFromStaticInvocation | p::InstanceMethodDuringConstructorInvocation | p::InstanceFieldDuringConstructorInvocation => {
+            if matches!(id, p::StaticMethodRequested | p::NonStaticFieldFromStaticInvocation) {
+                super::local_corrections::static_reference::object_reference(env, ctx, problem, proposals).await;
+                super::local_corrections::static_reference::variable_reference(env, ctx, problem, proposals).await;
+                super::local_corrections::static_reference::new_object(env, ctx, problem, proposals).await;
+            }
             super::modifier_corrections::non_accessible_reference(env, ctx, problem, proposals, super::modifier_corrections::TO_STATIC, super::relevance::CHANGE_MODIFIER_TO_STATIC).await
         }
         p::NonBlankFinalLocalAssignment
@@ -179,11 +184,24 @@ async fn process(env: &Env<'_>, req: &Request<'_>, problem: &ProblemLocation, pr
         | p::IllegalVisibilityModifierForInterfaceMemberType
         | p::UnexpectedStaticModifierForMethod
         | p::IllegalModifierForInterfaceMethod18 => super::modifier_corrections::remove_invalid_modifiers(ctx, problem, proposals, super::relevance::REMOVE_INVALID_MODIFIERS),
+        p::UninitializedBlankFinalField => super::local_corrections::initialize_final_field_proposals(env, ctx, problem, proposals).await,
+        p::MissingValueForAnnotationMember => {
+            let options = env.options(&ctx.ast.uri).await;
+            super::local_corrections::missing_annotation_attributes_proposals(ctx, &options, problem, proposals)
+        }
+        p::MissingEnumConstantCase | p::MissingEnumDefaultCase | p::SwitchExpressionsYieldMissingEnumConstantCase => super::local_corrections::missing_enum_constant_case_proposals(ctx, problem, proposals),
+        p::MissingDefaultCase => super::local_corrections::missing_default_case_proposal(ctx, problem, proposals),
+        p::MissingEnumConstantCaseDespiteDefault => {
+            super::local_corrections::missing_enum_constant_case_proposals(ctx, problem, proposals);
+            super::local_corrections::cases_omitted_proposals(ctx, problem, proposals);
+        }
         p::EnhancedSwitchMissingDefault | p::SwitchExpressionsYieldMissingDefaultCase => super::modifier_corrections::permitted_types(env, ctx, problem, proposals).await,
         p::OverridingDeprecatedMethod
         | p::OverridingDeprecatedSinceVersionMethod
         | p::OverridingTerminallyDeprecatedMethod
         | p::OverridingTerminallyDeprecatedSinceVersionMethod => super::modifier_corrections::overriding_deprecated_method(ctx, problem, proposals),
+        p::UsingDeprecatedField => super::deprecated_field::proposals(env, ctx, problem, proposals).await,
+        p::UsingDeprecatedMethod => super::deprecated_method::proposals(env, ctx, problem, proposals).await,
         p::MethodMustOverride | p::MethodMustOverrideOrImplement => super::modifier_corrections::remove_override_annotation(env, ctx, problem, proposals).await,
         p::OuterLocalMustBeEffectivelyFinal => super::modifier_corrections::make_final(ctx, problem, proposals, super::relevance::CHANGE_MODIFIER_TO_FINAL),
         p::MissingSynchronizedModifierInInheritedMethod => super::modifier_corrections::add_method_modifier(
@@ -204,6 +222,7 @@ async fn process(env: &Env<'_>, req: &Request<'_>, problem: &ProblemLocation, pr
         p::UnnecessaryCast => super::local_corrections::unnecessary_cast(ctx, problem, proposals),
         p::UnqualifiedFieldAccess => {
             super::getter_setter::add_getter_setter_proposal(env, ctx, problem, proposals, super::relevance::GETTER_SETTER_UNQUALIFIED_FIELD_ACCESS).await;
+            super::local_corrections::statements::unqualified_field_access(env, ctx, problem, proposals).await;
         }
         p::CodeCannotBeReached | p::DeadCode => super::local_corrections::unreachable_code(env, ctx, problem, proposals).await,
         p::MissingSerialVersion => super::serial_version::serial_version_proposals(ctx, problem, proposals),
@@ -214,11 +233,14 @@ async fn process(env: &Env<'_>, req: &Request<'_>, problem: &ProblemLocation, pr
         p::AbstractMethodMustBeImplemented | p::EnumConstantMustImplementAbstractMethod => super::unimplemented::proposals(ctx, problem, proposals),
         p::UndefinedMethod => super::unresolved_elements::method_proposals(env, ctx, problem, false, proposals).await,
         p::UndefinedConstructor => super::unresolved_elements::constructor_proposals(env, ctx, problem, proposals).await,
+        p::UnhandledExceptionInDefaultConstructor | p::UndefinedConstructorInDefaultConstructor | p::NotVisibleConstructorInDefaultConstructor => {
+            super::unresolved_elements::constructor_from_superclass_proposals(env, ctx, problem, proposals).await
+        }
         p::UndefinedAnnotationMember => super::unresolved_elements::annotation_member_proposals(env, ctx, problem, proposals).await,
         p::ParameterMismatch => super::unresolved_elements::method_proposals(env, ctx, problem, true, proposals).await,
         p::NoMessageSendOnArrayType => super::unresolved_elements::array_access_proposals(ctx, problem, proposals),
         p::UndefinedField | p::UndefinedName | p::UnresolvedVariable => super::unresolved_elements::variable_proposals(env, ctx, problem, proposals).await,
-        p::UndefinedType | p::JavadocUndefinedType => super::unresolved_elements::type_proposals(env, ctx, problem, proposals).await,
+        p::UndefinedType | p::JavadocUndefinedType | p::VarIsNotAllowedHere => super::unresolved_elements::type_proposals(env, ctx, problem, proposals).await,
         p::AmbiguousType | p::JavadocAmbiguousType => super::unresolved_elements::ambiguous_type_proposals(env, ctx, problem, proposals).await,
         p::TypeMismatch | p::ReturnTypeMismatch => super::type_mismatch::type_mismatch(env, ctx, problem, proposals).await,
         p::IncompatibleTypesInForeach => super::type_mismatch::type_mismatch_in_for_each(env, ctx, problem, proposals).await,
@@ -229,7 +251,11 @@ async fn process(env: &Env<'_>, req: &Request<'_>, problem: &ProblemLocation, pr
         p::MethodReturnsVoid => super::return_type::method_returns_void(env, ctx, problem, proposals).await,
         p::MissingReturnType => super::return_type::missing_return_type(env, ctx, problem, proposals).await,
         p::ShouldReturnValue | p::ShouldReturnValueHintMissingDefault => super::return_type::missing_return_statement(ctx, problem, proposals),
-        p::SwitchExpressionsReturnWithinSwitchExpression => super::return_type::replace_return_with_yield(ctx, problem, proposals),
+        p::SwitchExpressionsReturnWithinSwitchExpression => {
+            super::return_type::replace_return_with_yield(ctx, problem, proposals);
+            // `QuickFixProcessor` falls through to the try-with-resources proposals.
+            super::local_corrections::resource_proposals(env, ctx, problem, proposals).await
+        }
         p::JavadocMissing => {
             if let Some(node) = problem.covering_node(ctx.ast()) {
                 super::javadoc_tags::missing_javadoc_comment_proposals(env, ctx, node, super::kind::QUICK_FIX, proposals).await;
@@ -244,7 +270,24 @@ async fn process(env: &Env<'_>, req: &Request<'_>, problem: &ProblemLocation, pr
         | p::JavadocUnexpectedTag
         | p::JavadocInvalidTag => super::javadoc_tags::remove_javadoc_tag_proposals(ctx, problem, proposals),
         p::JavadocInvalidMemberTypeQualification => super::javadoc_tags::invalid_qualification_proposals(ctx, problem, proposals),
-        p::UnsafeTypeConversion | p::RawTypeReference | p::UnsafeRawMethodInvocation | p::UnsafeElementTypeConversion => super::infer_type_arguments::raw_type_reference_proposals(env, ctx, problem, proposals).await,
+        p::UnsafeTypeConversion | p::RawTypeReference | p::UnsafeRawMethodInvocation | p::UnsafeElementTypeConversion => {
+            if id != p::UnsafeElementTypeConversion {
+                super::local_corrections::statements::deprecated_fields_to_methods(env, ctx, problem, proposals).await;
+            }
+            super::infer_type_arguments::raw_type_reference_proposals(env, ctx, problem, proposals).await
+        }
+        p::UninitializedLocalVariable | p::UninitializedLocalVariableHintMissingDefault => super::local_corrections::statements::uninitialized_local_variable(ctx, problem, proposals),
+        p::UnnecessaryInstanceof => super::local_corrections::statements::unnecessary_instanceof(ctx, problem, proposals),
+        p::UnnecessaryElse => super::local_corrections::statements::unnecessary_else(ctx, problem, proposals),
+        p::SuperclassMustBeAClass => super::local_corrections::statements::interface_extends_class(ctx, problem, proposals),
+        p::AssignmentHasNoEffect => super::local_corrections::statements::assignment_has_no_effect(ctx, problem, proposals),
+        p::UnhandledWarningToken => super::suppress_warnings::unknown_suppress_warning_proposals(ctx, problem, proposals),
+        p::ProblemNotAnalysed | p::UnusedWarningToken => super::suppress_warnings::remove_unused_suppress_warning_proposals(ctx, problem, proposals),
+        p::RedundantSpecificationOfTypeArguments => super::local_corrections::statements::remove_redundant_type_arguments(ctx, problem, proposals),
+        p::FallthroughCase | p::IllegalFallthroughToPattern => super::local_corrections::statements::fall_through(ctx, problem, proposals),
+        p::IllegalTotalPatternWithDefault => super::local_corrections::statements::remove_default_case(ctx, problem, proposals),
+        p::IllegalQualifiedEnumConstantLabel => super::local_corrections::statements::illegal_qualified_enum_constant_label(ctx, problem, proposals),
+        p::DuplicateInheritedDefaultMethods | p::InheritedDefaultMethodConflictsWithOtherInherited => super::local_corrections::statements::override_default_method(ctx, problem, proposals),
         p::IllegalReturnNullityRedefinition | p::IllegalDefinitionToNonNullParameter | p::IllegalRedefinitionToNonNullParameter => {
             let is_arg_problem = id != p::IllegalReturnNullityRedefinition;
             null::null_annotation_in_signature_proposal(env, ctx, problem, proposals, null::ChangeKind::Local, is_arg_problem).await;

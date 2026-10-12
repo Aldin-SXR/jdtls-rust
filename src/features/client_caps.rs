@@ -209,6 +209,11 @@ impl ClientPreferences {
         }
     }
 
+    /// `ClientPreferences.isWorkspaceSnippetEditSupported`.
+    pub fn is_workspace_snippet_edit_supported(&self) -> bool {
+        self.extended_flag("snippetEditSupport")
+    }
+
     pub fn is_class_file_content_supported(&self) -> bool {
         self.extended_flag("classFileContentsSupport")
     }
@@ -364,6 +369,21 @@ pub fn supported_code_action_kind(kind: &str) -> bool {
 /// `ClientPreferences.isResolveCodeActionSupported`.
 pub fn resolve_code_action() -> bool {
     with(ClientPreferences::is_resolve_code_action_supported)
+}
+
+/// `ClientPreferences.isWorkspaceSnippetEditSupported`.
+pub fn workspace_snippet_edit() -> bool {
+    crate::features::preferences::extended_capability("snippetEditSupport")
+}
+
+/// `ClientPreferences.isCodeLensRefreshSupported`.
+pub fn code_lens_refresh() -> bool {
+    with(ClientPreferences::is_code_lens_refresh_supported)
+}
+
+/// `ClientPreferences.isChangeAnnotationSupport`.
+pub fn change_annotations() -> bool {
+    with(ClientPreferences::is_change_annotation_support)
 }
 
 /// `ClientPreferences.isResourceOperationSupported`.

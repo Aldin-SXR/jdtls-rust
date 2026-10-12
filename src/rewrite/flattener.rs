@@ -12,6 +12,8 @@ pub enum MarkerData {
     Copy(usize),
     /// String placeholder code.
     Str(String),
+    /// A node tracked with `ASTRewrite.track` (index of the new node).
+    Track(u32),
 }
 
 /// `ASTRewriteFormatter.NodeMarker`: a position in the flattened string.
@@ -110,7 +112,8 @@ impl<'r> Flattener<'r> {
             Some(c) => self.accept(c),
             None => {
                 let text = match prop {
-                    "type" if self.rw.kind(n) == NodeKind::ClassInstanceCreation => "MISSING",
+                    // `ParameterizedType.getType()` creates a `SimpleType` (with the name "MISSING").
+                    "type" if matches!(self.rw.kind(n), NodeKind::ClassInstanceCreation | NodeKind::ParameterizedType) => "MISSING",
                     "type" | "returnType2" | "elementType" | "rightOperand" if self.rw.kind(n) != NodeKind::InfixExpression => "int",
                     "body" | "finally" | "thenStatement" => "{}",
                     "expression" if self.rw.kind(n) == NodeKind::ExpressionStatement => "MISSING()",
@@ -160,13 +163,22 @@ impl<'r> Flattener<'r> {
 
     /// `node.accept(flattener)` with `ExtendedFlattener.preVisit/postVisit`.
     pub fn accept(&mut self, n: RNode) {
+        // `ExtendedFlattener.preVisit2`: the tracked-node marker comes before the placeholder one.
+        let track = match n {
+            RNode::New(i) if self.extended && self.rw.is_tracked_new(i) => Some(MarkerData::Track(i)),
+            _ => None,
+        };
         let marker = if self.extended { self.placeholder_data(n) } else { None };
-        let marker_index = marker.map(|data| {
-            self.markers.push(NodeMarker { offset: self.result.len() as i32, length: 0, data });
-            self.markers.len() - 1
-        });
+        let marker_indexes: Vec<usize> = track
+            .into_iter()
+            .chain(marker)
+            .map(|data| {
+                self.markers.push(NodeMarker { offset: self.result.len() as i32, length: 0, data });
+                self.markers.len() - 1
+            })
+            .collect();
         self.visit(n);
-        if let Some(i) = marker_index {
+        for i in marker_indexes {
             self.markers[i].length = self.result.len() as i32 - self.markers[i].offset;
         }
     }
@@ -975,6 +987,10 @@ impl<'r> Flattener<'r> {
                         self.push(" ");
                     }
                     self.accept(e);
+                } else if !implicit {
+                    // `YieldStatement.getExpression()` creates a `SimpleName` on first access
+                    // (a placeholder statement has no expression), whose identifier is "MISSING".
+                    self.push(" MISSING");
                 }
                 self.push(";");
             }

@@ -43,7 +43,7 @@ def upstream_classes():
 
 
 def count(text):
-    return len(re.findall(r"#\[test\]", text)), len(re.findall(r"#\[ignore", text))
+    return len(re.findall(r"#\[(?:tokio::)?test\]", text)), len(re.findall(r"#\[ignore", text))
 
 
 def unit_modules():
@@ -52,7 +52,7 @@ def unit_modules():
     for f in glob.glob(os.path.join(ROOT, "src/**/*.rs"), recursive=True):
         lines = open(f, encoding="utf-8").read().split("\n")
         for i, line in enumerate(lines):
-            m = re.match(r"^(\s*)mod (\w+_test) \{", line)
+            m = re.match(r"^(\s*)mod (\w+) \{", line)
             if not m:
                 continue
             indent = m.group(1)
@@ -91,11 +91,11 @@ def main():
         rows.append((cls, n, ported, ported - ignored, ignored))
     total = sum(r[1] for r in rows)
     ported = sum(r[2] for r in rows)
-    passing = sum(r[3] for r in rows)
+    enabled = sum(r[3] for r in rows)
     ignored = sum(r[4] for r in rows)
     show_all = "--all" in sys.argv
     if "--markdown" in sys.argv:
-        print("| Upstream class | Upstream | Ported | Passing | Ignored |\n|---|---:|---:|---:|---:|")
+        print("| Upstream class | Upstream | Ported | Enabled | Ignored |\n|---|---:|---:|---:|---:|")
         for r in rows:
             if show_all or r[2]:
                 print(f"| {r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]} |")
@@ -105,7 +105,7 @@ def main():
                 print(f"{r[1] - r[2]:5d} missing  {r[1]:4d} upstream  {r[2]:4d} ported  {r[4]:3d} ignored  {r[0]}")
     pct = lambda x: f"{100 * x / total:.1f}%"
     print(f"\nclasses {len(rows)}  upstream {total}  ported {ported} ({pct(ported)})  "
-          f"passing {passing} ({pct(passing)})  ignored {ignored}  not ported {total - ported} ({pct(total - ported)})")
+          f"enabled {enabled} ({pct(enabled)})  ignored {ignored}  not ported {total - ported} ({pct(total - ported)})")
     areas = {}
     for cls, n, p, ok, _ in rows:
         a = cls.split("/")[0] if "/" in cls else "(root)"
@@ -115,7 +115,8 @@ def main():
         x[0] += n
         x[1] += p
         x[2] += ok
-    print("\n| Area | Upstream | Ported | Passing | Passing % |\n|---|---:|---:|---:|---:|")
+    print("\nEnabled counts indicate tests without #[ignore], not test-run results.")
+    print("\n| Area | Upstream | Ported | Enabled | Enabled % |\n|---|---:|---:|---:|---:|")
     for a, (n, p, ok) in sorted(areas.items(), key=lambda kv: -kv[1][0]):
         print(f"| {a} | {n} | {p} | {ok} | {100 * ok // n}% |")
 

@@ -601,3 +601,29 @@ pub fn convert_pattern_instanceof_if_stmt_to_switch(ctx: &Context, options: &Opt
     let label = messages::fix("PatternInstanceof_convert_if_to_switch");
     out.push(Proposal::new(label, kind::QUICK_ASSIST, relevance::CONVERT_PATTERN_INSTANCEOF_TO_SWITCH, Change::Cu(vec![CuChange::rewrite(rw).with_imports(imports)])));
 }
+
+/// `PatternInstanceofToSwitchFixCore.createCleanUp`: the `SwitchStatementsFinder`
+/// over the whole unit, all operations in one change.
+pub fn cleanup_rewrite(ast: &std::sync::Arc<crate::semantic_ast::Ast>, options: &Options) -> Option<(ASTRewrite, ImportRewrite)> {
+    if !compliance_at_least(options, "21") {
+        return None;
+    }
+    let mut finder = Finder { options, ifs_processed: HashSet::new(), result: Vec::new() };
+    finder.walk(ast.root());
+    if finder.result.is_empty() {
+        return None;
+    }
+    let mut rw = ASTRewrite::new(ast.clone());
+    let mut imports = ImportRewrite::create_for_corrections(ast.clone(), options);
+    for op in &finder.result {
+        let backup = rw.clone();
+        let done = match op {
+            Operation::Statement { .. } => apply_statement_operation(&mut rw, &mut imports, op),
+            Operation::Expression { .. } => apply_expression_operation(&mut rw, &mut imports, op),
+        };
+        if done.is_none() {
+            rw = backup;
+        }
+    }
+    Some((rw, imports))
+}

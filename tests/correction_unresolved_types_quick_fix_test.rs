@@ -66,7 +66,7 @@ fn test_type_in_method_return_type() {
 }
 
 #[test]
-#[ignore = "@Disabled upstream: Created class doesn't extend Exception."]
+#[ignore = "@Disabled upstream; forced jdt.ls 1.58.0 still creates a class without extends Exception."]
 fn test_type_in_exception_type() {
     let (mut t, root) = setup();
     let cu = t.ws.create_cu(&root, "src", "test1", "E.java", "package test1;\npublic class E {\n    void foo() throws IOExcpetion {\n    }\n}\n");
@@ -170,7 +170,7 @@ fn test_inner_type() {
 }
 
 #[test]
-#[ignore = "@Disabled upstream: Created class doesn't extend Exception."]
+#[ignore = "@Disabled upstream; forced jdt.ls 1.58.0 still creates a class without extends Exception."]
 fn test_type_in_catch_block() {
     let (mut t, root) = setup();
     let cu = t.ws.create_cu(&root, "src", "test1", "E.java", "package test1;\npublic class E {\n    void foo() {\n        try {\n        } catch (XXX x) {\n        }\n    }\n}\n");
@@ -228,7 +228,6 @@ fn test_type_in_super_interface() {
 }
 
 #[test]
-#[ignore = "needs NewCUProposal (Create class/interface/enum/annotation) in Rust: not ported yet"]
 fn test_type_in_annotation() {
     let (mut t, root) = setup();
     let cu = t.ws.create_cu(&root, "src", "test1", "E.java", &lines(&["package test1;\n", "@Xyz\n", "public interface E {\n", "}\n"]));
@@ -237,7 +236,6 @@ fn test_type_in_annotation() {
 }
 
 #[test]
-#[ignore = "needs NewCUProposal (Create class/interface/enum/annotation) in Rust: not ported yet"]
 fn test_type_in_annotation_bug153881() {
     let (mut t, root) = setup();
     let cu = t.ws.create_cu(&root, "src", "a", "SomeClass.java", &lines(&["package a;\n", "public class SomeClass {\n", "        @scratch.Unimportant void foo() {}\n", "}\n"]));
@@ -433,43 +431,36 @@ fn ambiguity_test(ifc: bool, is_exception: bool, body: &[&str]) {
 }
 
 #[test]
-#[ignore = "needs UnresolvedElementsSubProcessor.getAmbiguousTypeReferenceProposals (AmbiguousType 'Explicitly import') in Rust: not ported yet"]
 fn test_ambiguous_type_in_super_class() {
     ambiguity_test(false, false, &["public class E extends A {\n", "    B b;\n", "    C c;\n", "}\n"]);
 }
 
 #[test]
-#[ignore = "needs UnresolvedElementsSubProcessor.getAmbiguousTypeReferenceProposals (AmbiguousType 'Explicitly import') in Rust: not ported yet"]
 fn test_ambiguous_type_in_interface() {
     ambiguity_test(true, false, &["public class E implements A {\n", "    B b;\n", "    C c;\n", "}\n"]);
 }
 
 #[test]
-#[ignore = "needs UnresolvedElementsSubProcessor.getAmbiguousTypeReferenceProposals (AmbiguousType 'Explicitly import') in Rust: not ported yet"]
 fn test_ambiguous_type_in_field() {
     ambiguity_test(true, false, &["public class E {\n", "    A a;\n", "    B b;\n", "    C c;\n", "}\n"]);
 }
 
 #[test]
-#[ignore = "needs UnresolvedElementsSubProcessor.getAmbiguousTypeReferenceProposals (AmbiguousType 'Explicitly import') in Rust: not ported yet"]
 fn test_ambiguous_type_in_argument() {
     ambiguity_test(true, false, &["public class E {\n", "    B b;\n", "    C c;\n", "    public void foo(A a) {", "    }\n", "}\n"]);
 }
 
 #[test]
-#[ignore = "needs UnresolvedElementsSubProcessor.getAmbiguousTypeReferenceProposals (AmbiguousType 'Explicitly import') in Rust: not ported yet"]
 fn test_ambiguous_type_in_return_type() {
     ambiguity_test(false, false, &["public class E {\n", "    B b;\n", "    C c;\n", "    public A foo() {", "        return null;\n", "    }\n", "}\n"]);
 }
 
 #[test]
-#[ignore = "needs UnresolvedElementsSubProcessor.getAmbiguousTypeReferenceProposals (AmbiguousType 'Explicitly import') in Rust: not ported yet"]
 fn test_ambiguous_type_in_exception_type() {
     ambiguity_test(false, true, &["public class E {\n", "    B b;\n", "    C c;\n", "    public void foo() throws A {", "    }\n", "}\n"]);
 }
 
 #[test]
-#[ignore = "needs UnresolvedElementsSubProcessor.getAmbiguousTypeReferenceProposals (AmbiguousType 'Explicitly import') in Rust: not ported yet"]
 fn test_ambiguous_type_in_catch_block() {
     ambiguity_test(false, true, &["public class E {\n", "    B b;\n", "    C c;\n", "    public void foo() {", "        try {\n", "        } catch (A e) {\n", "        }\n", "    }\n", "}\n"]);
 }
@@ -542,7 +533,6 @@ fn test_dont_import_test_classes_in_main_code() {
 }
 
 #[test]
-#[ignore = "needs NewCUProposal (Create class/interface/enum/annotation) in Rust: not ported yet (oracle differs too: it indents the added method with spaces)"]
 fn test_type_in_sealed_type_declaration() {
     let (mut t, root) = setup();
     let mut options17 = BTreeMap::new();
@@ -578,9 +568,9 @@ fn test_type_in_sealed_type_declaration() {
 }
 
 #[test]
-#[ignore = "needs AddImportCorrectionProposal + QuickFixProcessor.addAddAllMissingImportsProposal in Rust: not ported yet (also fails on the oracle: no 'Add all missing imports' quick fix offered)"]
 fn test_add_all_missing_imports() {
     let (mut t, root) = setup();
+    t.ws.use_upstream_test_jdk("TestProject");
     let cu = t.ws.create_cu(&root, "src", "pack", "E.java", &lines(&["package test1;\n", "\n", "public class E {\n", "    Vector vec;\n", "    List<String> b;\n", "}\n"]));
     // assert quick fix exists
     t.assert_code_action_exists(&cu, "Add all missing imports");
@@ -598,7 +588,6 @@ fn test_add_all_missing_imports() {
 }
 
 #[test]
-#[ignore = "needs AddImportCorrectionProposal + QuickFixProcessor.addAddAllMissingImportsProposal in Rust: not ported yet"]
 fn test_multiple_add_all_missing_imports() {
     let (mut t, root) = setup();
     let cu = t.ws.create_cu(&root, "src", "pack", "E.java", &lines(&["package test1;\n", "\n", "public class E {\n", "    @Retention(RetentionPolicy.RUNTIME)\n", "    private void test() {\n", "    }\n", "}\n"]));

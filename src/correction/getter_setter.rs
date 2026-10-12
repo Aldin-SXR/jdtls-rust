@@ -298,7 +298,9 @@ async fn self_encapsulate_proposal(env: &Env<'_>, ast: &Arc<Ast>, variable: Bind
     }
     let owner = crate::correction::modifier_corrections::Units::load(env, &ast.uri).await.find(ast, declaring)?;
     let label = messages::format(messages::correction("GetterSetterCorrectionSubProcessor_creategetterunsingencapsulatefield_description"), &[field.name()]);
-    let generate_javadoc = crate::features::preferences::get_bool("java.codeGeneration.generateComments").unwrap_or(false);
+    // `PreferenceManager` defaults `StubUtility.CODEGEN_ADD_COMMENTS` to false and never maps
+    // `java.codeGeneration.generateComments` onto it, so this refactoring generates no comments.
+    let generate_javadoc = false;
     let change = sef::SelfEncapsulateField { ast: ast.clone(), owner_uri: owner, field_key: field.key().to_owned(), generate_javadoc };
     Some(Proposal::new(label, kind::REFACTOR, relevance, Change::Lazy(Box::new(change))))
 }

@@ -334,6 +334,9 @@ mod jls_fs_utils_test {
     #[test]
     fn test_excluded() {
         let _guard = guard();
+        // `JDTLSFilesystemActivator` installs the default patterns at startup. Other tests in this
+        // process may have replaced the global ones, so install them again.
+        set_resource_patterns(Some(ResourceFilters::jdtls_default()));
         let path = Path::new("/project/node_modules");
         assert!(is_excluded(path));
     }

@@ -245,7 +245,7 @@ final class TypeIndex {
                     for (Path mod : (Iterable<Path>) mods::iterator) {
                         String modName = mod.getFileName().toString().replace("/", "");
                         Set<String> pk = exported.getOrDefault(modName, Collections.emptySet());
-                        if (allPackages && !rootModules.contains(modName)) continue;
+                        boolean nonRoot = allPackages && !rootModules.contains(modName);
                         try (Stream<Path> files = Files.walk(mod)) {
                             for (Path p : (Iterable<Path>) files::iterator) {
                                 String s = p.toString();
@@ -255,6 +255,7 @@ final class TypeIndex {
                                 String bin = rel.substring(0, rel.length() - 6);
                                 int slash = bin.lastIndexOf('/');
                                 String pkg = slash < 0 ? "" : bin.substring(0, slash).replace('/', '.');
+                                if (nonRoot && bin.indexOf('$') < 0) continue;
                                 if (!allPackages && !pk.contains(pkg)) continue;
                                 root.binaryNames.add(bin);
                                 root.packages.add(pkg);
@@ -387,10 +388,11 @@ final class TypeIndex {
     // ── Per-request view ─────────────────────────────────────────────────────
 
     final List<BinaryRoot> binaryRoots = new ArrayList<>();
-    final List<TypeInfo> sourceTypes = new ArrayList<>();
-    final Set<String> sourcePackages = new HashSet<>();
+    /** The source types outside the unit being completed, in file order. Not changed after construction. */
+    final List<TypeInfo> sourceTypes;
+    final Set<String> sourcePackages;
     /** FQN (dotted, member types with '.') → source URI of the defining file. */
-    final Map<String, String> sourceTypeUris = new HashMap<>();
+    final Map<String, String> sourceTypeUris;
 
     TypeIndex(Map<String, String> files, Set<String> testUris, List<String> classpath, String sourceLevel, String skipUri,
             boolean excludeTestCode) {
@@ -398,15 +400,84 @@ final class TypeIndex {
             binaryRoots.add(RuntimeImage.isImage(cp) ? jrt(cp, BridgeOptions.version(sourceLevel).startsWith("1.")) : root(cp));
         }
         if (BridgeOptions.includeRunningVM()) binaryRoots.add(jrt(BridgeOptions.version(sourceLevel).startsWith("1.")));
-        for (Map.Entry<String, String> f : files.entrySet()) {
-            String uri = f.getKey();
-            boolean isTest = testUris.contains(uri);
-            if (excludeTestCode && isTest) continue;
-            SourceEntry e = source(uri, f.getValue(), isTest, sourceLevel);
-            addPackageAndParents(sourcePackages, e.packageName);
-            for (TypeInfo t : e.types) {
-                if (t.enclosingNames.length == 0) sourceTypeUris.putIfAbsent(t.qualifiedName(), uri);
-                if (!uri.equals(skipUri)) sourceTypes.add(t);
+        SourceView view = SourceView.of(files, testUris, sourceLevel, skipUri, excludeTestCode);
+        this.sourceTypes = view.types;
+        this.sourcePackages = view.packages;
+        this.sourceTypeUris = view.uris;
+    }
+
+    /**
+     * The source types of a request. Listing them visits every file; a request that
+     * follows an edit of the unit being completed finds the same list (that unit's
+     * types are not in it) as long as the unit declares the same package and
+     * top-level types, so the list of the earlier revision is kept.
+     */
+    private static final class SourceView {
+        final List<TypeInfo> types = new ArrayList<>();
+        final Set<String> packages = new HashSet<>();
+        final Map<String, String> uris = new HashMap<>();
+        /**
+         * The revision listed, and what the skipped unit declared in it. Read and
+         * replaced without the shape's monitor: a completion does not wait for a
+         * request that holds it while resolving a DOM.
+         */
+        volatile SourceSet revision;
+        String skippedDeclarations;
+
+        static SourceView of(Map<String, String> files, Set<String> testUris, String sourceLevel, String skipUri,
+                boolean excludeTestCode) {
+            if (!(files instanceof SourceSet set) || ResolvedUnits.DISABLED) {
+                return new SourceView(files, testUris, sourceLevel, skipUri, excludeTestCode);
+            }
+            Object key = List.of("type-index", Set.copyOf(testUris), String.valueOf(sourceLevel), String.valueOf(skipUri),
+                    excludeTestCode, BridgeOptions.shared(sourceLevel));
+            SourceView known = set.shape().get(key);
+            if (known != null) {
+                SourceSet listed = known.revision;
+                if (listed == set) return known;
+                Set<String> changed = set.difference(listed);
+                if (changed != null && skipUri != null && changed.stream().allMatch(skipUri::equals)
+                        && java.util.Objects.equals(known.skippedDeclarations,
+                                declarations(set, testUris, sourceLevel, skipUri, excludeTestCode))) {
+                    // Later revisions are compared with this one.
+                    known.revision = set;
+                    return known;
+                }
+            }
+            SourceView view = new SourceView(files, testUris, sourceLevel, skipUri, excludeTestCode);
+            view.revision = set;
+            view.skippedDeclarations = declarations(set, testUris, sourceLevel, skipUri, excludeTestCode);
+            set.shape().put(key, view);
+            return view;
+        }
+
+        /** What the skipped unit contributes to the view: its package and top-level types. */
+        private static String declarations(Map<String, String> files, Set<String> testUris, String sourceLevel, String skipUri,
+                boolean excludeTestCode) {
+            String text = skipUri == null ? null : files.get(skipUri);
+            if (text == null) return null;
+            boolean isTest = testUris.contains(skipUri);
+            if (excludeTestCode && isTest) return "";
+            SourceEntry entry = source(skipUri, text, isTest, sourceLevel);
+            StringBuilder names = new StringBuilder(entry.packageName).append('|');
+            for (TypeInfo type : entry.types) {
+                if (type.enclosingNames.length == 0) names.append(type.qualifiedName()).append(',');
+            }
+            return names.toString();
+        }
+
+        private SourceView(Map<String, String> files, Set<String> testUris, String sourceLevel, String skipUri,
+                boolean excludeTestCode) {
+            for (Map.Entry<String, String> f : files.entrySet()) {
+                String uri = f.getKey();
+                boolean isTest = testUris.contains(uri);
+                if (excludeTestCode && isTest) continue;
+                SourceEntry e = source(uri, f.getValue(), isTest, sourceLevel);
+                addPackageAndParents(packages, e.packageName);
+                for (TypeInfo t : e.types) {
+                    if (t.enclosingNames.length == 0) uris.putIfAbsent(t.qualifiedName(), uri);
+                    if (!uri.equals(skipUri)) types.add(t);
+                }
             }
         }
     }

@@ -99,7 +99,7 @@ fn can_use_record(options: &std::collections::BTreeMap<String, String>, ref_node
     let typ = ref_node.ancestors().find(|n| n.kind().is_type());
     let type_decl = ref_node.ancestors().find(|n| n.is(NodeKind::TypeDeclaration));
     if let (Some(t), Some(d)) = (typ, type_decl) {
-        if t.location_is("superclassType") || (t.location_is("permittedTypes") && !d.flag("interface")) {
+        if t.location_is("superclassType") || (t.location_is("permitsTypes") && !d.flag("interface")) {
             return false;
         }
     }
@@ -228,6 +228,30 @@ fn new_cu_proposal(ctx: &Context, node: Node<'_>, kind: TypeKind, dir: &Path, pa
     let d = "\n";
     let stub = type_stub(ctx, kind, &type_name, d);
     let content = cu_content(pack, &simple, &stub, d);
+    // `constructNewCUChange`: a permitted class/record/enum is created with its unimplemented methods.
+    let change = if is_permitted(ctx, &type_name) && kind != TypeKind::Interface {
+        Change::Lazy(Box::new(NewUnitWithUnimplementedMethods { uri, content }))
+    } else {
+        Change::WorkspaceEdit(creation_edit(&uri, content))
+    };
+    let mut p = Proposal::new(label, kind::QUICK_FIX, relevance, change);
+    p.proposal_type = ProposalType::NewElement;
+    Some(p)
+}
+
+/// `fCompilationUnit.findPrimaryType().getPermittedSubtypeNames()` contains `name`.
+fn is_permitted(ctx: &Context, name: &str) -> bool {
+    permitted_names(ctx).iter().any(|p| p == name)
+}
+
+fn permitted_names(ctx: &Context) -> Vec<String> {
+    let unit_name = ctx.ast.uri.rsplit('/').next().unwrap_or("").trim_end_matches(".java").to_owned();
+    let primary = ctx.root().list("types").into_iter().find(|t| t.child("name").is_some_and(|n| n.identifier() == unit_name));
+    primary.map(|t| t.list("permitsTypes").iter().map(|p| p.source_text()).collect()).unwrap_or_default()
+}
+
+/// The `CreateFileChange` plus the `InsertEdit(0, content)` of the new unit.
+fn creation_edit(uri: &Url, content: String) -> WorkspaceEdit {
     let insert = TextEdit { range: Range::new(Position::new(0, 0), Position::new(0, 0)), new_text: content };
     let mut we = WorkspaceEdit::default();
     if crate::features::client_caps::resource_operations() {
@@ -238,16 +262,50 @@ fn new_cu_proposal(ctx: &Context, node: Node<'_>, kind: TypeKind, dir: &Path, pa
                 annotation_id: None,
             })),
             DocumentChangeOperation::Edit(TextDocumentEdit {
-                text_document: OptionalVersionedTextDocumentIdentifier { uri, version: None },
+                text_document: OptionalVersionedTextDocumentIdentifier { uri: uri.clone(), version: None },
                 edits: vec![OneOf::Left(insert)],
             }),
         ]));
     } else {
-        we.changes = Some([(uri, vec![insert])].into_iter().collect());
+        we.changes = Some([(uri.clone(), vec![insert])].into_iter().collect());
     }
-    let mut p = Proposal::new(label, kind::QUICK_FIX, relevance, Change::WorkspaceEdit(we));
-    p.proposal_type = ProposalType::NewElement;
-    Some(p)
+    we
+}
+
+/// `NewCUProposal.constructNewCUChange` for a permitted type: the new unit is parsed with bindings and
+/// `AddUnimplementedMethodsOperation` adds the methods the permitting type declares.
+struct NewUnitWithUnimplementedMethods {
+    uri: Url,
+    content: String,
+}
+
+#[tower_lsp::async_trait]
+impl crate::correction::LazyChange for NewUnitWithUnimplementedMethods {
+    async fn compute(&self, _env: &Env<'_>) -> anyhow::Result<Vec<CuChange>> {
+        Ok(Vec::new())
+    }
+
+    async fn workspace_edit(&self, env: &Env<'_>) -> Option<anyhow::Result<WorkspaceEdit>> {
+        Some(self.build(env).await)
+    }
+}
+
+impl NewUnitWithUnimplementedMethods {
+    async fn build(&self, env: &Env<'_>) -> anyhow::Result<WorkspaceEdit> {
+        let mut content = self.content.clone();
+        let mut request = env.dispatcher.context_for(Some(&self.uri)).await;
+        request.files.insert(self.uri.to_string(), self.content.clone());
+        let ast = crate::semantic_ast::fetch_with(env.dispatcher, self.uri.as_str(), request).await?;
+        if let Some(declaration) = ast.root().list("types").first().map(|t| t.id) {
+            let methods = crate::correction::unimplemented::methods(&ast, declaration);
+            if !methods.is_empty() {
+                let mut change = crate::features::overrides::operation::create_unimplemented(env, ast.clone(), declaration, &methods).await?;
+                let tree = crate::correction::edit::cu_tree(env, &mut change).await?;
+                content = String::from_utf16_lossy(&tree.apply(&change.ast.source));
+            }
+        }
+        Ok(creation_edit(&self.uri, content))
+    }
 }
 
 /// `NewCUProposal.constructTypeStub(parentCU, name, AccPublic, lineDelimiter)`.
@@ -256,7 +314,7 @@ fn type_stub(ctx: &Context, kind: TypeKind, name: &str, d: &str) -> String {
     // fCompilationUnit.findPrimaryType()
     let unit_name = ctx.ast.uri.rsplit('/').next().unwrap_or("").trim_end_matches(".java").to_owned();
     let primary = ctx.root().list("types").into_iter().find(|t| t.child("name").is_some_and(|n| n.identifier() == unit_name));
-    let permitted: Vec<String> = primary.map(|t| t.list("permittedTypes").iter().map(|p| p.source_text()).collect()).unwrap_or_default();
+    let permitted: Vec<String> = primary.map(|t| t.list("permitsTypes").iter().map(|p| p.source_text()).collect()).unwrap_or_default();
     let is_interface = primary.is_some_and(|t| t.is(NodeKind::TypeDeclaration) && t.flag("interface"));
     let is_permitted = permitted.iter().any(|p| p == name);
     if is_permitted {

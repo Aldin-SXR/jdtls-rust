@@ -899,11 +899,14 @@ pub async fn proposals(
         return;
     };
     let start = selected.start();
-    let end = if ctx.selection_length > 0 {
-        selected
-            .end()
-            .max(ctx.selection_offset + ctx.selection_length)
+    // "extend the selection if more than one statement is selected (bug 72149)": the selection
+    // end counts even when the selection is empty (a cursor behind the problem's statement).
+    let selection_end = ctx.selection_offset + ctx.selection_length;
+    let end_all = selected.end().max(selection_end);
+    let end = if selection_end <= decl.end() {
+        end_all
     } else {
+        // a selection past the member makes `SurroundWithTryCatchRefactoring` inapplicable
         selected.end()
     };
     let options = env.options(&ctx.ast.uri).await;
@@ -913,7 +916,7 @@ pub async fn proposals(
     let profile = accessors::profile(env.dispatcher, &uri).await;
     let name = exception_name(decl, start, end, &profile.exception_variable, end);
     let context = import_context(ctx, selected, &options);
-    let uncaught = exceptions(root, start, end, true);
+    let uncaught = exceptions(root, start, end_all, true);
     let statements = if selected.location_is("statements") {
         selected
             .parent()
@@ -928,6 +931,14 @@ pub async fn proposals(
         vec![selected]
     };
     let valid = !statements.is_empty()
+        // A selection ending inside the next statement cannot be surrounded:
+        // the refactoring's activation check requires whole statements.
+        && !selected.parent().is_some_and(|parent| {
+            selected.location_is("statements")
+                && parent.list("statements").iter().any(|n| {
+                    n.start() >= start && n.start() < end && n.end() > end
+                })
+        })
         && statements.iter().all(|n| {
             (n.kind().is_statement() || lambda_body(*n) || n.kind().is_method_reference())
                 && !matches!(
@@ -1188,6 +1199,22 @@ pub async fn proposals(
     }
     if root.is(NodeKind::MethodDeclaration) {
         throws_proposal(ctx, root, &uncaught, &options, proposals);
+    }
+}
+
+/// `RefactorProcessor.getSurroundWithTryCatchProposal`: the refactoring wraps the selected statements in
+/// a `try`; it is the "Surround with try/catch" proposal of the selection, offered as a refactoring.
+pub async fn surround_refactor(env: &Env<'_>, ctx: &Context, result: &mut Vec<Proposal>) {
+    if ctx.selection_length == 0 {
+        return;
+    }
+    let problem = ProblemLocation { offset: ctx.selection_offset, length: ctx.selection_length, problem_id: 0, arguments: Vec::new(), is_error: false };
+    let mut candidates = Vec::new();
+    proposals(env, ctx, &problem, &mut candidates).await;
+    let label = messages::correction("LocalCorrectionsSubProcessor_surroundwith_trycatch_description");
+    if let Some(mut proposal) = candidates.into_iter().find(|p| p.name == label) {
+        proposal.kind = kind::REFACTOR.to_owned();
+        result.push(proposal);
     }
 }
 

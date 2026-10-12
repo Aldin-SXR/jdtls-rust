@@ -95,7 +95,6 @@ fn test_settings_gradle() {
 }
 
 #[test]
-#[ignore = "a deleted .classpath is not regenerated: the server reimports on the event, but the regenerated file is not observed (also unported for Maven)"]
 fn test_delete_classpath() {
     for fs_mode in FS_MODES {
         let mut ws = workspace_in(fs_mode);
@@ -110,7 +109,8 @@ fn test_delete_classpath() {
         // `Job.getJobManager().join(CorePlugin.GRADLE_JOB_FAMILY, ..)`: the
         // synchronization that regenerates the file is a background job.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        while !dot_classpath.exists() && std::time::Instant::now() < deadline {
+        while !metadata_location(&ws, fs_mode, &project, "simple-gradle", ".classpath").exists()
+            && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
         ws.wait_for_background_jobs();
@@ -119,6 +119,8 @@ fn test_delete_classpath() {
         ws.assert_is_java_project(&project);
         let bin = project.join("bin");
         assert!(!bin.exists());
-        assert!(dot_classpath.exists());
+        // Upstream checks IFile.exists(), whose location is resolved again
+        // after deletion. A previously existing root file can now be redirected.
+        assert!(metadata_location(&ws, fs_mode, &project, "simple-gradle", ".classpath").exists());
     }
 }

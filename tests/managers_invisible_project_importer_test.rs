@@ -251,9 +251,9 @@ fn get_package_name() {
 }
 
 #[test]
-#[ignore = "needs a Java 26 default VM (TestVMType.setTestJREAsDefault(\"26\")): only JDK 25 is installed here"]
 fn test_preview_features_enabled_by_default() {
     let mut ws = workspace();
+    ws.use_default_runtime("26");
     let root = ws.copy_and_import_folder("singlefile/java14", Some("foo/bar/Foo.java"));
     assert!(ws.has_project_at(&root, true));
     ws.assert_no_errors(&root);

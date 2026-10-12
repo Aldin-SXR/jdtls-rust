@@ -10,9 +10,9 @@ use tower_lsp::lsp_types::Url;
 
 use super::bindings::{self, Ty};
 use crate::correction::edit::Env;
-use crate::correction::{kind, messages, Change, CuChange, Proposal, ProposalType};
+use crate::correction::{kind, messages, snippet_edits, Change, CuChange, Proposal, ProposalType};
 use crate::features::constructors::ConstructorImportContext;
-use crate::rewrite::import_rewrite::{ImportRewrite, TypeLocation};
+use crate::rewrite::import_rewrite::{DefaultContext, ImportRewrite, TypeLocation};
 use crate::rewrite::{ASTRewrite, RNode};
 use crate::semantic_ast::resolve::find_parent_type;
 use crate::semantic_ast::{Ast, BindingKind, BindingRef, Node, NodeKind};
@@ -119,6 +119,7 @@ pub async fn type_change_proposal(
     relevance: i32,
     display_name: Option<String>,
 ) -> Option<Proposal> {
+    let mut type_proposals: Vec<BindingRef<'_>> = Vec::new();
     let new_type = if offer_super_type_proposals {
         // `getRelaxingTypes` + `sortTypes`: the first proposed type.
         let mut types = bindings::relaxing_types(new_type);
@@ -127,6 +128,7 @@ pub async fn type_change_proposal(
             let declaration = old.type_declaration().unwrap_or(old);
             types.sort_by_key(|t| if t.type_declaration().unwrap_or(*t) == declaration { 0 } else { 1 });
         }
+        type_proposals = types.clone();
         types[0]
     } else {
         new_type
@@ -267,6 +269,13 @@ pub async fn type_change_proposal(
             remove_dimensions(&mut rw, decl);
         }
         _ => return None,
+    }
+    // Set up linked mode: the new type, with the relaxing types as choices.
+    snippet_edits::add_linked_position(&mut rw, "type", typ, true);
+    for proposal in &type_proposals {
+        // `LinkedProposalPositionGroupCore.JavaLinkedModeProposalCore.computeEdits`.
+        let text = ImportRewrite::create_for_corrections(target.clone(), &options).add_import_binding(*proposal, &DefaultContext);
+        snippet_edits::add_linked_proposal(&mut rw, "type", text);
     }
     Some(Proposal::new(label, kind::QUICK_FIX, relevance, single_change(rw, imports)))
 }

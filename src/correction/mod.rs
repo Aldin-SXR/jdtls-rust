@@ -20,6 +20,7 @@
 //! `modifier_corrections`, ...), ported 1:1 from jdt.ls / jdt.core.manipulation.
 
 pub mod edit;
+pub mod final_modifiers;
 pub mod handler;
 pub mod messages;
 pub mod relevance;
@@ -28,6 +29,8 @@ pub mod return_type;
 pub mod assign_to_field;
 pub mod getter_setter;
 pub mod convert_proposals;
+pub mod deprecated_field;
+pub mod deprecated_method;
 pub mod inline;
 pub mod move_proposals;
 pub mod invert_boolean;
@@ -39,6 +42,8 @@ pub mod modifier_corrections;
 pub mod quick_assist;
 pub mod refactor_edit;
 pub mod reorg;
+pub mod snippet_edits;
+pub mod snippet_response;
 pub mod quick_fix;
 pub mod parentheses;
 pub mod serial_hash;
@@ -176,6 +181,10 @@ pub trait LazyChange: Send + Sync {
     /// SourceAssistProcessor converts text edits to WorkspaceEdit.changes.
     fn changes_only(&self) -> bool { false }
     async fn compute(&self, env: &edit::Env<'_>) -> anyhow::Result<Vec<CuChange>>;
+    /// A ready workspace edit instead of per-unit changes (`NewCUProposal`: a file is created).
+    async fn workspace_edit(&self, _env: &edit::Env<'_>) -> Option<anyhow::Result<tower_lsp::lsp_types::WorkspaceEdit>> {
+        None
+    }
 }
 
 pub enum Change {

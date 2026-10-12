@@ -156,11 +156,29 @@ final class CodeAssistService {
         List<String> classpath = req.classpath == null ? List.of() : req.classpath;
         String level = req.sourceLevel == null ? "21" : req.sourceLevel;
         switch (op) {
+            case "moduleDescriptors":
+                try {
+                    return RuntimeImage.moduleDescriptors(q.get("runtimeImage").getAsString());
+                } catch (java.io.IOException | org.eclipse.jdt.internal.compiler.classfmt.ClassFormatException failure) {
+                    throw new IllegalStateException("cannot read runtime module descriptors", failure);
+                }
             case "complete":
-                return new CodeAssistService().complete(files, classpath, level, req.uri, req.offset,
+                CodeAssistService service = new CodeAssistService();
+                // SimilarElementsRequestor is a plain CompletionRequestor: no required proposals.
+                service.plainRequestor = q.has("plainRequestor") && q.get("plainRequestor").getAsBoolean();
+                return service.complete(files, classpath, level, req.uri, req.offset,
                         new java.util.HashSet<>(jsonStrings(q, "testUris")), jsonStrings(q, "favorites"),
                         jsonStrings(q, "typeFilters"), q.has("visibleElements") && q.get("visibleElements").getAsBoolean(),
                         q.has("unitPackage") && !q.get("unitPackage").isJsonNull() ? q.get("unitPackage").getAsString() : null);
+            case "moduleElement":
+                if (q.has("sourceAttachments") && q.get("sourceAttachments").isJsonObject()) {
+                    Map<String, String> attachments = new java.util.HashMap<>();
+                    for (Map.Entry<String, com.google.gson.JsonElement> entry : q.getAsJsonObject("sourceAttachments").entrySet()) {
+                        attachments.put(entry.getKey(), entry.getValue().getAsString());
+                    }
+                    req.sourceAttachments = attachments;
+                }
+                return HoverService.moduleInfo(req, q.get("module").getAsString());
             case "memberElement": {
                 // completion item documentation: the hover element of the member
                 if (q.has("sourceAttachments") && q.get("sourceAttachments").isJsonObject()) {
@@ -186,6 +204,9 @@ final class CodeAssistService {
         return out;
     }
 
+    /** Complete like a default {@code CompletionRequestor} (required proposals not allowed). */
+    private boolean plainRequestor;
+
     Result complete(Map<String, String> files, List<String> classpath, String sourceLevel, String uri, int offset,
             Set<String> testUris, List<String> favorites, List<String> typeFilters, boolean visibleElements) {
         return complete(files, classpath, sourceLevel, uri, offset, testUris, favorites, typeFilters, visibleElements, null);
@@ -200,6 +221,7 @@ final class CodeAssistService {
         Map<String, String> options = assistOptions(sourceLevel);
         IJavaProject project = javaProjectProxy(options);
         Requestor requestor = new Requestor(!isTest, typeFilters, visibleElements);
+        if (!plainRequestor) {
         requestor.setAllowsRequiredProposals(CompletionProposal.FIELD_REF, CompletionProposal.TYPE_REF, true);
         requestor.setAllowsRequiredProposals(CompletionProposal.FIELD_REF, CompletionProposal.TYPE_IMPORT, true);
         requestor.setAllowsRequiredProposals(CompletionProposal.FIELD_REF, CompletionProposal.FIELD_IMPORT, true);
@@ -212,6 +234,7 @@ final class CodeAssistService {
         requestor.setAllowsRequiredProposals(CompletionProposal.TYPE_REF, CompletionProposal.TYPE_REF, true);
         requestor.setFavoriteReferences(favorites == null ? new String[0] : favorites.toArray(new String[0]));
         requestor.setRequireExtendedContext(true);
+        }
 
         installNoIndexManager();
         CompletionEngine engine = new CompletionEngine(env, requestor, options, project, null, new NullProgressMonitor());

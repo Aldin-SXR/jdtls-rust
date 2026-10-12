@@ -134,6 +134,11 @@ pub fn suggestions(base: &str, dims: usize, excluded: &[String], options: &BTree
 
 /// `StubUtility.getVariableNameSuggestions(VK_PARAMETER, project, Type, argNode, takenNames)[0]`.
 pub fn parameter_name(argument: Node<'_>, type_name: Option<(String, usize)>, taken: &[String], options: &BTreeMap<String, String>) -> String {
+    parameter_names(argument, type_name, taken, options).into_iter().next().unwrap_or_default()
+}
+
+/// `StubUtility.getVariableNameSuggestions(VK_PARAMETER, project, Type, argNode, takenNames)`.
+pub fn parameter_names(argument: Node<'_>, type_name: Option<(String, usize)>, taken: &[String], options: &BTreeMap<String, String>) -> Vec<String> {
     let mut res: Vec<String> = Vec::new();
     let mut add = |names: Vec<String>, res: &mut Vec<String>| {
         for n in names {
@@ -151,8 +156,8 @@ pub fn parameter_name(argument: Node<'_>, type_name: Option<(String, usize)>, ta
     if let Some((base, dims)) = type_name {
         add(suggestions(&base, dims, taken, options, false), &mut res);
     }
-    if let Some(first) = res.into_iter().next() {
-        return first;
+    if !res.is_empty() {
+        return res;
     }
     // getDefaultVariableNameSuggestions
     let mut name = "x".to_owned();
@@ -161,7 +166,7 @@ pub fn parameter_name(argument: Node<'_>, type_name: Option<(String, usize)>, ta
         name = format!("x{i}");
         i += 1;
     }
-    name
+    vec![name]
 }
 
 /// `StubUtility.suggestArgumentName(project, baseName, excluded)`.

@@ -2,8 +2,9 @@
 //! wrapped by jdt.ls `UnresolvedElementsSubProcessor`: the method,
 //! constructor, argument, annotation member and array access proposals.
 
+mod constructor_from_super;
 mod names;
-mod new_method;
+pub(crate) mod new_method;
 mod new_type;
 mod new_variable;
 mod proposals;
@@ -11,8 +12,9 @@ mod scope;
 mod types;
 mod variables;
 
+pub use constructor_from_super::constructor_from_superclass_proposals;
 pub use new_type::ambiguous_type_proposals;
-pub use variables::{type_proposals, variable_proposals, variable_proposals_for};
+pub use variables::{type_arguments_from_context, type_proposals, variable_proposals, variable_proposals_for};
 
 pub(crate) use new_method::method_body_content;
 pub(crate) use variables::is_write_access;
@@ -44,7 +46,7 @@ impl Units {
     async fn load(env: &Env<'_>, uri: &str) -> Units {
         let url = tower_lsp::lsp_types::Url::parse(uri).ok();
         let files = match url {
-            Some(u) => env.dispatcher.context_for(Some(&u)).await.files.into_keys().collect(),
+            Some(u) => env.dispatcher.context_for(Some(&u)).await.files.keys().cloned().collect(),
             None => Vec::new(),
         };
         Units { files }
@@ -433,3 +435,10 @@ pub async fn annotation_member_proposals(env: &Env<'_>, ctx: &Context, problem: 
 pub(super) fn _unused(_: Arc<Ast>, _: NodeId, _: &ASTRewrite, _: &[String]) {
     let _ = (can_assign, type_names);
 }
+
+pub(crate) use new_variable::is_control_statement_body;
+pub(crate) use types::{declaration as type_declaration, find_field_in_hierarchy, is_super_type, parent_type_binding};
+pub(crate) use variables::create_parameter_proposal;
+pub(crate) use scope::is_similar_name;
+pub(crate) use scope::variables_in_scope;
+pub(crate) use names::suggest_argument_name;

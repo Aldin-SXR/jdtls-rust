@@ -54,6 +54,52 @@ public final class BridgeDomResolver {
     }
 
     /**
+     * Whether {@code type} may declare a method named {@code name}. Asking a type
+     * for all its declared methods resolves the signature of every one of them,
+     * which loads the classes those signatures name; this only resolves the methods
+     * of that name. True when it cannot be told.
+     */
+    public static boolean mayDeclareMethodNamed(ITypeBinding type, String name) {
+        if (type instanceof TypeBinding dom
+                && dom.binding instanceof org.eclipse.jdt.internal.compiler.lookup.ReferenceBinding reference) {
+            try {
+                return reference.getMethods(name.toCharArray()).length > 0;
+            } catch (RuntimeException e) {
+                return true;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The constructors among {@code type.getDeclaredMethods()}, in its order, or
+     * null when this cannot tell them from the rest. Asking a type for all its
+     * declared methods resolves the signature of every one of them, which loads
+     * the classes those signatures name; this resolves the constructors only.
+     */
+    public static IMethodBinding[] declaredConstructors(ITypeBinding type) {
+        if (!(type instanceof TypeBinding dom) || !(type.isClass() || type.isEnum())
+                || !(dom.binding instanceof org.eclipse.jdt.internal.compiler.lookup.ReferenceBinding reference)) {
+            return null;
+        }
+        // An annotated type answers with the methods of the type it annotates.
+        org.eclipse.jdt.internal.compiler.lookup.TypeBinding prototype = reference.prototype();
+        if (prototype != null && prototype != reference) return null;
+        try {
+            java.util.List<IMethodBinding> constructors = new java.util.ArrayList<>();
+            for (org.eclipse.jdt.internal.compiler.lookup.MethodBinding method
+                    : reference.getMethods(org.eclipse.jdt.internal.compiler.lookup.TypeConstants.INIT)) {
+                if (method.isDefaultAbstract() || method.isSynthetic()) continue;
+                IMethodBinding constructor = dom.resolver.getMethodBinding(method);
+                if (constructor != null) constructors.add(constructor);
+            }
+            return constructors.toArray(new IMethodBinding[0]);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
      * Parses and resolves {@code unit}.  Returns {@code null} when the compiler
      * aborted (caller falls back to a binding-less parse).
      */

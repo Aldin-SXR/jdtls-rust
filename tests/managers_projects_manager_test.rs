@@ -261,7 +261,6 @@ fn test_sending_ok_project_status() {
 }
 
 #[test]
-#[ignore = "TODO(gradle): needs the Gradle model (the invalid build's sync error)"]
 fn test_sending_warning_project_status() {
     let mut ws = workspace();
     ws.import_projects(&["gradle/invalid"]);
@@ -322,3 +321,95 @@ fn test_reload_gradle_project_marker() {
     update_project(&mut ws, &project);
     assert_eq!(0, build_file_markers(&mut ws, &gradle));
 }
+
+/// Whether the workspace still contains a project located at `dir`.
+fn workspace_has_project(ws: &mut Workspace, dir: &Path) -> bool {
+    ws.wait_for_background_jobs();
+    ws.has_project_at(dir, true)
+}
+
+#[test]
+fn test_cancel_init_job() {
+    let mut ws = workspace();
+    let workspace_dir = ws.copy_files("maven/salut");
+    let root_path_uri = dir_uri(&workspace_dir);
+    let folder = json!({ "uri": root_path_uri, "name": "salut" });
+
+    // `server.initialize(params)` with `params.setRootUri(rootPathURI)` starts
+    // the init job for the root.
+    let mut client = LspClient::spawn_in(Some(&ws.dir.parent().unwrap().join("oracle-data")));
+    let mut init = ws.init_options.clone();
+    init["javaHome"] = json!(java_home());
+    init["settings"] = ws.settings.clone();
+    init["workspaceFolders"] = json!([root_path_uri]);
+    client.request(
+        "initialize",
+        json!({
+            "processId": null,
+            "rootUri": root_path_uri,
+            "workspaceFolders": [folder],
+            "capabilities": ws.capabilities,
+            "initializationOptions": init,
+        }),
+    );
+    // `projectsManager.updateWorkspaceFolders(emptySet(), rootPaths)` cancels it.
+    client.notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({ "event": { "added": [], "removed": [folder] } }),
+    );
+    client.notify("initialized", json!({}));
+    client
+        .recv_until(std::time::Duration::from_secs(120), |m| {
+            m["method"] == "language/status" && m["params"]["type"] == "ServiceReady"
+        })
+        .expect("server never reported ServiceReady");
+    ws.client = Some(client);
+
+    // waitForBackgroundJobs(); waitForJobs(UPDATE_WORKSPACE_FOLDERS_FAMILY)
+    // https://github.com/eclipse/eclipse.jdt.ls/issues/2326
+    // the init job is gone: nothing of the removed root is left in the workspace
+    assert!(
+        !workspace_has_project(&mut ws, &workspace_dir),
+        "the init job hasn't been stopped, the project is still in the workspace"
+    );
+}
+
+#[test]
+fn test_cancel_update_job() {
+    let mut ws = workspace();
+    // the server runs without workspace folders. (`copyFiles` into the working
+    // directory, which the harness passes as `rootUri`, would import it.)
+    ws.client();
+    let workspace_dir = canonical(&ws.dir.parent().unwrap().join("cancelUpdateJob/salut"));
+    copy_dir(&fixtures_dir().join("projects/maven/salut"), &workspace_dir);
+    let folder = json!({ "uri": dir_uri(&workspace_dir), "name": "salut" });
+    // `projectsManager.updateWorkspaceFolders(addedRootPaths, emptySet())`
+    ws.client().notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({ "event": { "added": [folder], "removed": [] } }),
+    );
+    // `projectsManager.updateWorkspaceFolders(emptySet(), addedRootPaths)` cancels it.
+    ws.client().notify(
+        "workspace/didChangeWorkspaceFolders",
+        json!({ "event": { "added": [], "removed": [folder] } }),
+    );
+    // waitForBackgroundJobs(); waitForJobs(UPDATE_WORKSPACE_FOLDERS_FAMILY)
+    // the update job is gone: nothing of the removed root is left in the workspace
+    assert!(
+        !workspace_has_project(&mut ws, &workspace_dir),
+        "the init job hasn't been stopped, the project is still in the workspace"
+    );
+}
+
+/// `ProjectsManager.importers()`: the names of the importers, in order
+/// (`project::importers::importers`, the `org.eclipse.jdt.ls.core.importers`
+/// registry). The upstream test bundle adds a `NoopImporter` next to the stock
+/// importers; there is no test bundle here, so it is never in the list.
+fn importers() -> Vec<String> {
+    project::importers::importers()
+        .into_iter()
+        .map(|i| i.class.to_string())
+        .collect()
+}
+
+// test_importers exercises the in-process production API in src/.

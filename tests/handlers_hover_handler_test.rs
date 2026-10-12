@@ -532,23 +532,8 @@ fn test_hover_on_package_with_new_javadoc() {
     assert!(!javadoc.contains("----")); // no table nonsense
 }
 
-#[test]
-#[ignore = "expects the upstream test JDK to be Java 10 (Source: *[Java 10](...)*); the JDK here is newer (jdt.ls 1.58 fails it the same way)"]
-fn test_hover_on_java10var() {
-    let mut ws = setup();
-    ws.import_projects(&["eclipse/java10"]);
-    // Hovers on name.toUpperCase()
-    let uri = file_uri(&ws, "java10", "src/main/java/foo/bar/Foo.java");
-    let hover = hover_at(&mut ws, &uri, 8, 34);
-    assert!(!hover.is_null());
-    let c = contents(&hover);
-    let javadoc = right(&c[0]).1;
-    assert_eq!("String java.lang.String.toUpperCase()", javadoc);
-
-    let source = left(&c[2]);
-    // JDK source should link to java file
-    assert_matches(r"Source: \*\[Java 10\]\(jdt:/.*\)\*", &source);
-}
+// testHoverOnJava10var uses the original TestVMType fixture in
+// src/features/hover.rs, where its custom runtime can be installed directly.
 
 #[test]
 fn test_hover_on_java11var() {

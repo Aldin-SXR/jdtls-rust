@@ -57,7 +57,17 @@ pub async fn cu_tree(env: &Env<'_>, cu: &mut CuChange) -> anyhow::Result<EditTre
         root.add_tree(&tree).map_err(|e| anyhow::anyhow!("{}", e.0))?;
     }
     if let Some(imports) = cu.imports.as_mut() {
-        let tree = imports.rewrite_imports(&NoTypes).map_err(|e| anyhow::anyhow!("{}", e.0))?;
+        // `ImportRewrite.rewriteImports` searches the project for types that would conflict when an
+        // import is reduced to an on-demand one (`TypeConflictingSimpleNameFinder`).
+        let tree = match Url::parse(&cu.ast.uri) {
+            Ok(uri) => {
+                let ctx = env.dispatcher.context_for(Some(&uri)).await;
+                let types = crate::features::organize_imports::operation::search_types(env.dispatcher, &uri, &ctx).await;
+                imports.rewrite_imports(&types)
+            }
+            Err(_) => imports.rewrite_imports(&NoTypes),
+        }
+        .map_err(|e| anyhow::anyhow!("{}", e.0))?;
         root.add_tree(&tree).map_err(|e| anyhow::anyhow!("{}", e.0))?;
     }
     if let Some(extra) = &cu.edits {
@@ -68,12 +78,28 @@ pub async fn cu_tree(env: &Env<'_>, cu: &mut CuChange) -> anyhow::Result<EditTre
 
 /// `ChangeUtil.convertToWorkspaceEdit(proposal.getChange())`.
 pub async fn to_workspace_edit(env: &Env<'_>, change: &mut Change) -> anyhow::Result<WorkspaceEdit> {
+    Ok(to_workspace_edit_with_snippets(env, change, false).await?.0)
+}
+
+/// `ChangeUtil.convertToWorkspaceEdit(change)` followed by `SnippetUtils.addSnippetsIfApplicable`
+/// when `snippets` is set: the snippet values to substitute into the document changes.
+pub async fn to_workspace_edit_with_snippets(
+    env: &Env<'_>,
+    change: &mut Change,
+    snippets: bool,
+) -> anyhow::Result<(WorkspaceEdit, Vec<super::snippet_edits::SnippetPatch>)> {
+    let mut snippet_builder: Option<super::snippet_edits::SnippetBuilder> = None;
+    if let Change::Lazy(l) = change {
+        if let Some(we) = l.workspace_edit(env).await {
+            return Ok((we?, Vec::new()));
+        }
+    }
     let changes_only = matches!(change, Change::Lazy(l) if l.changes_only());
     let mut cus: Vec<CuChange> = match change {
         Change::Cu(cus) => std::mem::take(cus),
         Change::Lazy(l) => l.compute(env).await?,
-        Change::WorkspaceEdit(we) => return Ok(we.clone()),
-        Change::None => return Ok(WorkspaceEdit::default()),
+        Change::WorkspaceEdit(we) => return Ok((we.clone(), Vec::new())),
+        Change::None => return Ok((WorkspaceEdit::default(), Vec::new())),
     };
     let resource_ops = !changes_only && crate::features::client_caps::resource_operations();
     let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
@@ -86,6 +112,11 @@ pub async fn to_workspace_edit(env: &Env<'_>, change: &mut Change) -> anyhow::Re
             continue;
         }
         let Ok(uri) = Url::parse(&cu.ast.uri) else { continue };
+        if snippets && resource_ops {
+            if let Some(model) = cu.rewrite.as_ref().and_then(|rw| rw.linked.as_ref()) {
+                snippet_builder = super::snippet_edits::SnippetBuilder::new(&cu.ast, &tree, model).or(snippet_builder);
+            }
+        }
         if resource_ops {
             document_changes.push(TextDocumentEdit {
                 text_document: OptionalVersionedTextDocumentIdentifier { uri, version: None },
@@ -110,7 +141,21 @@ pub async fn to_workspace_edit(env: &Env<'_>, change: &mut Change) -> anyhow::Re
     } else {
         we.changes = Some(changes);
     }
-    Ok(we)
+    let mut patches = Vec::new();
+    if let (Some(mut builder), Some(DocumentChanges::Edits(documents))) = (snippet_builder, &we.document_changes) {
+        let documents: Vec<(String, Vec<TextEdit>)> = documents
+            .iter()
+            .map(|d| {
+                let edits = d.edits.iter().map(|e| match e {
+                    OneOf::Left(edit) => edit.clone(),
+                    OneOf::Right(annotated) => annotated.text_edit.clone(),
+                });
+                (d.text_document.uri.to_string(), edits.collect())
+            })
+            .collect();
+        patches = builder.patches(&documents);
+    }
+    Ok((we, patches))
 }
 
 /// `ChangeUtil.hasChanges(edit)`.

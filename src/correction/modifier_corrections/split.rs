@@ -9,7 +9,7 @@ use crate::rewrite::{ASTRewrite, RNode};
 use crate::semantic_ast::{Node, NodeId, NodeKind};
 
 /// `ModifierRewrite.copyAllAnnotations(otherDecl)`.
-fn copy_all_annotations(rw: &mut ASTRewrite, target: RNode, other: Node<'_>) {
+pub(crate) fn copy_all_annotations(rw: &mut ASTRewrite, target: RNode, other: Node<'_>) {
     for m in other.list("modifiers") {
         if m.kind().is_annotation() {
             let copy = rw.create_copy_target(m.id);

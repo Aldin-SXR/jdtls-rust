@@ -88,5 +88,5 @@ fn test_build_projects() {
     assert_eq!(json!(SUCCEED), result, "BuildWorkspaceStatus is: {result}.");
 }
 
-// Upstream cases not ported here (no empty tests counted as ports):
-// test_canceled_case: needs a pre-cancelled IProgressMonitor; over LSP a $/cancelRequest races the build and yields a RequestCancelled error instead of CANCELLED.
+// testCanceledCase calls the production build handler with the original
+// pre-cancelled monitor in src/features/lifecycle.rs.

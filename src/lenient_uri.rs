@@ -24,10 +24,12 @@ impl<S> LenientUri<S> {
 fn fix_uri(params: &mut Value) -> bool {
     let Some(uri) = params.get_mut("textDocument").and_then(|t| t.get_mut("uri")) else { return false };
     let Some(s) = uri.as_str() else { return false };
-    if url::Url::parse(s).is_ok() || !s.starts_with('/') {
+    if url::Url::parse(s).is_ok() {
         return false;
     }
-    match url::Url::from_file_path(s) {
+    // A relative path (`foo/bar/Clazz.java`) is no document of the workspace either.
+    let absolute = if s.starts_with('/') { s.to_owned() } else { format!("/{s}") };
+    match url::Url::from_file_path(absolute) {
         Ok(u) => {
             *uri = Value::String(u.to_string());
             true
@@ -51,7 +53,7 @@ where
     fn call(&mut self, req: Request) -> Self::Future {
         let needs_fix = req.method().starts_with("textDocument/")
             && req.params().and_then(|p| p.get("textDocument")).and_then(|t| t.get("uri")).and_then(Value::as_str).is_some_and(|s| {
-                url::Url::parse(s).is_err() && s.starts_with('/')
+                url::Url::parse(s).is_err()
             });
         if !needs_fix {
             return self.inner.call(req);

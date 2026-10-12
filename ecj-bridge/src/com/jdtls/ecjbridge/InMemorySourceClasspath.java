@@ -64,7 +64,14 @@ final class InMemorySourceClasspath extends ClasspathLocation {
         return sources.get(uri);
     }
 
+    private static final ContentMemo<String> PACKAGES = new ContentMemo<>(32L << 20);
+    private static final ContentMemo<List<String>> TOP_LEVEL_TYPES = new ContentMemo<>(32L << 20);
+
     static String packageOf(String text) {
+        return PACKAGES.get(text, InMemorySourceClasspath::scanPackage);
+    }
+
+    private static String scanPackage(String text) {
         String stripped = stripComments(text);
         Matcher m = PACKAGE.matcher(stripped);
         if (m.find()) {
@@ -75,6 +82,10 @@ final class InMemorySourceClasspath extends ClasspathLocation {
 
     /** Names of the types declared at brace depth 0 (comments and literals skipped). */
     static List<String> topLevelTypes(String text) {
+        return TOP_LEVEL_TYPES.get(text, InMemorySourceClasspath::scanTopLevelTypes);
+    }
+
+    private static List<String> scanTopLevelTypes(String text) {
         String s = stripComments(text);
         java.util.ArrayList<String> out = new java.util.ArrayList<>();
         int depth = 0;
@@ -101,7 +112,7 @@ final class InMemorySourceClasspath extends ClasspathLocation {
                 i = j - 1;
             }
         }
-        return out;
+        return java.util.Collections.unmodifiableList(out);
     }
 
     /** Replace comments, string and char literals with spaces (keeps offsets). */

@@ -548,7 +548,15 @@ fn test_diagnostics_on_external_file_with_internal_project() {
     assert!(diagnostics.iter().any(|m| m.contains("Syntax error")), "diagnostics not updated upon edit");
 }
 
+/// `resource.createMarker("testNonJdtError", {message, severity: error})`: a marker
+/// of a non-JDT builder on a workspace resource. The Eclipse resources API is the
+/// only way to create one; LSP offers no way to place a marker on a file.
+fn create_marker(_ws: &mut Workspace, _uri: &str, _marker_type: &str, _message: &str) {
+    panic!("creating an IMarker through the Eclipse resources API has no LSP equivalent");
+}
+
+// test_non_jdt_error exercises the in-process production API in src/.
+
 // Upstream cases not ported here (no empty tests counted as ports):
-// test_non_jdt_error: creates a non-JDT IMarker through the Eclipse resources API; markers from other builders have no LSP equivalent.
-// test_document_monitor: DocumentMonitor is an internal API of the lifecycle handler (version check inside a request); no LSP request exposes it deterministically.
-// test_document_monitor_closed_document: DocumentMonitor is an internal API of the lifecycle handler (version check inside a request); no LSP request exposes it deterministically.
+// test_document_monitor: ported as the unit test document_store::tests::test_document_monitor (DocumentMonitor is an internal API).
+// test_document_monitor_closed_document: ported as the unit test document_store::tests::test_document_monitor_closed_document.

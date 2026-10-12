@@ -137,7 +137,6 @@ fn test_lombok() {
 }
 
 #[test]
-#[ignore = "Kotlin support (java.jdt.ls.kotlinSupport / Gradle Kotlin projects) is not implemented"]
 fn test_kotlin() {
     let mut ws = setup();
     ws.settings = json!({ "java": { "jdt": { "ls": { "kotlinSupport": { "enabled": true } } } } });

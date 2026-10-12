@@ -507,7 +507,7 @@ pub fn declared_package(text: &str) -> String {
         .unwrap()
         .replace_all(text, " ");
     let re =
-        regex::Regex::new(r"^\s*(?:@[\w.]+(?:\([^)]*\))?\s*)*package\s+([\w.\s]+?)\s*;").unwrap();
+        regex::Regex::new(r"^\s*(?:@[\w.]+(?:\([^)]*\))?\s*)*package\s+(\w+(?:\s*\.\s*\w+)*)").unwrap();
     re.captures(&stripped)
         .map(|c| c[1].split_whitespace().collect::<String>())
         .unwrap_or_default()
@@ -931,4 +931,75 @@ pub fn infer_source_root(
     };
     set_source_paths(project, &sources, &output);
     true
+}
+
+#[cfg(test)]
+mod jdt_utils_test {
+    //! Port of the package-name tests of `org.eclipse.jdt.ls.core.internal.JDTUtilsTest`
+    //! (`JDTUtils.getPackageName`).  The tests that need an Eclipse
+    //! workspace or run over LSP live in `tests/jdt_utils_test.rs`.
+    //!
+    //! `JDTUtils.getPackageName(project, content)` is `declared_package`;
+    //! for a file URI it reads the file first, which is what the default
+    //! project's linked-package computation does (`Lifecycle::linked_package`).
+
+    use super::declared_package;
+    use std::path::{Path, PathBuf};
+
+    fn fixture(rel: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(rel)
+    }
+
+    /// `JDTUtils.getPackageName(javaProject, uri)`.
+    fn get_package_name(uri: &Path) -> String {
+        declared_package(&std::fs::read_to_string(uri).unwrap())
+    }
+
+    /// `getTmpFile(tmpPath)`: a path in a fresh temporary directory.
+    fn get_tmp_file(tmp: &tempfile::TempDir, tmp_path: &str) -> PathBuf {
+        tmp.path().join(tmp_path)
+    }
+
+    #[test]
+    fn test_get_package_name_string() {
+        let mut content = "package foo.bar.internal";
+        assert_eq!("foo.bar.internal", declared_package(content));
+
+        content = "some junk";
+        assert_eq!("", declared_package(content));
+
+        content = "";
+        assert_eq!("", declared_package(content));
+
+        // `getPackageName(null, (String) null)`: Rust has no null string;
+        // the empty content is the closest input.
+        assert_eq!("", declared_package(""));
+    }
+
+    #[test]
+    fn test_get_package_name_uri() {
+        let src = fixture("projects/eclipse/hello/src/java/Foo.java");
+        let package_name = get_package_name(&src);
+        assert_eq!("java", package_name);
+    }
+
+    #[test]
+    fn test_get_package_name_no_src() {
+        let tmp = tempfile::tempdir().unwrap();
+        let foo = get_tmp_file(&tmp, "projects/eclipse/hello/Foo.java");
+        std::fs::create_dir_all(foo.parent().unwrap()).unwrap();
+        std::fs::copy(fixture("projects/eclipse/hello/Foo.java"), &foo).unwrap();
+        let package_name = get_package_name(&foo);
+        assert_eq!("", package_name);
+    }
+
+    #[test]
+    fn test_get_package_name_src() {
+        let tmp = tempfile::tempdir().unwrap();
+        let foo = get_tmp_file(&tmp, "projects/eclipse/hello/src/Foo.java");
+        std::fs::create_dir_all(foo.parent().unwrap()).unwrap();
+        std::fs::copy(fixture("projects/eclipse/hello/src/Foo.java"), &foo).unwrap();
+        let package_name = get_package_name(&foo);
+        assert_eq!("", package_name);
+    }
 }

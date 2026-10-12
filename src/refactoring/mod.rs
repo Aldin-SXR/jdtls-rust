@@ -17,11 +17,14 @@
 //! * [`checkers`] — `SideEffectChecker`, `UnsafeCheckTester`,
 //!   `ChangedValueChecker`.
 
+pub mod anonymous_to_nested;
+pub mod make_static;
 pub mod checkers;
 pub mod checks;
 pub mod convert_to_record;
 pub mod extract_constant;
 pub mod extract_field;
+pub mod promote_temp;
 pub mod extract_method;
 pub mod extract_method_analyzer;
 pub mod snippet_finder;
@@ -34,10 +37,19 @@ pub mod lambda_anonymous;
 pub mod lambda_fix;
 pub mod inline_constant;
 pub mod inline_temp;
+pub mod change_signature;
+pub mod introduce_parameter;
+pub mod inline_method;
 pub mod fragments;
 pub mod naming;
 pub mod scope;
 pub mod selection;
+pub mod move_cu;
+pub mod move_handler;
+pub mod move_inner;
+pub mod move_instance;
+pub mod move_static;
+pub mod move_visibility;
 
 use crate::semantic_ast::{Node, NodeKind};
 

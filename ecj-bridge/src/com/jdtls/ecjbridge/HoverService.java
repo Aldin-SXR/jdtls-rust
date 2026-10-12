@@ -27,20 +27,28 @@ import com.jdtls.ecjbridge.BridgeProtocol.Request;
  */
 final class HoverService {
     private static final String PREVIEW = "org.eclipse.jdt.core.compiler.problem.enablePreviewFeatures";
+    private static final CompilerSnapshotCache<Ctx> SNAPSHOTS = new CompilerSnapshotCache<>();
 
     /** Per-request state. */
     private static final class Ctx {
+        /** The request's sources, without the attached library sources added to {@link #files}. */
+        final Map<String, String> sources;
+        /**
+         * The resolved units of the workspace sources, shared with navigation and kept
+         * across edits; null when the units of this context are its own.
+         */
+        ResolvedUnits store;
         final Map<String, String> files;
         final List<String> classpath;
         final Map<String, String> options;
         final SourceIndexNameEnvironment env;
-        final Map<String, CompilationUnit> units = new HashMap<>();
+        final Map<String, CompilationUnit> units;
         final String targetUri;
         final Map<String, String> attachments;
         /** Unit file names of non-file units (class-file sources). */
-        final Map<String, String> unitNames = new HashMap<>();
+        final Map<String, String> unitNames;
         /** uri → class file, for units that are the attached source of a class file. */
-        final Map<String, ClassFileService.ClassFileDesc> classFiles = new HashMap<>();
+        final Map<String, ClassFileService.ClassFileDesc> classFiles;
         AST ast;
         /** The selection is a declaration name (JDT returns the unresolved element). */
         boolean declaration;
@@ -48,13 +56,25 @@ final class HoverService {
         boolean inCode;
 
         Ctx(Request req) {
-            this.files = req.files == null ? new HashMap<>() : new HashMap<>(req.files);
+            this(req, null);
+        }
+
+        Ctx(Request req, Ctx snapshot) {
+            this.sources = snapshot != null ? snapshot.sources : req.files == null ? Map.of() : req.files;
+            this.store = snapshot != null ? snapshot.store : null;
+            this.files = snapshot != null ? snapshot.files : req.files == null ? new HashMap<>() : new HashMap<>(req.files);
             this.classpath = req.classpath == null ? List.of() : req.classpath;
             this.attachments = req.sourceAttachments == null ? Map.of() : req.sourceAttachments;
             Map<String, String> o = BridgeOptions.map(req.sourceLevel == null ? "21" : req.sourceLevel);
             o.put("org.eclipse.jdt.core.compiler.doc.comment.support", "enabled");
             this.options = o;
-            this.env = new SourceIndexNameEnvironment(files, classpath);
+            // Over the request's own source set, whose facts its revisions share; the
+            // library sources added to `files` later are not part of the environment.
+            this.env = snapshot != null ? snapshot.env
+                    : new SourceIndexNameEnvironment(req.files == null ? files : req.files, classpath);
+            this.units = snapshot != null ? snapshot.units : new HashMap<>();
+            this.unitNames = snapshot != null ? snapshot.unitNames : new HashMap<>();
+            this.classFiles = snapshot != null ? snapshot.classFiles : new HashMap<>();
             this.targetUri = req.uri;
             if (req.classFile != null) {
                 ClassFileService.ClassFileDesc d = ClassFileService.complete(req.classFile);
@@ -96,6 +116,14 @@ final class HoverService {
         CompilationUnit unit(String uri) {
             if (units.containsKey(uri)) {
                 return units.get(uri);
+            }
+            if (store != null && sources.containsKey(uri) && !classFiles.containsKey(uri)) {
+                // Not kept in `units`: the store decides, per revision, whether the
+                // unit is still valid.
+                ResolvedUnits.Resolved resolved = store.resolveQuietly(uri);
+                if (resolved != null) {
+                    return resolved.unit.cu;
+                }
             }
             String src = files.get(uri);
             CompilationUnit cu = null;
@@ -153,9 +181,86 @@ final class HoverService {
 
     // ─── Entry point ─────────────────────────────────────────────────────────
 
+    /** Classpath → the source attachments of the last hover over it (see {@link #prime}). */
+    private static final Map<List<String>, Map<String, String>> HOVERED = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<List<String>, Map<String, String>> eldest) {
+                    return size() > 8;
+                }
+            });
+
+    /**
+     * Have the hover context of the revision a compile request checks ready, with
+     * the DOMs of the checked units (they keep their documentation comments, so
+     * they are not navigation's): the hover that follows an edit does not wait for
+     * them. Only for a project that has been hovered over, with the attachments of
+     * that hover. See {@code NavigationDataService.prime}.
+     */
+    static void prime(Request req) {
+        if (ResolvedUnits.DISABLED || !(req.files instanceof SourceSet revision) || req.uris == null
+                || req.classFile != null) {
+            return;
+        }
+        Map<String, String> attachments = HOVERED.get(req.classpath == null ? List.of() : req.classpath);
+        if (attachments == null) return;
+        var entry = entry(req, attachments);
+        if (entry == null) return;
+        synchronized (entry.lock()) {
+            Ctx snapshot = snapshot(entry, req);
+            if (snapshot.store == null) return;
+            for (String uri : req.uris) {
+                if (uri.endsWith(".java") && revision.containsKey(uri)) snapshot.store.resolveQuietly(uri);
+            }
+        }
+    }
+
+    private static CompilerSnapshotCache.Entry<Ctx> entry(Request req, Map<String, String> attachments) {
+        return SNAPSHOTS.entry(req.files == null ? Map.of() : req.files,
+                req.classpath == null ? List.of() : req.classpath,
+                BridgeOptions.shared(req.sourceLevel == null ? "21" : req.sourceLevel), List.of(), attachments);
+    }
+
+    /**
+     * What the hovers over one revision share (environment and resolved units),
+     * current for the revision of {@code req}. The caller holds the entry's lock.
+     */
+    private static Ctx snapshot(CompilerSnapshotCache.Entry<Ctx> entry, Request req) {
+        Ctx snapshot = entry.get(() -> {
+            Ctx created = new Ctx(req);
+            if (req.files instanceof SourceSet) {
+                created.store = ResolvedUnits.of(req.files, created.classpath, created.options,
+                        entry.environment());
+            }
+            return created;
+        });
+        // The store may have served another revision since.
+        if (snapshot.store != null && req.files instanceof SourceSet revision) {
+            snapshot.store.bind(revision);
+        }
+        return snapshot;
+    }
+
     static Map<String, Object> hoverInfo(Request req, int line, int character) {
+        if (req.classFile == null) {
+            Map<String, String> attachments = req.sourceAttachments == null ? Map.of() : req.sourceAttachments;
+            if (req.files instanceof SourceSet) {
+                HOVERED.put(req.classpath == null ? List.of() : req.classpath, attachments);
+            }
+            var entry = entry(req, attachments);
+            if (entry != null) {
+                synchronized (entry.lock()) {
+                    // Only native environments/DOMs are shared. Selection and
+                    // Javadoc rendering context are fresh for every request.
+                    return hoverInfo(req, line, character, new Ctx(req, snapshot(entry, req)));
+                }
+            }
+        }
+        return hoverInfo(req, line, character, new Ctx(req));
+    }
+
+    private static Map<String, Object> hoverInfo(Request req, int line, int character, Ctx ctx) {
         Map<String, Object> result = new LinkedHashMap<>();
-        Ctx ctx = new Ctx(req);
         String source = ctx.files.get(req.uri);
         if (source == null) {
             result.put("status", "noUnit");
@@ -279,6 +384,57 @@ final class HoverService {
         result.put("status", element == null ? "none" : "ok");
         result.put("element", element);
         return result;
+    }
+
+    /** Native module declaration and Javadoc DOM for a supplied source unit. */
+    static Map<String, Object> moduleInfo(Request req, String moduleName) {
+        Ctx ctx = new Ctx(req);
+        ASTParser parser = ASTParser.newParser(AST.getJLSLatest());
+        parser.setSource(ctx.files.get(req.uri).toCharArray());
+        parser.setUnitName("module-info.java");
+        parser.setResolveBindings(true);
+        parser.setBindingsRecovery(true);
+        BridgeOptions.configureEnvironment(parser, ctx.classpath.toArray(String[]::new));
+        parser.setKind(ASTParser.K_COMPILATION_UNIT);
+        Map<String, String> options = new HashMap<>(ctx.options);
+        String latest = org.eclipse.jdt.internal.compiler.impl.CompilerOptions.getLatestVersion();
+        options.put("org.eclipse.jdt.core.compiler.source", latest);
+        options.put("org.eclipse.jdt.core.compiler.compliance", latest);
+        options.put("org.eclipse.jdt.core.compiler.codegen.targetPlatform", latest);
+        options.put(PREVIEW, "disabled");
+        parser.setCompilerOptions(options);
+        CompilationUnit unit = org.eclipse.jdt.core.dom.BridgeDomResolver.resolve(
+                new ModularNameEnvironment(ctx.files, ctx.classpath),
+                InMemoryCompilationUnit.withFileName(req.uri, ctx.files.get(req.uri), "module-info.java").withModule(moduleName), options);
+        if (unit == null) unit = (CompilationUnit) parser.createAST(null);
+        ctx.units.put(req.uri, unit);
+        if (unit == null || unit.getModule() == null
+                || !moduleName.equals(unit.getModule().getName().getFullyQualifiedName())) {
+            return Map.of("status", "none");
+        }
+        ctx.ast = unit.getAST();
+        ModuleDeclaration module = unit.getModule();
+        Map<String, Object> element = new LinkedHashMap<>();
+        element.put("kind", "module");
+        element.put("name", moduleName);
+        element.put("hasSource", true);
+        element.put("docContext", Map.of("kind", "module"));
+        element.put("sourceStart", module.getStartPosition());
+        List<Map<String, Object>> comments = new ArrayList<>();
+        for (Object comment : unit.getCommentList()) {
+            if (comment instanceof Javadoc javadoc) {
+                Decl declaration = new Decl(req.uri, unit, ctx.files.get(req.uri), module);
+                comments.add(Map.of("start", javadoc.getStartPosition(),
+                    "end", javadoc.getStartPosition() + javadoc.getLength(),
+                    "doc", docSource(ctx, declaration, javadoc, module.resolveBinding())));
+            }
+        }
+        element.put("javadocComments", comments);
+        if (module.getJavadoc() != null) {
+            Decl declaration = new Decl(req.uri, unit, ctx.files.get(req.uri), module);
+            element.put("javadoc", docSource(ctx, declaration, module.getJavadoc(), module.resolveBinding()));
+        }
+        return Map.of("status", "ok", "element", element);
     }
 
     private static boolean isProblemType(ITypeBinding t) {
@@ -874,6 +1030,13 @@ final class HoverService {
         }
         m.put("parameters", params);
         m.put("varargs", decl.isVarargs());
+        List<String> javadocParameterTypes = new ArrayList<>();
+        for (ITypeBinding parameter : decl.getParameterTypes()) {
+            ITypeBinding element = parameter.isArray() ? parameter.getElementType() : parameter;
+            String name = element.isTypeVariable() ? element.getName() : element.getErasure().getQualifiedName();
+            javadocParameterTypes.add(name + "[]".repeat(parameter.getDimensions()));
+        }
+        m.put("javadocParameterTypes", javadocParameterTypes);
         List<Object> exc = new ArrayList<>();
         for (ITypeBinding x : shown.getExceptionTypes()) exc.add(typeRef(x));
         m.put("exceptions", exc);
@@ -1641,8 +1804,14 @@ final class HoverService {
                 return location(ctx, tv);
             }
         }
-        if (element instanceof IPackageBinding) {
+        if (element instanceof IPackageBinding || element instanceof IModuleBinding || element == null) {
             ITypeBinding t = typeOfRefNode(node);
+            // ECJ does not bind references in the module's leading comment.
+            // Resolve their qualified names through the same native lookup environment.
+            CompilationUnit unit = ctx.units.get(ctx.targetUri);
+            if (t == null && unit != null && unit.getModule() != null) {
+                t = org.eclipse.jdt.core.dom.BridgeDomResolver.findType(unit, refTypeName);
+            }
             if (t == null) return null;
             return member(ctx, t, refMemberName, paramTypes, node);
         }
@@ -1927,6 +2096,9 @@ final class HoverService {
     }
 
     private static IMethodBinding overriddenIn(IMethodBinding method, ITypeBinding type) {
+        // Asking for the declared methods resolves the signatures of all of them,
+        // which loads the classes they name: not for a type without one of that name.
+        if (!org.eclipse.jdt.core.dom.BridgeDomResolver.mayDeclareMethodNamed(type, method.getName())) return null;
         for (IMethodBinding candidate : type.getDeclaredMethods()) {
             if (candidate.isConstructor() || !candidate.getName().equals(method.getName())) continue;
             if (candidate.getParameterTypes().length != method.getParameterTypes().length) continue;

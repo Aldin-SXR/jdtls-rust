@@ -42,4 +42,5 @@ webpki-roots = "0.26"
 # nothing needed unless we add JAR embedding later
 
 [dev-dependencies]
+flate2 = "1.1.10"
 tower = { version = "0.4.13", features = ["util"] }

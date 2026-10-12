@@ -100,8 +100,8 @@ impl Item {
         TypeHierarchyItem {
             name: self.name,
             kind: self.kind,
-            // lsp-types 0.94 types `tags` as a single tag; jdt.ls sends a list.
-            tags: None,
+            // The transport wrapper restores the LSP array representation.
+            tags: self.deprecated.then_some(tower_lsp::lsp_types::SymbolTag::DEPRECATED),
             detail: self.detail,
             uri: self.uri,
             range: self.range,
@@ -164,7 +164,7 @@ pub async fn resolve_items(d: &Dispatcher, item: &TypeHierarchyItem, direction: 
     let entries = if direction == Direction::Parents {
         sem.supertypes(&ty, target.as_ref(), Some(&project)).await
     } else {
-        sem.subtypes(&ty, target.as_ref()).await
+        sem.subtypes(&ty, target.as_ref(), Some(&project)).await
     };
     entries
         .into_iter()
@@ -268,7 +268,7 @@ fn legacy_resolve<'a>(
         }
         if matches!(direction, Direction::Children | Direction::Both) {
             let mut children = Vec::new();
-            for e in sem.subtypes(&ty, target).await {
+            for e in sem.subtypes(&ty, target, Some(project)).await {
                 let child_ty = e.ty.clone();
                 let Some(child) = entry_item(e, target, false, ws, project) else { continue };
                 let mut child = child.legacy();

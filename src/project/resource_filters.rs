@@ -4,7 +4,7 @@
 
 use onig::{MatchParam, Regex, RegexOptions, SearchOptions, Syntax, SyntaxOperator};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 pub const SETTING: &str = "java.project.resourceFilters";
 pub const CREATED_BY_JAVA_LANGUAGE_SERVER: &str = "__CREATED_BY_JAVA_LANGUAGE_SERVER__";
@@ -13,10 +13,12 @@ pub const CREATED_BY_JAVA_LANGUAGE_SERVER: &str = "__CREATED_BY_JAVA_LANGUAGE_SE
 pub struct ResourceFilters {
     patterns: Vec<String>,
     matcher: Option<Arc<Regex>>,
+    project_filters: Vec<Arc<ProjectFilter>>,
+    platform_errors: Arc<Mutex<Vec<String>>>,
 }
 impl PartialEq for ResourceFilters {
     fn eq(&self, other: &Self) -> bool {
-        self.patterns == other.patterns
+        self.patterns == other.patterns && self.project_filters.iter().map(|filter| &filter.description).eq(other.project_filters.iter().map(|filter| &filter.description))
     }
 }
 impl Eq for ResourceFilters {}
@@ -50,7 +52,7 @@ impl ResourceFilters {
             );
             compile(&expression).ok().map(Arc::new)
         };
-        Self { patterns, matcher }
+        Self { patterns, matcher, project_filters: Vec::new(), platform_errors: Default::default() }
     }
     pub fn patterns(&self) -> &[String] {
         &self.patterns
@@ -65,23 +67,68 @@ impl ResourceFilters {
         }
     }
 
-    /// `Resource.isFiltered`: each name is matched separately, including the
-    /// ancestors of a queried resource and the project name.
-    pub fn is_filtered(&self, project_root: &Path, resource: &Path) -> bool {
-        let Some(matcher) = &self.matcher else {
-            return false;
-        };
-        let Ok(relative) = resource.strip_prefix(project_root) else {
-            return false;
-        };
-        project_root
-            .file_name()
-            .is_some_and(|name| matches_name(matcher, &name.to_string_lossy()))
-            || relative
-                .components()
-                .any(|component| matches_name(matcher, &component.as_os_str().to_string_lossy()))
+    pub fn with_project_description(mut self, path: &Path) -> Self {
+        self.project_filters.clear();
+        self.platform_errors = Default::default();
+        let Ok(xml) = std::fs::read_to_string(path) else { return self };
+        let Ok(document) = roxmltree::Document::parse(&xml) else { return self };
+        for filter in document.descendants().filter(|node| node.has_tag_name("filter") && node.parent().is_some_and(|parent| parent.has_tag_name("filteredResources"))) {
+            let text = |node: roxmltree::Node, tag: &str| node.children().find(|child| child.has_tag_name(tag)).and_then(|child| child.text()).unwrap_or("").trim().to_owned();
+            let Some(matcher) = filter.children().find(|child| child.has_tag_name("matcher")) else { continue };
+            let description = FilterDescription { name: text(filter, "name"), flags: text(filter, "type").parse().unwrap_or(0),
+                matcher: text(matcher, "id"), arguments: text(matcher, "arguments") };
+            let regex = (description.matcher == "org.eclipse.core.resources.regexFilterMatcher").then(|| compile(&description.arguments).ok()).flatten().map(Arc::new);
+            self.project_filters.push(Arc::new(ProjectFilter { description, regex, logged: AtomicBool::new(false) }));
+        }
+        self
     }
+
+    pub fn platform_errors(&self) -> Vec<String> { self.platform_errors.lock().unwrap_or_else(|error| error.into_inner()).clone() }
+
+    /// Resource filtering checks the names of the resource and its ancestors.
+    pub fn is_filtered(&self, project_root: &Path, resource: &Path) -> bool {
+        let Ok(relative) = resource.strip_prefix(project_root) else { return false };
+        if self.matcher.as_ref().is_some_and(|matcher| project_root.file_name().is_some_and(|name| matches_name(matcher, &name.to_string_lossy()))
+            || relative.components().any(|component| matches_name(matcher, &component.as_os_str().to_string_lossy()))) { return true; }
+        // Resource kinds only affect filters read from .project. Preference
+        // filters above match names, so ordinary projects need no stat calls.
+        if self.project_filters.is_empty() { return false; }
+        let mut candidate = project_root.to_path_buf();
+        for component in relative.components() {
+            candidate.push(component.as_os_str());
+            let Some(parent) = candidate.parent() else { continue };
+            let directory = candidate.is_dir();
+            let applicable: Vec<_> = self.project_filters.iter().filter(|filter| {
+                let scope = project_root.join(&filter.description.name);
+                (parent == scope || (filter.description.flags & 16 != 0 && parent.starts_with(scope)))
+                    && filter.description.flags & (if directory { 8 } else { 4 }) != 0
+            }).collect();
+            let mut included = None;
+            for filter in applicable {
+                let matches = if let Some(regex) = &filter.regex {
+                    matches_name(regex, &component.as_os_str().to_string_lossy())
+                } else {
+                    if !filter.logged.swap(true, Ordering::SeqCst) {
+                        let message = format!("Missing resource filter type: '{}'.", filter.description.matcher);
+                        tracing::error!(target: "org.eclipse.core.resources", "{message}");
+                        self.platform_errors.lock().unwrap_or_else(|error| error.into_inner()).push(message);
+                    }
+                    false // Native Filter.MatchNothingInfoMatcher.
+                };
+                if filter.description.flags & 2 != 0 && matches { return true; }
+                if filter.description.flags & 1 != 0 { included = Some(included.unwrap_or(false) || matches); }
+            }
+            if included == Some(false) { return true; }
+        }
+        false
+    }
+
 }
+
+#[derive(Debug, PartialEq, Eq)]
+struct FilterDescription { name: String, flags: u32, matcher: String, arguments: String }
+#[derive(Debug)]
+struct ProjectFilter { description: FilterDescription, regex: Option<Arc<Regex>>, logged: AtomicBool }
 
 fn matches_name(matcher: &Regex, name: &str) -> bool {
     match matcher.match_with_param(

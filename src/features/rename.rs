@@ -140,6 +140,9 @@ fn is_identifier(name: &str) -> bool {
 /// `Checks.checkName` / `JavaConventions.validate*Name`: a fatal error for
 /// names that are not Java identifiers.
 fn check_identifier(name: &str) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(invalid_request("Choose a name."));
+    }
     if is_identifier(name) {
         Ok(())
     } else {
@@ -148,6 +151,12 @@ fn check_identifier(name: &str) -> Result<(), Error> {
 }
 
 fn check_package_name(name: &str) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(invalid_request("Choose a name."));
+    }
+    if name.contains("..") {
+        return Err(invalid_request("A package name must not contain two consecutive dots"));
+    }
     if !name.is_empty() && name.split('.').all(is_identifier) {
         Ok(())
     } else {
@@ -349,7 +358,7 @@ fn is_rename_available(el: &BridgeRenameElement) -> bool {
         Some("local") => true,
         Some("typeParameter") | Some("field") | Some("enumConstant") => el.from_source,
         Some("type") => el.from_source && !el.anonymous && el.package_name.as_deref() != Some("java.lang"),
-        Some("method") => el.from_source && !is_to_string(el),
+        Some("method") => el.from_source && !el.synthetic_record_method && !is_to_string(el),
         _ => false,
     }
 }
@@ -549,10 +558,31 @@ async fn rename_method(
     new_name: &str,
 ) -> Result<(RenameChange, HashMap<String, String>), Error> {
     if !el.from_source {
-        return Err(read_only(name));
+        let params = el.param_types.as_deref().unwrap_or_default().iter()
+            .map(|p| p.rsplit('.').next().unwrap_or(p))
+            .collect::<Vec<_>>().join(", ");
+        return Err(invalid_request(format!("{name}({params}) is read-only")));
+    }
+    if name == new_name {
+        return Err(invalid_request("This name already exists."));
     }
     check_new_name(name, new_name)?;
     let occ = collect_occurrences(dispatcher, contexts, &[name.to_owned()], None, None).await;
+    if !(el.is_static || el.is_private) {
+        // RenameSupport reinitializes a virtual-method processor with the
+        // topmost implementation before it checks the ripple of related
+        // methods. Its binary-method error therefore precedes ripple errors.
+        let mut ancestors = VecDeque::from([key.to_owned()]);
+        let mut seen = HashSet::new();
+        while let Some(ancestor) = ancestors.pop_front() {
+            if !seen.insert(ancestor.clone()) { continue; }
+            let Some(method) = occ.methods.get(&ancestor) else { continue };
+            if method.overrides.is_empty() && !method.from_source {
+                return Err(invalid_request("Method to be renamed is binary."));
+            }
+            ancestors.extend(method.overrides.iter().cloned());
+        }
+    }
     let methods = if el.is_static || el.is_private { HashSet::from([key.to_owned()]) } else { occ.ripple(key) };
     let mut binary: Vec<&BridgeRenameMethod> =
         methods.iter().filter_map(|k| occ.methods.get(k)).filter(|m| !m.from_source).collect();
@@ -587,10 +617,23 @@ async fn rename_type(
     new_name: &str,
     client: RenameClient,
 ) -> Result<(RenameChange, HashMap<String, String>), Error> {
-    if !el.from_source || el.anonymous {
+    // RenameTypeProcessor requires an ICompilationUnit. The upstream handler
+    // reports an internal error when asked to construct it for a binary type.
+    if !el.from_source {
+        return Err(Error { code: ErrorCode::InternalError, message: Cow::Borrowed("Internal error."), data: None });
+    }
+    if el.anonymous {
         return Err(read_only(name));
     }
-    check_new_name(name, new_name)?;
+    if new_name.is_empty() {
+        return Err(invalid_request("Choose a name."));
+    }
+    if !is_identifier(new_name) {
+        return Err(invalid_request(format!("The type name '{new_name}' is not a valid identifier")));
+    }
+    if name == new_name {
+        return Err(invalid_request("Please choose another name."));
+    }
     let occ = collect_occurrences(dispatcher, contexts, &[name.to_owned()], None, None).await;
     let mut change = RenameChange::default();
     let mut declaring_uri = None;
@@ -667,11 +710,14 @@ async fn rename_package(
     let mut change = RenameChange::default();
     for f in occ.files.values() {
         for o in &f.occurrences {
-            if o.kind.as_deref() == Some("package") && o.key.as_deref() == Some(pkg) && o.role.as_deref() != Some("packageDecl") {
+            if o.kind.as_deref() == Some("package") && o.key.as_deref() == Some(pkg)
+                && o.package_name.as_deref().is_none_or(|name| name == pkg)
+                && o.role.as_deref() != Some("packageDecl") {
                 change.add(&f.uri, o.start, o.length, new_name);
             }
         }
     }
+    rewrite_package_imports(dispatcher, &occ, &mut change, pkg, new_name).await;
     if !client.resource_operations {
         return Ok((change, occ.texts));
     }
@@ -722,6 +768,58 @@ async fn rename_package(
     Ok((change, occ.texts))
 }
 
+/// RenamePackageProcessor uses ImportRewrite for import declarations, so a
+/// renamed import also acquires the spacing of its new import group.
+async fn rewrite_package_imports(
+    dispatcher: &Dispatcher, occurrences: &Occurrences, change: &mut RenameChange,
+    package: &str, new_name: &str,
+) {
+    use crate::rewrite::import_rewrite::{DefaultContext, ImportRewrite, NoTypes};
+    for file in occurrences.files.values() {
+        let selected: Vec<_> = file.occurrences.iter().filter(|o| {
+            o.kind.as_deref() == Some("package") && o.key.as_deref() == Some(package)
+                && o.package_name.as_deref().is_none_or(|name| name == package)
+                && o.role.as_deref() == Some("import")
+        }).collect();
+        if selected.is_empty() { continue; }
+        let Ok(uri) = Url::parse(&file.uri) else { continue };
+        let Ok(ast) = crate::semantic_ast::fetch(dispatcher, &uri).await else { continue };
+        let options = dispatcher.context_for(Some(&uri)).await.options;
+        let mut imports = ImportRewrite::create_for_corrections(ast.clone(), &options);
+        for declaration in ast.root().list("imports") {
+            let Some(name) = declaration.child("name") else { continue };
+            if !selected.iter().any(|o| name.start() <= o.start && o.start + o.length <= name.end()) { continue; }
+            let old_name = name.identifier();
+            let Some(suffix) = old_name.strip_prefix(package) else { continue };
+            let mut old_name = old_name.clone();
+            let mut replacement = format!("{new_name}{suffix}");
+            if declaration.flag("onDemand") {
+                old_name.push_str(".*");
+                replacement.push_str(".*");
+            }
+            if declaration.flag("static") {
+                imports.remove_static_import(&old_name);
+                if let Some((owner, member)) = replacement.rsplit_once('.') {
+                    imports.add_static_import(owner, member, false, &DefaultContext);
+                }
+            } else {
+                imports.remove_import(&old_name);
+                imports.add_import(&replacement, &DefaultContext);
+            }
+        }
+        let Ok(tree) = imports.rewrite_imports(&NoTypes) else { continue };
+        let index = LineIndex::new(ast.text());
+        for edit in crate::correction::edit::tree_to_text_edits(&ast.source, &tree) {
+            let start = index.offset(edit.range.start);
+            let end = index.offset(edit.range.end);
+            if let Some(edits) = change.edits.get_mut(&file.uri) {
+                edits.retain(|(offset, length, _)| *offset + *length <= start || *offset >= end);
+            }
+            change.add(&file.uri, start, end - start, &edit.new_text);
+        }
+    }
+}
+
 /// `ChangeUtil.convertToWorkspaceEdit`: text changes sorted by compilation
 /// unit name (`TextChangeManager.getAllChanges`), then the resource changes.
 fn to_workspace_edit(change: RenameChange, texts: &HashMap<String, String>, client: RenameClient) -> WorkspaceEdit {
@@ -746,9 +844,12 @@ fn to_workspace_edit(change: RenameChange, texts: &HashMap<String, String>, clie
             }));
         }
         ops.extend(change.operations.into_iter().map(DocumentChangeOperation::Op));
-        if !ops.is_empty() {
-            edit.document_changes = Some(DocumentChanges::Operations(ops));
-        }
+        let changes = ops.into_iter().map(|operation| match operation {
+            DocumentChangeOperation::Edit(document) => super::change_util::Change::CompilationUnit(document),
+            DocumentChangeOperation::Op(resource) => super::change_util::Change::Resource(resource),
+        }).collect();
+        let converted = super::change_util::convert_to_workspace_edit(&super::change_util::Change::Composite(changes), true);
+        edit.document_changes = converted.document_changes;
     } else {
         let changes = edit.changes.as_mut().unwrap();
         for (uri, edits) in files {

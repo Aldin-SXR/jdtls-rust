@@ -69,6 +69,8 @@ pub struct HoverEnv<'a> {
     pub source_folder: &'a dyn Fn(&str) -> Option<PathBuf>,
     /// `JDTUtils.toUri(IClassFile)` of a class file seen from the hovered unit.
     pub class_file_uri: &'a dyn Fn(&ClassFileDesc) -> String,
+    /// Label of a non-modular system library, including custom VM installations.
+    pub system_library_label: &'a dyn Fn(&ClassFileDesc) -> Option<String>,
     /// Images extracted from jars for the element's Javadoc (`src` → URI).
     pub images: std::collections::HashMap<String, String>,
 }
@@ -382,7 +384,9 @@ fn source_info(e: &Element, env: &HoverEnv) -> Option<String> {
     let info = if let Some(uri) = &source_uri {
         (env.project_name)(uri)
     } else if let Some(cf) = class_file {
-        if let Some(module) = &cf.module {
+        if let Some(label) = (env.system_library_label)(cf) {
+            label
+        } else if let Some(module) = &cf.module {
             // isSystemLibrary: the JRE container; JrtPackageFragmentRoot adds the module
             let home = std::path::Path::new(&cf.root).parent().and_then(|p| p.parent());
             let version = home.and_then(|h| java_version(&h.to_string_lossy())).unwrap_or_default();
@@ -405,6 +409,18 @@ fn source_info(e: &Element, env: &HoverEnv) -> Option<String> {
     Some(info)
 }
 
+
+/// `HoverInfoProvider.isSystemLibrary`: library membership comes from the
+/// project's JRE container, including VM types whose library is a plain jar.
+fn system_library_label(ws: &crate::project::Workspace, project: &str, desc: &ClassFileDesc) -> Option<String> {
+    if desc.module.is_some() { return None; }
+    let project = ws.project(project)?;
+    if !project.classpath.iter().any(|entry| entry.is_jre_container()) { return None; }
+    let vm = project.runtime.as_ref()?;
+    if !vm.libraries.iter().any(|library| library.path == std::path::Path::new(&desc.root)) { return None; }
+    Some(format!("Java {}", vm.version.as_deref().unwrap_or_default()))
+}
+
 // ─── HoverHandler ────────────────────────────────────────────────────────────
 
 /// `HoverHandler.hover`. Returns `None` when the bridge is unavailable (the
@@ -413,6 +429,22 @@ pub async fn handle(
     dispatcher: &crate::analysis::dispatcher::Dispatcher,
     config: &crate::config::Config,
     params: &tower_lsp::lsp_types::HoverParams,
+) -> Option<Option<Hover>> {
+    handle_discovering(dispatcher, config, params, None).await
+}
+
+/// `IBuildSupport.discoverSource(classFile)` for the class file URI: true when
+/// sources were attached to the workspace.
+pub type DiscoverSource<'a> =
+    &'a (dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> + Sync);
+
+/// `HoverInfoProvider.computeHover`: a binary member without a source buffer
+/// first asks the build support to discover the library's sources.
+pub async fn handle_discovering(
+    dispatcher: &crate::analysis::dispatcher::Dispatcher,
+    config: &crate::config::Config,
+    params: &tower_lsp::lsp_types::HoverParams,
+    discover: Option<DiscoverSource<'_>>,
 ) -> Option<Option<Hover>> {
     use crate::analysis::semantic::BridgeResponse;
 
@@ -454,19 +486,53 @@ pub async fn handle(
             .map(|p| p.name.clone())
             .unwrap_or_else(|| crate::project::DEFAULT_PROJECT_NAME.to_owned()),
     };
-    let attachments = crate::features::navigation::source_attachments(&ws);
-    let response = match dispatcher.hover_info(uri, pos.line, pos.character, standalone, class_file, attachments).await {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("hover error: {e}");
+    let mut ws = ws;
+    let mut discovered = discover.is_none();
+    let (status, element) = loop {
+        let attachments = crate::features::navigation::source_attachments(&ws);
+        let response = match dispatcher
+            .hover_info(uri, pos.line, pos.character, standalone.clone(), class_file.clone(), attachments)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("hover error: {e}");
+                return None;
+            }
+        };
+        let BridgeResponse::HoverInfo { status, element, .. } = response else {
+            if let BridgeResponse::Error { message, .. } = response {
+                tracing::warn!("hover bridge error: {message}");
+            }
             return None;
+        };
+        if !discovered {
+            discovered = true;
+            // A binary member without a source buffer: `bs.discoverSource(classFile)`.
+            let binary = element
+                .as_ref()
+                .and_then(|e| serde_json::from_value::<Element>(e.clone()).ok())
+                .filter(|e| !e.has_source && matches!(e.kind.as_str(), "type" | "method" | "field"))
+                .and_then(|e| e.location.and_then(|l| l.class_file));
+            if let (Some(desc), Some(discover)) = (binary, discover) {
+                let class_file_uri = crate::features::navigation::class_file_uri(&ws, &hovered_project, &desc);
+                if discover(class_file_uri).await {
+                    ws = dispatcher.workspace.read().unwrap_or_else(|e| e.into_inner()).clone();
+                    continue;
+                }
+            }
         }
+        break (status, element);
     };
-    let BridgeResponse::HoverInfo { status, element, .. } = response else {
-        if let BridgeResponse::Error { message, .. } = response {
-            tracing::warn!("hover bridge error: {message}");
+    // The syntax server selects an unresolved simple type name by searching the source folders.
+    let (status, element) = if status == "unresolved" && crate::features::syntax_server::enabled() {
+        let attachments = crate::features::navigation::source_attachments(&ws);
+        match crate::features::syntax_server::hover_unresolved_type(dispatcher, uri, pos.line, pos.character, attachments).await {
+            Some(found) => found,
+            None => (status, element),
         }
-        return None;
+    } else {
+        (status, element)
     };
     let mut element = element.and_then(|e| match serde_json::from_value::<Element>(e) {
         Ok(e) => Some(e),
@@ -481,7 +547,7 @@ pub async fn handle(
     };
     if let Some(e) = element.as_mut() {
         let package_without_doc = e.kind == "package" && e.javadoc.is_none() && !e.is_source;
-        if (!e.has_source && matches!(e.kind.as_str(), "type" | "field")) || package_without_doc {
+        if (!e.has_source && matches!(e.kind.as_str(), "type" | "field" | "method")) || package_without_doc {
             e.attached_javadoc = attached_javadoc(dispatcher, &ws, &hovered_project, e).await;
         }
     }
@@ -505,6 +571,7 @@ pub async fn handle(
         project_name: &project_name,
         source_folder: &source_folder,
         class_file_uri: &class_file_uri,
+        system_library_label: &|desc| system_library_label(&ws, &hovered_project, desc),
         images,
     };
     Some(Some(hover(&status, element.as_ref(), &env)))
@@ -523,7 +590,7 @@ pub async fn completion_documentation(
     let ws = dispatcher.workspace.read().unwrap_or_else(|e| e.into_inner()).clone();
     let mut e = element.clone();
     let images = extract_jar_images(dispatcher, &ws, project, &e).await;
-    if !e.has_source && matches!(e.kind.as_str(), "type" | "field") {
+    if !e.has_source && matches!(e.kind.as_str(), "type" | "field" | "method") {
         e.attached_javadoc = attached_javadoc(dispatcher, &ws, project, &e).await;
     }
     let class_file_uri = |desc: &ClassFileDesc| -> String { crate::features::navigation::class_file_uri(&ws, project, desc) };
@@ -545,10 +612,11 @@ pub async fn completion_documentation(
         project_name: &project_name,
         source_folder: &source_folder,
         class_file_uri: &class_file_uri,
+        system_library_label: &|_| None,
         images,
     };
     match e.kind.as_str() {
-        "type" | "method" | "field" | "typeParameter" => {
+        "type" | "method" | "field" | "typeParameter" | "module" => {
             if markdown {
                 member_markdown(&e, &env)
             } else {
@@ -619,13 +687,16 @@ async fn attached_javadoc(
         let dir = url::Url::parse(&base).ok()?.to_file_path().ok()?;
         std::fs::read_to_string(dir.join(&rel)).ok()?
     } else {
-        // remote Javadoc locations are not fetched
-        return None;
+        let url = format!("{base}{rel}");
+        let bytes = tokio::task::spawn_blocking(move || crate::project::download::get_with_timeout(&url, std::time::Duration::from_secs(10)))
+            .await.ok()??;
+        String::from_utf8(bytes).ok()?
     };
     let mut contents = crate::javadoc::attached::JavadocContents::for_html(&html);
     match e.kind.as_str() {
         "type" => contents.type_doc(e.is_enum, e.is_annotation),
         "field" => contents.field_doc(&e.field.as_ref()?.name),
+        "method" => contents.method_doc(e.method.as_ref()?),
         "package" => contents.package_doc(),
         _ => None,
     }
@@ -719,4 +790,54 @@ fn java_version(home: &str) -> Option<String> {
         .lines()
         .find_map(|l| l.strip_prefix("JAVA_VERSION="))
         .map(|v| v.trim_matches('"').to_owned())
+}
+
+#[cfg(test)]
+mod hover_handler_test {
+    use super::*;
+    use std::sync::Arc;
+    use crate::{analysis::dispatcher::Dispatcher, config::Config, document_store::DocumentStore};
+    use crate::project::{ImportSettings, Workspace, runtime::{RuntimeRegistry, VmInstall, VmLibrary, TEST_VM_TYPE}};
+    use tower_lsp::lsp_types::{HoverParams, TextDocumentIdentifier, TextDocumentPositionParams, Position};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_hover_on_java10var() {
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let temporary = tempfile::tempdir().unwrap();
+        let original = fixtures.join("projects/eclipse/java10");
+        let root = temporary.path().join("java10");
+        for entry in walkdir::WalkDir::new(&original) {
+            let entry = entry.unwrap();
+            let destination = root.join(entry.path().strip_prefix(&original).unwrap());
+            if entry.file_type().is_dir() { std::fs::create_dir_all(destination).unwrap(); }
+            else if entry.file_type().is_file() { std::fs::copy(entry.path(), destination).unwrap(); }
+        }
+        // Unchanged TestVMType facts, including its Javadoc location.
+        let vm = VmInstall { id: "10".into(), kind: TEST_VM_TYPE.into(), name: String::new(),
+            home: fixtures.join("fakejdk/10"), version: Some("10".into()), libraries: vec![VmLibrary {
+                path: fixtures.join("fakejdk/10/rtstubs.jar"), source: None,
+                javadoc: Some("https://docs.oracle.com/javase/10/docs/api/".into())
+            }] };
+        let registry = RuntimeRegistry { default_vm: Some(vm.key()), installs: vec![vm], ..Default::default() };
+        let mut settings = ImportSettings::jdtls_defaults();
+        settings.runtime_registry = Some(registry);
+        let workspace = Workspace::import(&[root.clone()], &settings);
+        let store = Arc::new(DocumentStore::new());
+        store.set_workspace_files(workspace.java_files().keys().map(|path| url::Url::from_file_path(path).unwrap()));
+        let mut config = Config::default().with_defaults();
+        config.extended_client_capabilities = Some(json!({"classFileContentsSupport":true}));
+        let dispatcher = Dispatcher::new(store, Arc::new(tokio::sync::RwLock::new(config.clone())));
+        *dispatcher.workspace.write().unwrap() = workspace;
+        dispatcher.start_ecj().await.unwrap();
+        let uri = url::Url::from_file_path(root.join("src/main/java/foo/bar/Foo.java")).unwrap();
+        let params = HoverParams { text_document_position_params: TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri }, position: Position::new(8,34) }, work_done_progress_params: Default::default() };
+        let hover = handle(&dispatcher, &config, &params).await.flatten().expect("hover");
+        let value = serde_json::to_value(hover).unwrap();
+        let contents = value["contents"].as_array().unwrap();
+        assert_eq!("String java.lang.String.toUpperCase()", contents[0]["value"].as_str().unwrap());
+        let source = contents[2].as_str().unwrap();
+        assert!(regex::Regex::new(r"Source: \*\[Java 10\]\(jdt:/.*\)\*").unwrap().is_match(source), "{source}");
+    }
 }

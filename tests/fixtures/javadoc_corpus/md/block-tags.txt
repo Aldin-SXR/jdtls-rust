@@ -1,0 +1,11 @@
+Description.
+
+* **Parameters:**
+  * **\<T**\> element type
+  * **value** input
+* **Throws:**
+  * IOException on failure
+* **Since:**
+  * 1.0
+* @deprecated
+  * use another method

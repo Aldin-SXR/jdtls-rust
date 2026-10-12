@@ -236,7 +236,12 @@ fn to_diagnostic(document: &dyn Document, marker: &Marker, tag_support: bool) ->
     let problem_id = marker.get_int(attr::ID, 0);
     let mut d = Diagnostic {
         source: Some(SERVER_SOURCE_ID.to_owned()),
-        message: marker.get_string(attr::MESSAGE, ""),
+        message: {
+            let message = marker.get_string(attr::MESSAGE, "");
+            if message == crate::project::maven::CONFIGURATION_UPDATE_REQUIRED {
+                "Project configuration is not up-to-date with pom.xml, requires an update.".into()
+            } else { message }
+        },
         code: Some(NumberOrString::String(problem_id.to_string())),
         severity: Some(convert_severity(marker.get_int(attr::SEVERITY, -1))),
         range: convert_range(document, marker),

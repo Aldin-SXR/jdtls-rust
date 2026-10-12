@@ -47,6 +47,7 @@ final class RenameBindingService {
         boolean isStatic;
         boolean isPrivate;
         boolean recordComponent;
+        boolean syntheticRecordMethod;
         boolean topLevel;
         String declaringTypeKey;
         String declaringTypeName;
@@ -65,6 +66,7 @@ final class RenameBindingService {
         String role;              // decl, ref, constructorName, packageDecl, import
         String declaringTypeKey;
         int paramCount = -1;
+        String packageName;
     }
 
     static final class FileOccurrences {
@@ -82,6 +84,7 @@ final class RenameBindingService {
         boolean isStatic;
         boolean isPrivate;
         List<String> paramTypes;
+        List<String> overrides = new ArrayList<>();
     }
 
     static final class TargetResult {
@@ -248,6 +251,7 @@ final class RenameBindingService {
                     return describe(m.getDeclaringClass());
                 }
                 e.kind = "method";
+                e.syntheticRecordMethod = m.isSyntheticRecordMethod();
                 e.key = m.getKey();
                 e.isStatic = java.lang.reflect.Modifier.isStatic(m.getModifiers());
                 e.isPrivate = java.lang.reflect.Modifier.isPrivate(m.getModifiers());
@@ -435,6 +439,14 @@ final class RenameBindingService {
         o.name = n.getFullyQualifiedName();
         o.kind = "package";
         o.key = pkg;
+        // Export the containing package binding as well as a selected prefix;
+        // Rust decides whether the whole package or its subpackages are renamed.
+        o.packageName = pkg;
+        for (ASTNode parent = n.getParent(); parent instanceof Name enclosing; parent = parent.getParent()) {
+            if (enclosing.resolveBinding() instanceof IPackageBinding enclosingPackage) {
+                o.packageName = enclosingPackage.getName();
+            }
+        }
         o.role = "ref";
         for (ASTNode a = n.getParent(); a != null; a = a.getParent()) {
             if (a instanceof PackageDeclaration) { o.role = "packageDecl"; break; }
@@ -459,6 +471,10 @@ final class RenameBindingService {
             for (int j = i + 1; j < found.size(); j++) {
                 IMethodBinding b = found.get(j);
                 if (!virtual(b) || !a.getName().equals(b.getName())) continue;
+                if (a.overrides(b)) methods.get(a.getMethodDeclaration().getKey()).overrides
+                        .add(b.getMethodDeclaration().getKey());
+                if (b.overrides(a)) methods.get(b.getMethodDeclaration().getKey()).overrides
+                        .add(a.getMethodDeclaration().getKey());
                 if (a.overrides(b) || b.overrides(a) || a.isSubsignature(b) || b.isSubsignature(a)) {
                     String ka = a.getMethodDeclaration().getKey();
                     String kb = b.getMethodDeclaration().getKey();

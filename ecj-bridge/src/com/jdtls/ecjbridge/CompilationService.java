@@ -61,13 +61,36 @@ public class CompilationService {
     public List<BridgeDiagnostic> compile(Map<String, String> sourceFiles, List<String> classpath,
             String sourceLevel, List<String> roots, Map<String, String> expectedPackages,
             Map<String, String> generatedSourceOutput) {
-        InMemoryNameEnvironment nameEnv = new InMemoryNameEnvironment(sourceFiles, classpath);
+        return compile(sourceFiles, classpath, sourceLevel, roots, expectedPackages, generatedSourceOutput, null);
+    }
+
+    public List<BridgeDiagnostic> compile(Map<String, String> sourceFiles, List<String> classpath,
+            String sourceLevel, List<String> roots, Map<String, String> expectedPackages,
+            Map<String, String> generatedSourceOutput, Map<String, Map<String, String>> classFileOutput) {
+        // Compact source files implicitly import java.base from Java 25.
+        // Resolving that module import requires a module-aware environment
+        // even when the source project has no module-info.java.
+        boolean moduleImports = CompilerOptions.versionToJdkLevel(BridgeOptions.version(sourceLevel))
+                >= org.eclipse.jdt.internal.compiler.classfmt.ClassFileConstants.JDK25
+                && classpath.stream().anyMatch(RuntimeImage::isImage);
+        InMemoryNameEnvironment nameEnv = (ModularNameEnvironment.hasModuleInfo(sourceFiles) || moduleImports) && supportsModules(sourceLevel)
+                ? new ModularNameEnvironment(sourceFiles, classpath)
+                : new InMemoryNameEnvironment(sourceFiles, classpath);
         nameEnv.setExpectedPackages(expectedPackages);
         List<BridgeDiagnostic> diagnostics = new ArrayList<>();
 
         ICompilerRequestor requestor = result -> {
             // Collect compiled bytecode into nameEnv for cross-file resolution
             ClassFile[] classFiles = result.getClassFiles();
+            if (classFileOutput != null && classFiles != null && classFiles.length > 0) {
+                String uri = originatingUri(result.getFileName(), sourceFiles);
+                Map<String, String> compiled = classFileOutput.computeIfAbsent(uri, ignored -> new HashMap<>());
+                for (ClassFile cf : classFiles) {
+                    String name = new String(cf.fileName()).replace('\\', '/');
+                    if (!name.endsWith(".class")) name += ".class";
+                    compiled.put(name, Base64.getEncoder().encodeToString(cf.getBytes()));
+                }
+            }
             if (!result.hasErrors() && classFiles != null) {
                 for (ClassFile cf : classFiles) {
                     String name = new String(cf.fileName()).replace('\\', '/');
@@ -152,8 +175,28 @@ public class CompilationService {
                 ? sourceFiles.keySet().stream().filter(k -> k.endsWith(".java"))
                 : roots.stream().distinct().filter(sourceFiles::containsKey))
                 .map(k -> (ICompilationUnit) new InMemoryCompilationUnit(k, sourceFiles.get(k),
-                        nameEnv.expectedPackage(k)))
+                        nameEnv.expectedPackage(k))
+                        .withModule(nameEnv instanceof ModularNameEnvironment m ? m.moduleOf(k) : null))
                 .toArray(ICompilationUnit[]::new);
+        // The module graph is built from the module declarations compiled in this request: add the
+        // module-info.java files of the other modules (their problems belong to their own requests).
+        Set<String> moduleInfosAdded = new HashSet<>();
+        if (nameEnv instanceof ModularNameEnvironment modular && units.length > 0) {
+            Set<String> compiled = new HashSet<>();
+            for (ICompilationUnit u : units) compiled.add(new String(u.getFileName()));
+            List<ICompilationUnit> all = new ArrayList<>();
+            for (String uri : sourceFiles.keySet()) {
+                if (ModularNameEnvironment.isModuleInfo(uri) && !compiled.contains(uri)) {
+                    moduleInfosAdded.add(uri);
+                    all.add(new InMemoryCompilationUnit(uri, sourceFiles.get(uri), nameEnv.expectedPackage(uri))
+                            .withModule(modular.moduleOf(uri)));
+                }
+            }
+            if (!all.isEmpty()) {
+                all.addAll(Arrays.asList(units));
+                units = all.toArray(ICompilationUnit[]::new);
+            }
+        }
 
         try {
             if (units.length > 0) {
@@ -174,7 +217,19 @@ public class CompilationService {
                 aptSession.cleanup();
             }
         }
+        if (!moduleInfosAdded.isEmpty()) diagnostics.removeIf(d -> moduleInfosAdded.contains(d.uri));
         return diagnostics;
+    }
+
+    /** Whether {@code sourceLevel} ("1.8", "11", "25", ...) has modules. */
+    static boolean supportsModules(String sourceLevel) {
+        if (sourceLevel == null) return false;
+        String level = sourceLevel.startsWith("1.") ? sourceLevel.substring(2) : sourceLevel;
+        int end = 0;
+        while (end < level.length() && Character.isDigit(level.charAt(end))) end++;
+        if (end == 0) return false;
+        int major = Integer.parseInt(level.substring(0, end));
+        return !sourceLevel.startsWith("1.") && major >= 9;
     }
 
     /**

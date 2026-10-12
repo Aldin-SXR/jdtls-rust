@@ -406,18 +406,51 @@ fn copy_parameters(rw: &mut ASTRewrite, old: Node<'_>, new_lambda: RNode) {
 fn execute(op: &LambdaOperation<'_>, ctx: &Context, options: &Options) -> Option<(ASTRewrite, ImportRewrite)> {
     let mut rw = ASTRewrite::new(ctx.ast.clone());
     let mut imports = ImportRewrite::create_for_corrections(ctx.ast.clone(), options);
+    execute_into(op, &ctx.ast, options, &mut rw, &mut imports)?;
+    Some((rw, imports))
+}
+
+/// `LambdaExpressionAndMethodRefCleanUp.createFix`: every lambda of the unit that
+/// `LambdaExpressionFinder` finds, in one rewrite.
+pub fn create_clean_up(ast: &Arc<Ast>, options: &Options) -> Option<(ASTRewrite, ImportRewrite)> {
+    fn collect<'a>(node: Node<'a>, out: &mut Vec<LambdaOperation<'a>>) {
+        if node.is(NodeKind::LambdaExpression) {
+            if let Some(op) = analyze(node) {
+                // The finder does not visit the children of a lambda it rewrites.
+                out.push(op);
+                return;
+            }
+        }
+        for child in node.children() {
+            collect(child, out);
+        }
+    }
+    let mut operations = Vec::new();
+    collect(ast.root(), &mut operations);
+    if operations.is_empty() {
+        return None;
+    }
+    let mut rw = ASTRewrite::new(ast.clone());
+    let mut imports = ImportRewrite::create_for_corrections(ast.clone(), options);
+    for op in &operations {
+        execute_into(op, ast, options, &mut rw, &mut imports)?;
+    }
+    Some((rw, imports))
+}
+
+fn execute_into(op: &LambdaOperation<'_>, ast: &Arc<Ast>, options: &Options, rw: &mut ASTRewrite, imports: &mut ImportRewrite) -> Option<()> {
     let visited = op.lambda;
     let replacement = match op.action {
         Action::RemoveReturn | Action::DoNothing => {
             let new_lambda = rw.new_node(NodeKind::LambdaExpression);
-            copy_parameters(&mut rw, visited, new_lambda);
+            copy_parameters(rw, visited, new_lambda);
             if op.remove_parentheses {
                 rw.put_simple(new_lambda, "parentheses", "false");
             }
             if op.action == Action::RemoveReturn {
                 if let Some(body) = op.body {
                     let moved = rw.create_move_target(body.id);
-                    let b = parenthesize_if_needed(&mut rw, moved);
+                    let b = parenthesize_if_needed(rw, moved);
                     rw.put_child(new_lambda, "body", b);
                 }
             } else {
@@ -429,12 +462,12 @@ fn execute(op: &LambdaOperation<'_>, ctx: &Context, options: &Options) -> Option
         Action::TypeRef => {
             let invocation = op.body?;
             let reference = rw.new_node(NodeKind::TypeMethodReference);
-            let t = copy_type(&mut rw, &mut imports, &ctx.ast, options, invocation, op.class_binding?);
+            let t = copy_type(rw, imports, ast, options, invocation, op.class_binding?);
             rw.put_child(reference, "type", t);
             let name = invocation.child("name")?;
             let moved = rw.create_move_target(name.id);
             rw.put_child(reference, "name", moved);
-            cast_method_ref_if_needed(&mut rw, &mut imports, visited, reference)
+            cast_method_ref_if_needed(rw, imports, visited, reference)
         }
         Action::MethodRef => {
             let invocation = op.body?;
@@ -447,7 +480,7 @@ fn execute(op: &LambdaOperation<'_>, ctx: &Context, options: &Options) -> Option
             let name = invocation.child("name")?;
             let moved = rw.create_move_target(name.id);
             rw.put_child(reference, "name", moved);
-            cast_method_ref_if_needed(&mut rw, &mut imports, visited, reference)
+            cast_method_ref_if_needed(rw, imports, visited, reference)
         }
         Action::SuperMethodRef => {
             let invocation = op.body?;
@@ -455,12 +488,12 @@ fn execute(op: &LambdaOperation<'_>, ctx: &Context, options: &Options) -> Option
             let name = invocation.child("name")?;
             let moved = rw.create_move_target(name.id);
             rw.put_child(reference, "name", moved);
-            cast_method_ref_if_needed(&mut rw, &mut imports, visited, reference)
+            cast_method_ref_if_needed(rw, imports, visited, reference)
         }
         Action::ClassInstanceRef => {
             let creation = op.body?;
             let reference = rw.new_node(NodeKind::CreationReference);
-            let t = copy_type(&mut rw, &mut imports, &ctx.ast, options, creation, creation.type_binding()?);
+            let t = copy_type(rw, imports, ast, options, creation, creation.type_binding()?);
             rw.put_child(reference, "type", t);
             reference
         }
@@ -468,16 +501,16 @@ fn execute(op: &LambdaOperation<'_>, ctx: &Context, options: &Options) -> Option
             let expression = op.body?;
             let reference = rw.new_node(NodeKind::ExpressionMethodReference);
             let literal = rw.new_node(NodeKind::TypeLiteral);
-            let t = copy_type(&mut rw, &mut imports, &ctx.ast, options, expression, op.class_binding?);
+            let t = copy_type(rw, imports, ast, options, expression, op.class_binding?);
             rw.put_child(literal, "type", t);
             rw.put_child(reference, "expression", literal);
             let name = rw.new_simple_name("isInstance");
             rw.put_child(reference, "name", name);
-            cast_method_ref_if_needed(&mut rw, &mut imports, visited, reference)
+            cast_method_ref_if_needed(rw, imports, visited, reference)
         }
     };
     rw.replace(RNode::Orig(visited.id), Some(replacement));
-    Some((rw, imports))
+    Some(())
 }
 
 /// `QuickAssistProcessor.getConvertLambdaExpressionAndMethodRefCleanUpProposal`.
@@ -831,7 +864,8 @@ fn build_method_reference(ctx: &Context, options: &Options, lambda: Node<'_>, ex
 
 /// `QuickAssistProcessor.getFunctionalMethodForMethodReference`.
 fn functional_method_for<'a>(reference: Node<'a>) -> Option<BindingRef<'a>> {
-    let target = reference.type_binding()?;
+    // `ASTNodes.getTargetType`; the reference's own type is the same once its method resolves.
+    let target = crate::semantic_ast::resolve::target_type(reference).or_else(|| reference.type_binding())?;
     let functional = target.data().functional_method.map(|id| reference.ast.binding(id))?;
     Some(functional)
 }
@@ -840,7 +874,7 @@ fn invocation_arguments(rw: &mut ASTRewrite, begin: usize, names: &[String]) -> 
     names.iter().skip(begin).map(|n| rw.new_simple_name(n)).collect()
 }
 
-fn is_type_reference_to_instance_method(reference: Node<'_>) -> bool {
+pub(super) fn is_type_reference_to_instance_method(reference: Node<'_>) -> bool {
     if reference.is(NodeKind::TypeMethodReference) {
         return true;
     }

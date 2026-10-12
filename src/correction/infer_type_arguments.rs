@@ -130,7 +130,13 @@ fn raw_type_references<'a>(ast: &'a Ast, problem: &ProblemLocation) -> Vec<Node<
 
 /// `LocalCorrectionsSubProcessor.addTypeParametersToRawTypeReference`:
 /// `Java50FixCore.createRawTypeReferenceFix` as a `FixCorrectionProposalCore`.
+/// `LocalCorrectionsSubProcessor.getTypeParametersToRawTypeReference`: the fix, then the type arguments of the context.
 pub async fn raw_type_reference_proposals(env: &Env<'_>, ctx: &Context, problem: &ProblemLocation, proposals: &mut Vec<Proposal>) {
+    raw_type_reference_fix(env, ctx, problem, proposals).await;
+    super::unresolved_elements::type_arguments_from_context(env, ctx, problem, proposals).await;
+}
+
+async fn raw_type_reference_fix(env: &Env<'_>, ctx: &Context, problem: &ProblemLocation, proposals: &mut Vec<Proposal>) {
     let ast = ctx.ast.clone();
     let types = raw_type_references(&ast, problem);
     let Some(first) = types.first() else { return };

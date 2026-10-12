@@ -2,6 +2,7 @@
 //! DOM facts. Reparse each changed working copy without modifying editor state.
 
 use super::{formatting::FormatEnv, organize_imports::operation};
+mod classic;
 use crate::rewrite::{ASTRewrite, RNode};
 use crate::semantic_ast::{self, resolve, Ast, BindingRef, Node, NodeKind};
 use std::collections::HashSet;
@@ -12,13 +13,19 @@ use tower_lsp::lsp_types::{TextEdit, Url};
 enum Cleanup {
     InvertEquals,
     OrganizeImports,
+    /// The jdt.ui fixes of `classic` (qualify members, add annotations, final, ...).
+    Classic(classic::Kind),
+    /// The modern-Java fixes of `cleanup_modern` (switch expressions, patterns, lambdas, ...).
+    Modern(super::cleanup_modern::Kind),
 }
 
 fn cleanup(id: &str) -> Option<Cleanup> {
     match id {
         "invertEquals" | "cleanup.invert_equals" => Some(Cleanup::InvertEquals),
         "organizeImports" => Some(Cleanup::OrganizeImports),
-        _ => None,
+        _ => classic::lookup(id)
+            .map(Cleanup::Classic)
+            .or_else(|| super::cleanup_modern::lookup(id).map(Cleanup::Modern)),
     }
 }
 
@@ -54,6 +61,17 @@ async fn compute(env: &FormatEnv<'_>, uri: &Url, ids: &[String]) -> anyhow::Resu
     };
     let mut text = original.clone();
     let options = env.jdt_options(Some(uri)).await;
+    // Enable the required compiler markers that are currently ignored, so that the
+    // built ASTs have all the required problems.
+    for cleanup in &cleanups {
+        if let Cleanup::Classic(kind) = cleanup {
+            for marker in classic::required_compiler_markers(*kind) {
+                if context.options.get(*marker).is_none_or(|value| value == "ignore") {
+                    context.options.insert((*marker).to_owned(), "warning".to_owned());
+                }
+            }
+        }
+    }
     for cleanup in cleanups {
         context.files.insert(uri.to_string(), text.clone());
         match cleanup {
@@ -69,6 +87,21 @@ async fn compute(env: &FormatEnv<'_>, uri: &Url, ids: &[String]) -> anyhow::Resu
                             .expect("import edits")
                             .apply(&change.ast.source),
                     );
+                }
+            }
+            Cleanup::Classic(kind) => {
+                let ast =
+                    semantic_ast::fetch_with(env.dispatcher, uri.as_str(), context.clone()).await?;
+                if let Some(fix) = classic::create_fix(kind, &ast, &options) {
+                    text = classic::apply(fix, env.dispatcher, uri, &context, &options).await?;
+                }
+            }
+            Cleanup::Modern(kind) => {
+                let ast =
+                    semantic_ast::fetch_with(env.dispatcher, uri.as_str(), context.clone()).await?;
+                if let Some(fix) = super::cleanup_modern::create_fix(kind, &ast, &options) {
+                    text = super::cleanup_modern::apply(fix, env.dispatcher, uri, &context, &options)
+                        .await?;
                 }
             }
             Cleanup::InvertEquals => {

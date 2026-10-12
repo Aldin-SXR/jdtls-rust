@@ -137,15 +137,111 @@ impl JavaLanguageServer {
                 let attributes = request.get("attributes").cloned().unwrap_or(Value::Null);
                 let _guard = self.import_lock.lock().await;
                 let mut ws = self.workspace_snapshot();
+                let before = pc::jar_source_attachment(&ws, &class_file_uri);
                 let result = pc::update_source_attachment(&mut ws, &class_file_uri, &attributes);
                 if result.get("errorMessage").is_none() {
+                    let after = pc::jar_source_attachment(&ws, &class_file_uri);
                     self.commit_project_change(ws, None).await;
+                    // `SourceAttachUpdateHandler.elementChanged`: the source of the jar
+                    // changed (F_SOURCEATTACHED) and was not downloaded by the server.
+                    if let (Some((_, old)), Some((jar, Some(new)))) = (before, after) {
+                        if old.as_ref() != Some(&new) {
+                            self.send_event_notification(
+                                super::projects::EventType::SourceInvalidated,
+                                json!({ "affectedRootPaths": { jar.to_string_lossy(): false } }),
+                            )
+                            .await;
+                        }
+                    }
                 }
                 Ok(Some(result))
             }
+            "java.reloadBundles" => {
+                // `BundleUtils.loadBundles((ArrayList<String>) arguments.get(0))`: true unless a bundle fails.
+                let locations: Vec<String> = arg(0)
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default();
+                tokio::task::spawn_blocking(move || crate::features::bundles::load_bundles(&locations))
+                    .await.map(|loaded| Some(json!(loaded)))
+                    .map_err(|error| internal_error(error.to_string()))
+            }
+            "java.protobuf.generateSources" => {
+                // `ProtobufSupport.generateProtobufSources((ArrayList<String>) arguments.get(0), monitor)`
+                let names: Vec<String> = arg(0)
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                    .unwrap_or_default();
+                self.generate_protobuf_sources(names).await;
+                Ok(None)
+            }
             "java.project.resolveWorkspaceSymbol" => self.resolve_workspace_symbol(arg(0)).await,
+            "java.project.upgradeGradle" => {
+                // `GradleProjectImporter.upgradeGradleVersion(projectUri, gradleVersion, monitor)`: the
+                // path of the rewritten `gradle-wrapper.properties`, or null when it can't be written.
+                let uri = string(0);
+                let version = arg(1)
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| crate::project::gradle::config::DEFAULT_GRADLE_VERSION.to_owned());
+                let ws = self.workspace_snapshot();
+                let settings = self.current_import_settings().await;
+                let result = tokio::task::spawn_blocking(move || {
+                    crate::project::gradle::upgrade_gradle_version(&ws, &settings, &uri, &version)
+                })
+                .await
+                .unwrap_or(None);
+                Ok(result.map(|path| json!(path)))
+            }
+            "java.getTroubleshootingInfo" => Ok(Some(self.troubleshooting_info().await)),
+            "java.decompile" => {
+                // `ContentProviderManager.getContent(new URI(uri), monitor)`: the content of a
+                // `jdt://` class file (attached source or decompiled), an empty string for any
+                // other resource, `false` for a URI that does not parse.
+                let uri = string(0);
+                if Url::parse(&uri).is_err() {
+                    return Some(Ok(Some(json!(false))));
+                }
+                if !crate::classfile::is_class_file_uri(&Url::parse(&uri).expect("parsed above")) {
+                    return Some(Ok(Some(json!(""))));
+                }
+                self.class_file_contents(json!({ "uri": uri })).await.map(|content| Some(json!(content)))
+            }
             _ => return None,
         })
+    }
+
+    /// `TroubleshootingInfoCommand.getTroubleshootingInfo()`: the effective Maven settings
+    /// locations, the Gradle homes from the preferences and the importers in order.
+    async fn troubleshooting_info(&self) -> Value {
+        let mut info = serde_json::Map::new();
+        let preferences = crate::features::preferences::current();
+        // m2e's `IMavenConfiguration.getSettingsLocations().userSettings()` falls back to
+        // `~/.m2/settings.xml` whether or not the file exists.
+        let user_settings = preferences.get_maven_user_settings().map(str::to_owned).or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".m2/settings.xml").to_string_lossy().into_owned())
+        });
+        if let Some(user_settings) = user_settings {
+            info.insert("mavenUserSettings".into(), json!(user_settings));
+        }
+        if let Some(global_settings) = preferences.get_maven_global_settings() {
+            info.insert("mavenGlobalSettings".into(), json!(global_settings));
+        }
+        for (key, setting) in [("gradleJavaHome", "java.import.gradle.java.home"), ("gradleUserHome", "java.import.gradle.user.home")] {
+            if let Some(value) = crate::features::preferences::get_string(setting) {
+                info.insert(key.into(), json!(value));
+            }
+        }
+        info.insert(
+            "activeImporters".into(),
+            json!([
+                "org.eclipse.jdt.ls.core.internal.managers.GradleProjectImporter",
+                "org.eclipse.jdt.ls.core.internal.managers.MavenProjectImporter",
+                "org.eclipse.jdt.ls.core.internal.managers.EclipseProjectImporter",
+                "org.eclipse.jdt.ls.core.internal.managers.InvisibleProjectImporter",
+            ]),
+        );
+        Value::Object(info)
     }
 
     /// `ProjectCommand.resolveWorkspaceSymbol(SymbolInformation)`: the
@@ -228,4 +324,159 @@ fn symbol_kind(name: &str) -> Option<u32> {
         "Operator", "TypeParameter",
     ];
     KINDS.iter().position(|k| *k == name).map(|i| i as u32 + 1)
+}
+
+/// `language/progressReport`.
+enum ProtobufProgress {}
+impl tower_lsp::lsp_types::notification::Notification for ProtobufProgress {
+    type Params = Value;
+    const METHOD: &'static str = "language/progressReport";
+}
+
+static NEXT_PROTOBUF_PROGRESS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl JavaLanguageServer {
+    /// `ProtobufSupport.generateProtobufSources`: run the generate tasks of each
+    /// named project, reporting the "Running Gradle tasks" progress.
+    async fn generate_protobuf_sources(&self, names: Vec<String>) {
+        if names.is_empty() {
+            return;
+        }
+        let id = format!(
+            "{}-protobuf-{}",
+            std::process::id(),
+            NEXT_PROTOBUF_PROGRESS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let report = |done: usize, complete: bool| {
+            self.client.send_notification::<ProtobufProgress>(json!({
+                "id": id, "task": "Running Gradle tasks",
+                "status": "Generating Java sources from proto files...",
+                "totalWork": names.len(), "workDone": done, "complete": complete,
+            }))
+        };
+        report(0, false).await;
+        let settings = self.current_import_settings().await;
+        for (i, name) in names.iter().enumerate() {
+            if !name.is_empty() {
+                let ws = self.workspace_snapshot();
+                let (settings, name) = (settings.clone(), name.clone());
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::features::protobuf::run_generate_protobuf_tasks(&ws, &settings, &name)
+                })
+                .await;
+            }
+            report(i + 1, false).await;
+        }
+        report(names.len(), true).await;
+    }
+}
+
+/// `ProtobufSupport.onDidProjectsImported`.
+pub(super) async fn protobuf_projects_imported(client: &Client, ws: crate::project::Workspace, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    let names = crate::features::protobuf::projects_to_generate(&ws);
+    if names.is_empty() {
+        return;
+    }
+    client
+        .send_notification::<super::projects::ActionableNotification>(json!({
+            "severity": 3,
+            "message": "Would you like to generate Java source files out of your proto files?",
+            "commands": [{ "title": "Generate", "command": "java.protobuf.generateSources", "arguments": [names] }],
+        }))
+        .await;
+}
+
+/// `UpdateClasspathJob.SCHEDULE_DELAY`.
+const UPDATE_CLASSPATH_DELAY: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// `UpdateClasspathJob.queue`: the pending requests, by project root.
+static UPDATE_CLASSPATH_QUEUE: std::sync::Mutex<Vec<(std::path::PathBuf, crate::project::ReferencedLibraries)>> =
+    std::sync::Mutex::new(Vec::new());
+static UPDATE_CLASSPATH_SCHEDULED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl JavaLanguageServer {
+    /// `UpdateClasspathJob.update(request)`: queue the request and schedule the
+    /// job after `SCHEDULE_DELAY` (a job that is already waiting is not delayed again).
+    pub(crate) fn queue_classpath_update(&self, project_root: std::path::PathBuf, libs: crate::project::ReferencedLibraries) {
+        {
+            let mut queue = UPDATE_CLASSPATH_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            let request = (project_root, libs);
+            if !queue.contains(&request) {
+                queue.push(request);
+            }
+        }
+        if !UPDATE_CLASSPATH_SCHEDULED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let server = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(UPDATE_CLASSPATH_DELAY).await;
+                server.run_update_classpath_job().await;
+            });
+        }
+    }
+
+    /// `UpdateClasspathJob.runInWorkspace`: the queued requests of a project are
+    /// merged (include, exclude and sources are unions) and applied once.
+    async fn run_update_classpath_job(&self) {
+        // The job holds the workspace lock from the moment it stops waiting.
+        let _guard = self.import_lock.lock().await;
+        let requests = {
+            let mut queue = UPDATE_CLASSPATH_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            UPDATE_CLASSPATH_SCHEDULED.store(false, std::sync::atomic::Ordering::SeqCst);
+            std::mem::take(&mut *queue)
+        };
+        let mut merged: Vec<(std::path::PathBuf, crate::project::ReferencedLibraries)> = Vec::new();
+        for (root, libs) in requests {
+            match merged.iter_mut().find(|(r, _)| *r == root) {
+                Some((_, m)) => {
+                    for i in libs.include {
+                        if !m.include.contains(&i) {
+                            m.include.push(i);
+                        }
+                    }
+                    for x in libs.exclude {
+                        if !m.exclude.contains(&x) {
+                            m.exclude.push(x);
+                        }
+                    }
+                    m.sources.extend(libs.sources);
+                }
+                None => merged.push((root, libs)),
+            }
+        }
+        let mut ws = self.workspace_snapshot();
+        let mut changed = false;
+        for (root, libs) in &merged {
+            let Some(p) = ws
+                .projects
+                .iter_mut()
+                .find(|p| p.kind == crate::project::ProjectKind::Invisible && p.root == *root)
+            else {
+                continue;
+            };
+            let before = p.classpath.clone();
+            crate::project::invisible::update_referenced_libraries(p, libs);
+            p.derive_views();
+            changed |= p.classpath != before;
+        }
+        if changed {
+            ws.finish();
+            self.install_workspace(ws).await;
+        }
+    }
+}
+
+impl JavaLanguageServer {
+    /// `JobHelpers.waitForJobs` for the `UpdateClasspathJob`: wait until the
+    /// queued requests have been applied.
+    pub(crate) async fn wait_for_update_classpath_job(&self) {
+        let deadline = std::time::Instant::now() + UPDATE_CLASSPATH_DELAY * 5;
+        while UPDATE_CLASSPATH_SCHEDULED.load(std::sync::atomic::Ordering::SeqCst)
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
 }

@@ -75,12 +75,14 @@ fn test_preview_features_settings_disabled() {
 
 // https://github.com/eclipse/eclipse.jdt.ls/pull/1863#issuecomment-924395431
 #[test]
-#[ignore = "ECJ aborts a compilation with preview features enabled below the latest source level (26) and the server publishes that error on Foo.java; the oracle publishes no diagnostics for this invisible project"]
 fn test_preview_features_setting_enabled() {
     for fs_mode in FS_MODES {
         let mut ws = workspace_in(fs_mode);
         let root = ws.copy_and_import_folder("singlefile/java18b", Some("foo/bar/Foo.java"));
         assert!(ws.has_project_at(&root, true));
+        // A project-level marker uses the hidden project's URI, so checking
+        // only diagnostics below the linked source folder can miss it.
+        assert_eq!(ws.build_workspace(true), json!(1));
         ws.assert_no_errors(&root);
         assert_eq!(
             json!("enabled"),

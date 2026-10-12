@@ -8,7 +8,7 @@ use super::{annotation_name, ChangeKind};
 use crate::correction::edit::Env;
 use crate::correction::modifier_corrections::{find_declaring_node, Units};
 use crate::correction::{messages, CuChange, LazyChange, ProblemLocation};
-use crate::rewrite::import_rewrite::nullness::default_locations;
+use crate::rewrite::import_rewrite::nullness::{find_default_locations, module_info_default_locations};
 use crate::rewrite::import_rewrite::{DefaultContext, ImportRewrite, TypeLocation};
 use crate::rewrite::{ASTRewrite, RNode};
 use crate::semantic_ast::{problem as p, Ast, BindingRef, Node, NodeId, NodeKind, PropValue};
@@ -33,6 +33,8 @@ pub struct SignatureOperation {
     require_explicit: bool,
     pub remove_if_non_null_default: bool,
     pub non_null_default_names: Option<HashSet<String>>,
+    /// The default locations of the `module-info.java` enclosing the unit (see `hasNonNullDefault`).
+    module_defaults: std::sync::Mutex<Option<HashSet<TypeLocation>>>,
 }
 
 pub(super) struct IndexedParameter {
@@ -112,6 +114,7 @@ impl<'a> Builder<'a> {
             require_explicit: self.requires_explicit_annotation(),
             remove_if_non_null_default: false,
             non_null_default_names: None,
+            module_defaults: std::sync::Mutex::new(None),
         }
     }
 
@@ -362,7 +365,10 @@ impl SignatureOperation {
         if affected.is_some_and(|t| t.is_type_variable() || t.is_wildcard_type()) {
             return false;
         }
-        default_locations(&self.unit, node.id, names).contains(&location)
+        match find_default_locations(&self.unit, node.id, names) {
+            Some(locations) => locations.contains(&location),
+            None => self.module_defaults.lock().ok().and_then(|m| m.as_ref().map(|l| l.contains(&location))).unwrap_or(false),
+        }
     }
 
     fn marker_annotation(&self, rw: &mut ASTRewrite, imports: &mut ImportRewrite) -> RNode {
@@ -433,6 +439,11 @@ impl SignatureOperation {
 impl LazyChange for SignatureOperation {
     async fn compute(&self, env: &Env<'_>) -> anyhow::Result<Vec<CuChange>> {
         let options: BTreeMap<String, String> = env.options(&self.unit.uri).await;
+        if let (true, Some(names)) = (self.remove_if_non_null_default, &self.non_null_default_names) {
+            if let Ok(mut defaults) = self.module_defaults.lock() {
+                *defaults = module_defaults(env, &self.unit.uri, names);
+            }
+        }
         let mut rw = ASTRewrite::new(self.unit.clone());
         let mut imports = ImportRewrite::create_for_corrections(self.unit.clone(), &options);
         match self.position {
@@ -445,4 +456,21 @@ impl LazyChange for SignatureOperation {
 
 pub(super) fn qualified_names(options: &BTreeMap<String, String>) -> Option<(String, String)> {
     Some((annotation_name(options, "nullable")?, annotation_name(options, "nonnull")?))
+}
+
+/// The default locations declared by the `module-info.java` that encloses the unit `uri`
+/// (the nearest one on the path to the file system root).
+fn module_defaults(env: &Env<'_>, uri: &str, names: &HashSet<String>) -> Option<HashSet<TypeLocation>> {
+    let url = url::Url::parse(uri).ok()?;
+    let path = crate::project::uri_to_path(&url)?;
+    for dir in path.ancestors().skip(1) {
+        let candidate = dir.join("module-info.java");
+        if !candidate.is_file() {
+            continue;
+        }
+        let module_url = url::Url::from_file_path(&candidate).ok()?;
+        let source = crate::features::source_text(&env.dispatcher.store, &module_url)?;
+        return module_info_default_locations(&source, names);
+    }
+    None
 }

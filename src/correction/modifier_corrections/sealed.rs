@@ -88,7 +88,7 @@ impl LazyChange for AddSuperType {
         }
         let mut imports = ImportRewrite::create_for_corrections(target.clone(), &options);
         if let Some(binding) = self.source.binding_by_key(&self.import) {
-            let context = ConstructorImportContext { ast: target.clone(), declaration: Some(decl.id), nullness: None };
+            let context = ConstructorImportContext { ast: target.clone(), declaration: None, nullness: None };
             imports.add_import_binding(binding, &context);
         }
         Ok(vec![CuChange::rewrite(rw).with_imports(imports)])

@@ -66,7 +66,7 @@ pub fn selected_signature_key() -> Option<String> {
         key.push(';');
     }
     key.push(')');
-    if proposal.kind == kind::CONSTRUCTOR_INVOCATION {
+    if proposal.constructor || proposal.kind == kind::CONSTRUCTOR_INVOCATION {
         key.push('V');
     } else {
         key.push_str(&super::signature::to_string(&super::signature::get_return_type(signature).ok()?).ok()?);
@@ -251,12 +251,26 @@ fn static_import_names(text: &str) -> Vec<String> {
 /// URIs of `ctx.files` that live in test source folders.
 pub fn test_uris(env: &Env, ctx: &RequestContext) -> Vec<String> {
     let ws = env.dispatcher.workspace.read().unwrap_or_else(|e| e.into_inner());
+    // A file resolves to a test source folder only when its path lies below
+    // that folder, so files outside every test folder (most of a project) skip
+    // the project and source-folder lookups.
+    let test_folders: Vec<&std::path::Path> = ws
+        .projects
+        .iter()
+        .flat_map(|project| project.source_folders.iter())
+        .filter(|folder| folder.is_test)
+        .map(|folder| folder.path.as_path())
+        .collect();
+    if test_folders.is_empty() {
+        return Vec::new();
+    }
     ctx.files
         .keys()
         .filter(|u| {
             Url::parse(u).ok().is_some_and(|url| {
                 crate::project::uri_to_path(&url).is_some_and(|p| {
-                    ws.project_for_path(&p).and_then(|proj| proj.source_folder_for(&p)).is_some_and(|sf| sf.is_test)
+                    test_folders.iter().any(|folder| p.starts_with(folder))
+                        && ws.project_for_path(&p).and_then(|proj| proj.source_folder_for(&p)).is_some_and(|sf| sf.is_test)
                 })
             })
         })
@@ -329,9 +343,19 @@ impl UnitInfo {
 }
 
 pub async fn unit_info(env: &Env, uri: &Url) -> Option<(UnitInfo, RequestContext)> {
+    let (text, ctx) = unit_source(env, uri).await?;
+    Some(unit_info_of(env, uri, text, ctx))
+}
+
+/// The text of the unit and the request context that has it.
+async fn unit_source(env: &Env, uri: &Url) -> Option<(String, RequestContext)> {
     let text = crate::features::source_text(&env.store, uri)?;
     let mut ctx = env.dispatcher.context_for(Some(uri)).await;
     ctx.files.insert(uri.to_string(), text.clone());
+    Some((text, ctx))
+}
+
+fn unit_info_of(env: &Env, uri: &Url, text: String, ctx: RequestContext) -> (UnitInfo, RequestContext) {
     let doc = Doc::new(&text);
     let mut structure = CuStructure::parse(&text);
     let has_package_declaration = structure.has_package();
@@ -350,7 +374,7 @@ pub async fn unit_info(env: &Env, uri: &Url) -> Option<(UnitInfo, RequestContext
     let level = crate::project::normalize_java_version(&ctx.source_level).unwrap_or(ctx.source_level.clone());
     options.entry("org.eclipse.jdt.core.compiler.source".into()).or_insert(level.clone());
     options.entry("org.eclipse.jdt.core.compiler.compliance".into()).or_insert(level.clone());
-    Some((
+    (
         UnitInfo {
             uri: uri.clone(),
             text,
@@ -365,7 +389,7 @@ pub async fn unit_info(env: &Env, uri: &Url) -> Option<(UnitInfo, RequestContext
             all_type_names,
         },
         ctx,
-    ))
+    )
 }
 
 async fn bridge(env: &Env, ctx: &RequestContext, uri: &Url, offset: usize, query: Value) -> Option<Value> {
@@ -417,7 +441,27 @@ pub async fn completion(env: &Env, uri: &Url, position: Position, trigger_char: 
     clear();
     let prefs = Prefs::load();
     let client = Client::load();
-    let Some((unit, ctx)) = unit_info(env, uri).await else { return List::default() };
+    let Some((text, ctx)) = unit_source(env, uri).await else { return List::default() };
+    // The postfix templates read the resolved AST of the unit. Whether they
+    // apply is only known from the engine's answer, but the text says when they
+    // may: ask for the AST now, before anything else is made of the text, since
+    // it is what the answer waits for longest (it is kept by content, so
+    // `postfix_snippets` finds it).
+    let reads_ast = prefs.postfix && {
+        let doc = Doc::new(&text);
+        super::postfix::may_resolve_postfix(&doc, doc.offset(position))
+    };
+    let ast = {
+        let ctx = ctx.clone();
+        async move {
+            if reads_ast {
+                let _ = crate::semantic_ast::fetch_shallow(&env.dispatcher, uri.as_str(), ctx).await;
+            }
+        }
+    };
+    tokio::pin!(ast);
+    let mut ast_ready = futures::poll!(&mut ast).is_ready();
+    let (unit, ctx) = unit_info_of(env, uri, text, ctx);
     let offset = unit.doc.offset(position);
     let mut completion_for_constructor = false;
     if trigger_char == Some(" ") {
@@ -439,7 +483,19 @@ pub async fn completion(env: &Env, uri: &Url, position: Position, trigger_char: 
         "visibleElements": prefs.guess_mode == GuessMode::InsertBestGuessedArguments,
         "unitPackage": unit_package(env, uri),
     });
-    let Some(raw) = bridge(env, &ctx, uri, offset, query).await else { return List::default() };
+    let raw = {
+        let engine = bridge(env, &ctx, uri, offset, query);
+        tokio::pin!(engine);
+        // The engine's answer is worked on while the AST is still under way.
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut ast, if !ast_ready => ast_ready = true,
+                raw = &mut engine => break raw,
+            }
+        }
+    };
+    let Some(raw) = raw else { return List::default() };
     let result: EngineResult = serde_json::from_value(raw).unwrap_or_default();
     let context = result.context.clone().unwrap_or_default();
     let request_id = next_id();
@@ -584,7 +640,19 @@ pub async fn completion(env: &Env, uri: &Url, position: Position, trigger_char: 
         });
         items.extend(snippet_items);
         items.extend(super::javadoc_proposal::type_definition_snippets(&unit, &context, &client, &defaults));
-        if let Some((postfix_items, response)) = super::postfix::postfix_snippets(env, &ctx, &unit, &context, &client, &prefs, &defaults).await {
+        let postfix = {
+            let postfix = super::postfix::postfix_snippets(env, &ctx, &unit, &context, &client, &prefs, &defaults);
+            tokio::pin!(postfix);
+            // Its fetch of the AST joins the one above, which has to go on for that.
+            loop {
+                tokio::select! {
+                    biased;
+                    () = &mut ast, if !ast_ready => ast_ready = true,
+                    postfix = &mut postfix => break postfix,
+                }
+            }
+        };
+        if let Some((postfix_items, response)) = postfix {
             store(response);
             items.extend(postfix_items);
         }
@@ -786,3 +854,47 @@ pub async fn format_code(env: &Env, source: &str, kind: i32, delim: &str, option
 
 #[allow(dead_code)]
 fn unused(_: InsertTextMode) {}
+
+#[cfg(test)]
+mod signature_help_handler_test {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_signature_help_for_selected_completion_proposal() {
+        let fixture = crate::features::lifecycle::resource_marker_fixture::Fixture::new().await;
+        let content = concat!("package test1;\n", "public class E {\n", "\tpublic foo() {\n", "\t\tnew String()\n", "\t}\n", "}\n");
+        let file = fixture.root.join("src/test1/E.java");
+        std::fs::write(&file, content).unwrap();
+        let uri = Url::from_file_path(file).unwrap();
+        fixture.open(&uri, content);
+        let offset = content.find("new String(").unwrap() + "new String(".len();
+        let context = fixture.dispatcher.context_for(Some(&uri)).await;
+        let raw = fixture.dispatcher.code_assist(&context, uri.as_str(), offset, json!({"op":"complete", "unitPackage":"test1"})).await.unwrap();
+        let result: EngineResult = serde_json::from_value(raw).unwrap();
+        let prefs = Prefs::load();
+        let client = Client::load();
+        let completion_context = result.context.unwrap_or_default();
+        let filter = TypeFilter::default();
+        let mut collector = Collector { prefs: &prefs, client: &client, context: &completion_context, filter: &filter,
+            package_name: "test1", proposals: Vec::new(), collapsed: HashMap::new(), completion_kinds: Default::default(), is_complete: true };
+        for proposal in result.proposals { collector.accept(proposal); }
+        let selected = collector.proposals.first().expect("raw completion proposal").clone();
+        let labels = [
+            "String(byte[] arg0, int arg1, int arg2, Charset arg3)",
+            "String(byte[] bytes, int offset, int length, Charset charset)",
+            "String(byte[] [arg0, int arg1, int arg2, Charset arg3]",
+            "String(byte[] [bytes, int offset, int length, Charset charset])",
+        ];
+        let description = super::super::description::method_proposal_description(&selected);
+        assert!(labels.contains(&description.as_str()), "{description}");
+        // The original test directly assigns CompletionHandler.selectedProposal.
+        *SELECTED_PROPOSAL.lock().unwrap() = Some(selected);
+        struct ClearSelected;
+        impl Drop for ClearSelected { fn drop(&mut self) { clear_selected_proposal(); } }
+        let _clear = ClearSelected;
+        let help = crate::features::signature_help::signature_help(&fixture.dispatcher, &uri, Position::new(3,13),
+            crate::features::signature_help::Settings { enabled: true, description: false }).await;
+        let label = &help.signatures[help.active_signature.expect("active signature") as usize].label;
+        assert!(labels.contains(&label.as_str()), "{help:?}");
+    }
+}

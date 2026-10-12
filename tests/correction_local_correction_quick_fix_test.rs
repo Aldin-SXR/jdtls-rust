@@ -941,7 +941,6 @@ fn test_unchecked_conversion_list() {
 }
 
 #[test]
-#[ignore = "LocalCorrectionsSubProcessor.addTypeParametersToRawTypeReference (UnsafeElementTypeConversion, 'Change type to ...') is not ported; passes on the oracle"]
 fn test_unchecked_conversion_explicit_type_arguments() {
     let (mut t, root) = setup();
     t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.uncheckedTypeOperation", "warning");

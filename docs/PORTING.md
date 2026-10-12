@@ -97,7 +97,8 @@ byte for byte. Don't guess messages, labels, titles, sort order or edit shapes.
 ## Build notes
 
 * `build.rs` runs `mvn -f ecj-bridge/pom.xml package`. Use `-o` (offline) when building
-  the bridge by hand. JDT 3.44.0 is in `~/.m2`.
+  the bridge by hand after dependencies have been cached. The current bridge
+  depends on ECJ and JDT Core 3.46.0 (see `ecj-bridge/pom.xml`).
 * The bridge daemon is shared over a Unix socket that is versioned by the JAR's hash,
   so a rebuilt JAR always gets a fresh daemon.
 * The FernFlower decompiler comes from the JetBrains repository. Where that host is

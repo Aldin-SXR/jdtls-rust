@@ -8,6 +8,8 @@ mod sealed;
 mod split;
 mod visibility;
 
+pub(crate) use change::set_modifiers;
+pub(crate) use split::copy_all_annotations;
 pub use invalid::remove_invalid_modifiers;
 pub use methods::{abstract_method, abstract_type, native_method, requires_body};
 pub use override_annotation::{overriding_deprecated_method, remove_override_annotation};

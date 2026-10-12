@@ -70,6 +70,107 @@ final class SemanticAstService {
         public int nameOffset = -1, sourceOffset = -1;
     }
 
+    /**
+     * Writes a binding without the fields that have their default value: most of a
+     * binding's fields do not apply to its kind, and written out they were nine
+     * tenths of a response. The reader's defaults (`BindingOut::default` in
+     * `semantic_ast/wire.rs`) are the initial values of the fields here.
+     */
+    static final class BindingWriter extends com.google.gson.TypeAdapter<BindingOut> {
+        private final com.google.gson.Gson gson;
+
+        BindingWriter(com.google.gson.Gson gson) {
+            this.gson = gson;
+        }
+
+        @Override
+        public void write(com.google.gson.stream.JsonWriter out, BindingOut b) throws java.io.IOException {
+            if (b == null) {
+                out.nullValue();
+                return;
+            }
+            out.beginObject();
+            zero(out, "k", b.k);
+            zero(out, "key", b.key);
+            zero(out, "n", b.n);
+            zero(out, "m", b.m);
+            if (b.f != 0) out.name("f").value(b.f);
+            zero(out, "dim", b.dim);
+            none(out, "qn", b.qn);
+            none(out, "bn", b.bn);
+            none(out, "pkg", b.pkg);
+            none(out, "er", b.er);
+            none(out, "td", b.td);
+            none(out, "dc", b.dc);
+            none(out, "dm", b.dm);
+            none(out, "sc", b.sc);
+            none(out, "el", b.el);
+            none(out, "cmp", b.cmp);
+            none(out, "bound", b.bound);
+            none(out, "gt", b.gt);
+            none(out, "wc", b.wc);
+            none(out, "fim", b.fim);
+            none(out, "module", b.module);
+            none(out, "type", b.type);
+            none(out, "vid", b.vid);
+            none(out, "cv", b.cv);
+            none(out, "vd", b.vd);
+            none(out, "rt", b.rt);
+            none(out, "md", b.md);
+            none(out, "nameOffset", b.nameOffset);
+            none(out, "sourceOffset", b.sourceOffset);
+            ints(out, "it", b.it);
+            ints(out, "ta", b.ta);
+            ints(out, "tp", b.tp);
+            ints(out, "tbs", b.tbs);
+            ints(out, "dmeth", b.dmeth);
+            ints(out, "dfld", b.dfld);
+            ints(out, "dtyp", b.dtyp);
+            ints(out, "ctors", b.ctors);
+            ints(out, "assign", b.assign);
+            ints(out, "cast", b.cast);
+            ints(out, "pt", b.pt);
+            ints(out, "et", b.et);
+            ints(out, "pn", b.pn);
+            ints(out, "ss", b.ss);
+            ints(out, "ov", b.ov);
+            ints(out, "sm", b.sm);
+            if (b.ann != null) {
+                out.name("ann");
+                gson.toJson(b.ann, AnnotationOut[].class, out);
+            }
+            if (b.tann != null) {
+                out.name("tann");
+                gson.toJson(b.tann, AnnotationOut[].class, out);
+            }
+            if (b.pann != null) {
+                out.name("pann");
+                gson.toJson(b.pann, AnnotationOut[][].class, out);
+            }
+            out.endObject();
+        }
+
+        private static void zero(com.google.gson.stream.JsonWriter out, String name, int value) throws java.io.IOException {
+            if (value != 0) out.name(name).value(value);
+        }
+
+        private static void none(com.google.gson.stream.JsonWriter out, String name, int value) throws java.io.IOException {
+            if (value != -1) out.name(name).value(value);
+        }
+
+        private static void ints(com.google.gson.stream.JsonWriter out, String name, int[] values) throws java.io.IOException {
+            if (values == null) return;
+            out.name(name).beginArray();
+            for (int value : values) out.value(value);
+            out.endArray();
+        }
+
+        @Override
+        public BindingOut read(com.google.gson.stream.JsonReader in) {
+            throw new UnsupportedOperationException("bindings are only written");
+        }
+    }
+
     static final class AnnotationOut {
         public int annotationType;
         public MemberValueOut[] members, allMembers;
@@ -117,7 +218,8 @@ final class SemanticAstService {
             EFFECTIVELY_FINAL = 1L << 29;
     static final long CONSTRUCTOR = 1L << 30, DEFAULT_CONSTRUCTOR = 1L << 31, VARARGS = 1L << 32,
             ANNOTATION_MEMBER = 1L << 33, GENERIC_METHOD = 1L << 34, PARAMETERIZED_METHOD = 1L << 35,
-            RAW_METHOD = 1L << 36, COMPACT_CONSTRUCTOR = 1L << 37, CANONICAL_CONSTRUCTOR = 1L << 38, SYNTHETIC_RECORD_METHOD = 1L << 39;
+            RAW_METHOD = 1L << 36, COMPACT_CONSTRUCTOR = 1L << 37, CANONICAL_CONSTRUCTOR = 1L << 38, SYNTHETIC_RECORD_METHOD = 1L << 39,
+            DEFAULT_VALUE = 1L << 40;
 
     // Node flags (NodeOut.f) beyond ASTNode.getFlags() (MALFORMED 1, ORIGINAL 2, PROTECT 4, RECOVERED 8)
     static final int BOXING = 1 << 8, UNBOXING = 1 << 9, COMMENT_ROOT = 1 << 10, INFERRED_FROM_EXPECTED = 1 << 11;
@@ -142,7 +244,84 @@ final class SemanticAstService {
 
     private SemanticAstService() {}
 
+    /** What a shallow export depends on: the revision, the unit and the compiler environment. */
+    private record ShallowKey(Map<String, String> files, String uri, List<String> classpath, String sourceLevel,
+            Map<String, String> options) {
+        static ShallowKey of(BridgeProtocol.Request req) {
+            String level = req.sourceLevel == null ? "21" : req.sourceLevel;
+            return new ShallowKey(req.files, req.uri, req.classpath == null ? List.of() : req.classpath, level,
+                    BridgeOptions.shared(level));
+        }
+    }
+
+    /** The shallow exports made ahead of their request (see {@link #prime}), most recent last. */
+    private static final Map<ShallowKey, SemanticAstResponse> PRIMED = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<>(8, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<ShallowKey, SemanticAstResponse> eldest) {
+                    return size() > 4;
+                }
+            });
+    /** {@code JDTLS_AST_NO_PRIME}: make every shallow export when it is asked for. */
+    private static final boolean NO_PRIME = System.getenv("JDTLS_AST_NO_PRIME") != null;
+    /** {@code JDTLS_CONSTRUCTORS_VERIFY=<file>}: compare the constructors resolved alone with those among all declared methods. */
+    private static final String CONSTRUCTORS_VERIFY = System.getenv("JDTLS_CONSTRUCTORS_VERIFY");
+    /** The classpaths whose units have been asked for as shallow exports. */
+    private static final java.util.Set<List<String>> SHALLOW_ASKED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /**
+     * Make the shallow export of the units a compile request checks, for the revision
+     * it checks: completion asks for it after every edit, next to the code-assist
+     * call, and the first of those requests ran this code a handful of times. Only
+     * for a project whose shallow exports have been asked for. See
+     * {@code NavigationDataService.prime}.
+     */
+    static void prime(BridgeProtocol.Request req) {
+        if (NO_PRIME || !(req.files instanceof SourceSet) || req.uris == null
+                || !SHALLOW_ASKED.contains(req.classpath == null ? List.of() : req.classpath)) {
+            return;
+        }
+        for (String uri : req.uris) {
+            if (!uri.endsWith(".java") || !req.files.containsKey(uri)) continue;
+            BridgeProtocol.Request ahead = new BridgeProtocol.Request();
+            ahead.id = -1;
+            ahead.method = "semanticAst";
+            ahead.files = req.files;
+            ahead.uri = uri;
+            ahead.classpath = req.classpath;
+            ahead.sourceLevel = req.sourceLevel;
+            ahead.options = req.options;
+            ahead.shallow = true;
+            SemanticAstResponse response = shallow(ahead);
+            if (response != null) PRIMED.put(ShallowKey.of(ahead), response);
+        }
+    }
+
+    /** The export made ahead for {@code req}, as its answer; null when there is none. */
+    private static SemanticAstResponse primed(BridgeProtocol.Request req) {
+        if (req.data != null || req.classFile != null || req.files == null || req.uri == null) return null;
+        SHALLOW_ASKED.add(req.classpath == null ? List.of() : req.classpath);
+        SemanticAstResponse ahead = PRIMED.get(ShallowKey.of(req));
+        if (ahead == null) return null;
+        SemanticAstResponse answer = new SemanticAstResponse(req.id);
+        answer.strings = ahead.strings;
+        answer.nodes = ahead.nodes;
+        answer.bindings = ahead.bindings;
+        answer.problems = ahead.problems;
+        answer.comments = ahead.comments;
+        answer.cacheKey = ahead.cacheKey;
+        answer.nullableTypeUse = ahead.nullableTypeUse;
+        answer.nonNullTypeUse = ahead.nonNullTypeUse;
+        return answer;
+    }
+
     static SemanticAstResponse handle(BridgeProtocol.Request req) {
+        if (req.shallow) {
+            SemanticAstResponse ahead = primed(req);
+            if (ahead != null) return ahead;
+            SemanticAstResponse shallow = shallow(req);
+            if (shallow != null) return shallow;
+        }
         CompilationUnit cu = AstBindingsService.parse(req);
         SemanticAstResponse res = new SemanticAstResponse(req.id);
         if (cu == null) {
@@ -159,8 +338,57 @@ final class SemanticAstService {
             }
             res.cacheKey = req.data;
         }
-        new Collector(cu, res, req).collect();
+        new Collector(cu, res, req, req.shallow).collect();
         return res;
+    }
+
+    /**
+     * The unit's resolved DOM with the member data of the unit itself and of the
+     * type hierarchies it declares or names, but not of every source type reachable
+     * through member signatures, whose export grows with the project. Completion
+     * templates read the unit around the cursor: they do not wait for that export.
+     * The DOM comes from the units navigation already resolved in memory. Null when
+     * the unit cannot be resolved that way (the caller then resolves it as usual).
+     */
+    private static SemanticAstResponse shallow(BridgeProtocol.Request req) {
+        if (req.files == null || req.uri == null || req.classFile != null || !req.files.containsKey(req.uri)
+                || !standardSources(req) || !sameLibraries(req)) {
+            return null;
+        }
+        return NavigationDataService.withTargetedUnits(req, java.util.Set.of(req.uri), units -> {
+            CompilationUnit cu = units.get(req.uri);
+            if (cu == null) return null;
+            SemanticAstResponse res = new SemanticAstResponse(req.id);
+            new Collector(cu, res, req, true).collect();
+            return res;
+        });
+    }
+
+    private static boolean sameLibraries(BridgeProtocol.Request request) {
+        return ResolvedUnits.sameLibrariesAsParser(request.classpath == null ? List.of() : request.classpath);
+    }
+
+    private static final Object STANDARD_SOURCES = new Object();
+
+    /** Whether every source is a file in its package's folder outside any module. */
+    private static boolean standardSources(BridgeProtocol.Request request) {
+        if (request.classFile != null || request.files == null) return false;
+        // The uris and packages of a source set are facts of its shape.
+        if (request.files instanceof SourceSet set) {
+            return set.shape().fact(STANDARD_SOURCES, () -> standardSources(set));
+        }
+        return standardSources(request.files);
+    }
+
+    private static boolean standardSources(Map<String, String> files) {
+        Map<String, String> fragments = SourceLayout.fragmentPackages(files);
+        for (var entry : files.entrySet()) {
+            String uri = entry.getKey();
+            if (!uri.startsWith("file:") || !uri.endsWith(".java") || uri.endsWith("/module-info.java")) return false;
+            String fragment = fragments.get(uri);
+            if (fragment != null && !fragment.equals(InMemorySourceClasspath.packageOf(entry.getValue()))) return false;
+        }
+        return true;
     }
 
     private static final class Collector {
@@ -177,11 +405,16 @@ final class SemanticAstService {
         private final IdentityHashMap<IBinding, Integer> bindingIdentity = new IdentityHashMap<>();
         private final Map<Integer, IMethodBinding> methodBindings = new HashMap<>();
         private final Map<Integer, ITypeBinding> typeBindings = new HashMap<>();
+        /** Export member lists only where the collection asks for them (see {@link #shallow}). */
+        private final boolean shallow;
+        /** Keys of the types declared in the unit (shallow export). */
+        private final java.util.Set<String> declaredHere = new java.util.HashSet<>();
 
-        Collector(CompilationUnit cu, SemanticAstResponse res, BridgeProtocol.Request request) {
+        Collector(CompilationUnit cu, SemanticAstResponse res, BridgeProtocol.Request request, boolean shallow) {
             this.cu = cu;
             this.res = res;
             this.request = request;
+            this.shallow = shallow;
         }
 
         void collect() {
@@ -204,9 +437,26 @@ final class SemanticAstService {
                     }
                 });
             }
+            if (shallow) {
+                for (ASTNode node : order) {
+                    ITypeBinding type = node instanceof AbstractTypeDeclaration d ? d.resolveBinding()
+                            : node instanceof AnonymousClassDeclaration d ? d.resolveBinding() : null;
+                    if (type != null) declaredHere.add(type.getKey());
+                }
+            }
             // Pass 2: serialize.
             for (ASTNode node : order) {
                 nodes.add(node(node, node != cu && node.getParent() == null));
+            }
+            if (shallow) {
+                // The types the unit's nodes resolve to, and their supertypes, list
+                // their members as the complete export does for every source type:
+                // a scope lookup may start at any of them.
+                java.util.Set<String> seen = new java.util.HashSet<>();
+                for (NodeOut node : new ArrayList<>(nodes)) {
+                    scopeMembers(typeBindings.get(node.b), seen);
+                    scopeMembers(typeBindings.get(node.tb), seen);
+                }
             }
             // Export member data for owner and declared-field type hierarchies.
             // Rust applies visibility and builds operations; parameter and return
@@ -237,7 +487,9 @@ final class SemanticAstService {
             }
             hierarchyGraph(cu.getAST().resolveWellKnownType("java.lang.Object"), new java.util.HashSet<>());
             constructorMembers(cu.getAST().resolveWellKnownType("java.lang.Object"));
-            boolean conditional = nodeIndex.keySet().stream().anyMatch(n -> n instanceof ConditionalExpression);
+            // The relations between types and between methods serve the corrections of
+            // a complete export; the shallow one leaves them out.
+            boolean conditional = !shallow && nodeIndex.keySet().stream().anyMatch(n -> n instanceof ConditionalExpression);
             if (conditional) {
                 java.util.Set<String> seen = new java.util.HashSet<>();
                 for (IMethodBinding method : new ArrayList<>(methodBindings.values())) {
@@ -249,11 +501,17 @@ final class SemanticAstService {
             for (String name : new String[] {"boolean", "byte", "char", "short", "int", "long", "float", "double"}) {
                 binding(cu.getAST().resolveWellKnownType(name));
             }
+            // Shallow: the member lists it adds (the receivers of unresolved names) are
+            // read by scope lookups; the relations it asks for are not exported.
             boolean unresolved = unresolvedInvocations();
             namespaceAnnotations();
             memberSourceData();
-            if (unresolved || conditional || order.stream().anyMatch(n -> n instanceof ExpressionStatement)) typeRelations(unresolved);
-            methodRelations();
+            if (!shallow) {
+                // Anonymous class creations are lambda conversion candidates (`LambdaExpressionsFixCore`).
+                boolean anonymous = order.stream().anyMatch(n -> n instanceof ClassInstanceCreation c && c.getAnonymousClassDeclaration() != null);
+                if (unresolved || conditional || anonymous || order.stream().anyMatch(n -> n instanceof ExpressionStatement)) typeRelations(unresolved);
+                methodRelations();
+            }
             List<Integer> comments = new ArrayList<>();
             for (Object o : cu.getCommentList()) {
                 Integer idx = nodeIndex.get(o);
@@ -461,6 +719,12 @@ final class SemanticAstService {
                 out.annotation = ab == null ? null : annotation(ab);
             } else if (node instanceof ModuleDeclaration d) {
                 out.b = binding(d.resolveBinding());
+            } else if (node instanceof MemberRef d) {
+                // Javadoc `{@link Type#field}` (QuickAssistProcessorUtil.getDeprecatedFieldReplacement)
+                out.b = binding(d.resolveBinding());
+            } else if (node instanceof MethodRef d) {
+                // Javadoc `{@link Type#method()}` (QuickAssistProcessorUtil.isDeprecatedMethodCallWithReplacement)
+                out.b = binding(d.resolveBinding());
             }
         }
 
@@ -475,13 +739,25 @@ final class SemanticAstService {
             return out;
         }
 
+        /**
+         * Shallow export: nesting of the member lists of types declared outside the
+         * unit. Their members are listed for scope lookups, which read a member's name,
+         * modifiers, kind, declaring class and parameter types: a member first met
+         * there is exported with those only (a stub), without the annotations, return
+         * and exception types that would load the classes they name for every member
+         * of every supertype. A member the unit itself refers to is exported in full.
+         */
+        private int memberLists;
+        /** Index → binding of the members exported as stubs so far. */
+        private final Map<Integer, IBinding> stubs = new HashMap<>();
+
         private int binding(IBinding binding) {
             if (binding == null) {
                 return -1;
             }
             Integer known = bindingIdentity.get(binding);
             if (known != null) {
-                return known;
+                return completed(known);
             }
             String key = null;
             try {
@@ -494,7 +770,7 @@ final class SemanticAstService {
                 known = bindingIndex.get(lookup);
                 if (known != null) {
                     bindingIdentity.put(binding, known);
-                    return known;
+                    return completed(known);
                 }
             }
             BindingOut b = new BindingOut();
@@ -506,6 +782,52 @@ final class SemanticAstService {
             }
             b.k = binding.getKind();
             b.key = str(key);
+            boolean stub = shallow && memberLists > 0 && (binding instanceof IMethodBinding || binding instanceof IVariableBinding);
+            if (stub) {
+                stubs.put(idx, binding);
+            }
+            fill(b, idx, binding, stub);
+            return idx;
+        }
+
+        /** A stub met again outside a member list is referred to by the unit: export the rest of it. */
+        private int completed(int idx) {
+            if (memberLists == 0 && !stubs.isEmpty()) {
+                IBinding stub = stubs.remove(idx);
+                if (stub != null) fill(bindings.get(idx), idx, stub, false);
+            }
+            return idx;
+        }
+
+        private void fill(BindingOut b, int idx, IBinding binding, boolean stub) {
+            if (stub) {
+                try {
+                    b.n = str(binding.getName());
+                    b.m = binding.getModifiers();
+                    long f = 0;
+                    if (binding instanceof IVariableBinding v) {
+                        if (v.isField()) f |= FIELD;
+                        if (v.isEnumConstant()) f |= ENUM_CONSTANT;
+                        ITypeBinding owner = v.getDeclaringClass();
+                        if (v.isField() ? owner != null && owner.isFromSource() : true) f |= FROM_SOURCE;
+                        b.f = f;
+                        b.dc = binding(owner);
+                    } else if (binding instanceof IMethodBinding mb) {
+                        methodBindings.put(idx, mb);
+                        if (mb.isConstructor()) f |= CONSTRUCTOR;
+                        if (mb.isDefaultConstructor()) f |= DEFAULT_CONSTRUCTOR;
+                        if (mb.isVarargs()) f |= VARARGS;
+                        b.f = f;
+                        b.dc = binding(mb.getDeclaringClass());
+                        b.pt = bindings(mb.getParameterTypes());
+                        IMethodBinding decl = mb.getMethodDeclaration();
+                        b.md = decl == mb ? idx : binding(decl);
+                    }
+                } catch (RuntimeException e) {
+                    // keep what we have
+                }
+                return;
+            }
             try {
                 b.n = str(binding.getName());
                 b.m = binding.getModifiers();
@@ -535,6 +857,9 @@ final class SemanticAstService {
                     if (v.isParameter()) f |= PARAMETER;
                     if (v.isRecordComponent()) f |= RECORD_COMPONENT;
                     if (v.isEffectivelyFinal()) f |= EFFECTIVELY_FINAL;
+                    // A variable binding has no isFromSource(); a field is from source when its declaring class is.
+                    ITypeBinding owner = v.getDeclaringClass();
+                    if (v.isField() ? owner != null && owner.isFromSource() : true) f |= FROM_SOURCE;
                     b.f = f;
                     b.vid = v.getVariableId();
                     Object cv = v.getConstantValue();
@@ -554,6 +879,8 @@ final class SemanticAstService {
                     if (mb.isGenericMethod()) f |= GENERIC_METHOD;
                     if (mb.isParameterizedMethod()) f |= PARAMETERIZED_METHOD;
                     if (mb.isRawMethod()) f |= RAW_METHOD;
+                    // An annotation member with a default value (`IMethodBinding.getDefaultValue() != null`).
+                    try { if (mb.isAnnotationMember() && mb.getDefaultValue() != null) f |= DEFAULT_VALUE; } catch (RuntimeException e) { /* recovered binding */ }
                     if (mb.isCompactConstructor()) f |= COMPACT_CONSTRUCTOR;
                     if (mb.isCanonicalConstructor()) f |= CANONICAL_CONSTRUCTOR;
                     b.f = f;
@@ -587,7 +914,6 @@ final class SemanticAstService {
             } catch (RuntimeException e) {
                 // keep what we have
             }
-            return idx;
         }
 
         // Assignment relations and functional-method bindings are compiler data.
@@ -753,9 +1079,47 @@ final class SemanticAstService {
             for (ITypeBinding bound : type.getTypeBounds()) hierarchyGraph(bound, seen);
         }
 
+        private void scopeMembers(ITypeBinding type, java.util.Set<String> seen) {
+            if (type == null || type.isPrimitive() || type.isNullType() || !seen.add(String.valueOf(type.getKey()))) return;
+            if (listsMembers(type)) {
+                BindingOut out = bindings.get(binding(type));
+                if (out.dmeth == null && out.dfld == null && out.dtyp == null) {
+                    boolean listed = listedOnly(type);
+                    if (listed) memberLists++;
+                    try {
+                        out.dmeth = bindings(type.getDeclaredMethods());
+                        out.dfld = bindings(type.getDeclaredFields());
+                        out.dtyp = bindings(type.getDeclaredTypes());
+                    } finally {
+                        if (listed) memberLists--;
+                    }
+                }
+            }
+            scopeMembers(type.getSuperclass(), seen);
+            for (ITypeBinding parent : type.getInterfaces()) scopeMembers(parent, seen);
+        }
+
+        /** The types whose members the complete export lists wherever it meets them. */
+        private static boolean listsMembers(ITypeBinding t) {
+            return (t.isFromSource() || t.isEnum() || t.isAnnotation()) && !t.isParameterizedType() && !t.isRawType()
+                    && !t.isCapture() && !t.isWildcardType() && !t.isTypeVariable() && !t.isArray();
+        }
+
+        /** Whether the members of {@code type} are listed as stubs (see {@link #memberLists}). */
+        private boolean listedOnly(ITypeBinding type) {
+            return shallow && !declaredHere.contains(type.getKey());
+        }
+
         private void localTypeMethods(ITypeBinding type, java.util.Set<String> seen) {
             if (type == null || type.isPrimitive() || type.isArray() || !seen.add(type.getKey())) return;
-            bindings.get(binding(type)).dmeth = bindings(type.getDeclaredMethods());
+            int owner = binding(type);
+            boolean listed = listedOnly(type);
+            if (listed) memberLists++;
+            try {
+                bindings.get(owner).dmeth = bindings(type.getDeclaredMethods());
+            } finally {
+                if (listed) memberLists--;
+            }
             localTypeMethods(type.getSuperclass(), seen);
             for (ITypeBinding parent : type.getInterfaces()) localTypeMethods(parent, seen);
             for (ITypeBinding bound : type.getTypeBounds()) localTypeMethods(bound, seen);
@@ -764,6 +1128,7 @@ final class SemanticAstService {
         /** Ranges and parameter names are binding metadata, never generated code. */
         private void memberSourceData() {
             applySourceMembers(sourceMembers(cu));
+            if (shallow) return;
             Map<String, String> types = new LinkedHashMap<>();
             for (BindingOut b : bindings) {
                 if (b.k == IBinding.TYPE && b.dmeth != null && b.bn >= 0) {
@@ -787,6 +1152,29 @@ final class SemanticAstService {
             }
             java.util.Set<String> parsed = new java.util.HashSet<>();
             parsed.add(request.uri);
+            Map<String, List<MemberSourceData>> sourceMetadata = null;
+            boolean batchSources = batchSourceMembers();
+            if (batchSources && request.files != null) {
+                // Only the units declaring the members of interest are needed;
+                // resolve those against the workspace, not the whole workspace.
+                java.util.Set<String> owners = new java.util.LinkedHashSet<>();
+                for (String path : types.values()) {
+                    for (String uri : request.files.keySet()) {
+                        if (uri.endsWith("/" + path)) { owners.add(uri); break; }
+                    }
+                }
+                owners.remove(request.uri);
+                if (!owners.isEmpty()) {
+                    sourceMetadata = NavigationDataService.withTargetedUnits(request, owners, units -> {
+                        Map<String, List<MemberSourceData>> result = new HashMap<>();
+                        units.forEach((uri, unit) -> result.put(uri, sourceMembers(unit)));
+                        return result;
+                    });
+                    if (sourceMetadata != null && System.getenv("JDTLS_NAV_VERIFY") != null) {
+                        verifyMemberSourceData(owners, sourceMetadata);
+                    }
+                }
+            }
             for (Map.Entry<String, String> typeEntry : types.entrySet()) {
                 String type = typeEntry.getKey();
                 String path = typeEntry.getValue();
@@ -808,8 +1196,23 @@ final class SemanticAstService {
                     List<MemberSourceData> data;
                     synchronized (MEMBER_SOURCE_CACHE) { data = MEMBER_SOURCE_CACHE.get(cacheKey); }
                     if (data == null) {
-                        CompilationUnit unit = AstBindingsService.parse(other);
-                        data = unit == null ? List.of() : sourceMembers(unit);
+                        if (batchSources) {
+                            if (sourceMetadata == null) {
+                                // Resolve the source set once. Reparsing every
+                                // member's owner against the entire workspace
+                                // otherwise makes first completion quadratic.
+                                sourceMetadata = NavigationDataService.withSourceSnapshot(request, units -> {
+                                    Map<String, List<MemberSourceData>> result = new HashMap<>();
+                                    for (var unit : units.list) result.put(unit.uri, sourceMembers(unit.cu));
+                                    return result;
+                                });
+                            }
+                            data = sourceMetadata.get(fileUri);
+                        }
+                        if (data == null) {
+                            CompilationUnit unit = AstBindingsService.parse(other);
+                            data = unit == null ? List.of() : sourceMembers(unit);
+                        }
                         synchronized (MEMBER_SOURCE_CACHE) { MEMBER_SOURCE_CACHE.put(cacheKey, data); }
                     }
                     applySourceMembers(data);
@@ -847,6 +1250,36 @@ final class SemanticAstService {
                     if (declaration.sm != null) b.sm = declaration.sm;
                 }
             }
+        }
+
+        /** Shadow check ({@code JDTLS_NAV_VERIFY=<file>}): targeted data must equal the whole-workspace data. */
+        private void verifyMemberSourceData(java.util.Set<String> owners, Map<String, List<MemberSourceData>> targeted) {
+            String line;
+            try {
+                Map<String, List<MemberSourceData>> full = NavigationDataService.withSourceSnapshot(request, units -> {
+                    Map<String, List<MemberSourceData>> result = new HashMap<>();
+                    for (var unit : units.list) {
+                        if (owners.contains(unit.uri)) result.put(unit.uri, sourceMembers(unit.cu));
+                    }
+                    return result;
+                });
+                line = full.equals(targeted) ? "MATCH op=memberSourceData"
+                        : "MISMATCH op=memberSourceData uri=" + request.uri + "\n  targeted=" + targeted + "\n  full=" + full;
+            } catch (RuntimeException e) {
+                line = "VERIFY-ERROR op=memberSourceData " + e;
+            }
+            try {
+                java.nio.file.Files.writeString(java.nio.file.Path.of(System.getenv("JDTLS_NAV_VERIFY")), line + "\n",
+                        java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (java.io.IOException | RuntimeException e) {
+                System.err.println("NAV-TARGETED " + line);
+            }
+        }
+
+        private boolean batchSourceMembers() {
+            // Nonstandard package fragments, modules and virtual units keep
+            // their specialized resolver; the metadata exported is identical.
+            return standardSources(request);
         }
 
         // Standalone DOM PackageBinding.getAnnotations requires a workspace
@@ -922,9 +1355,33 @@ final class SemanticAstService {
 
         private void hierarchyMembers(ITypeBinding type) {
             BindingOut out = bindings.get(binding(type));
-            if (out.dmeth == null) out.dmeth = bindings(type.getDeclaredMethods());
-            if (out.dfld == null) out.dfld = bindings(type.getDeclaredFields());
-            if (out.dtyp == null) out.dtyp = bindings(type.getDeclaredTypes());
+            boolean listed = listedOnly(type);
+            if (listed) memberLists++;
+            try {
+                if (out.dmeth == null) out.dmeth = bindings(type.getDeclaredMethods());
+                if (out.dfld == null) out.dfld = bindings(type.getDeclaredFields());
+                if (out.dtyp == null) out.dtyp = bindings(type.getDeclaredTypes());
+            } finally {
+                if (listed) memberLists--;
+            }
+        }
+
+        /** Shadow check: the constructors resolved alone are the ones among all declared methods, in their order. */
+        private static void verifyConstructors(ITypeBinding type, IMethodBinding[] alone, List<IMethodBinding> declared) {
+            List<String> mine = new ArrayList<>();
+            for (IMethodBinding method : alone) mine.add(method.getKey());
+            List<String> theirs = new ArrayList<>();
+            for (IMethodBinding method : declared) theirs.add(method.getKey());
+            String line = (mine.equals(theirs) ? "MATCH" : "MISMATCH") + " constructors " + type.getKey()
+                    + (mine.equals(theirs) ? "" : "\n  alone=" + mine + "\n  declared=" + theirs);
+            try {
+                synchronized (SemanticAstService.class) {
+                    java.nio.file.Files.writeString(java.nio.file.Path.of(CONSTRUCTORS_VERIFY), line + "\n",
+                            java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+                }
+            } catch (java.io.IOException e) {
+                // the comparison is lost, not the answer
+            }
         }
 
         private void constructorMembers(ITypeBinding type) {
@@ -932,11 +1389,22 @@ final class SemanticAstService {
             int id = binding(type);
             BindingOut out = bindings.get(id);
             if (out.ctors != null) return;
-            List<IMethodBinding> constructors = new ArrayList<>();
-            for (IMethodBinding method : type.getDeclaredMethods()) {
-                if (method.isConstructor()) constructors.add(method);
+            IMethodBinding[] constructors = BridgeDomResolver.declaredConstructors(type);
+            if (constructors == null || CONSTRUCTORS_VERIFY != null) {
+                List<IMethodBinding> declared = new ArrayList<>();
+                for (IMethodBinding method : type.getDeclaredMethods()) {
+                    if (method.isConstructor()) declared.add(method);
+                }
+                if (constructors != null) verifyConstructors(type, constructors, declared);
+                constructors = declared.toArray(new IMethodBinding[0]);
             }
-            out.ctors = bindings(constructors.toArray(new IMethodBinding[0]));
+            boolean listed = listedOnly(type);
+            if (listed) memberLists++;
+            try {
+                out.ctors = bindings(constructors);
+            } finally {
+                if (listed) memberLists--;
+            }
         }
 
         private static long typeFlags(ITypeBinding t) {
@@ -987,8 +1455,7 @@ final class SemanticAstService {
             b.bound = binding(t.getBound());
             b.wc = binding(t.getWildcard());
             b.gt = binding(t.getGenericTypeOfWildcardType());
-            if (t.isFromSource() && !t.isParameterizedType() && !t.isRawType() && !t.isCapture()
-                    && !t.isWildcardType() && !t.isTypeVariable() && !t.isArray()) {
+            if (listsMembers(t) && (!shallow || declaredHere.contains(t.getKey()))) {
                 b.dmeth = bindings(t.getDeclaredMethods());
                 b.dfld = bindings(t.getDeclaredFields());
                 b.dtyp = bindings(t.getDeclaredTypes());

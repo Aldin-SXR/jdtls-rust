@@ -17,7 +17,6 @@ fn setup() -> (QuickFixTest, PathBuf) {
 }
 
 #[test]
-#[ignore = "ConstructorFromSuperclassProposal not ported yet (the generated constructor differs: no TODO body comment, position)"]
 fn test_undefined_constructor_from_super_class() {
     let (mut t, root) = setup();
     let mut buf = String::new();
@@ -46,7 +45,6 @@ fn test_undefined_constructor_from_super_class() {
 }
 
 #[test]
-#[ignore = "ConstructorFromSuperclassProposal not ported yet (thrown exceptions, imports and body differ)"]
 fn test_multiple_undefined_constructor_from_super_class() {
     let (mut t, root) = setup();
     let mut buf = String::new();
@@ -92,7 +90,6 @@ fn test_multiple_undefined_constructor_from_super_class() {
 }
 
 #[test]
-#[ignore = "NotVisibleConstructor super-constructor proposals not ported yet"]
 fn test_not_visible_constructor_from_super_class() {
     let (mut t, root) = setup();
     let mut buf = String::new();

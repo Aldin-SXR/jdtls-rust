@@ -28,7 +28,10 @@ pub struct NodeOut {
     pub ls: Vec<Vec<i32>>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// A binding. The bridge leaves out the fields that have their default value
+/// (see `SemanticAstService.BindingWriter`): the defaults below are part of
+/// the wire format.
+#[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct BindingOut {
     pub k: i32,
@@ -85,6 +88,19 @@ pub struct BindingOut {
     pub name_offset: i32,
     #[serde(default = "minus_one", rename = "sourceOffset")]
     pub source_offset: i32,
+}
+
+impl Default for BindingOut {
+    fn default() -> Self {
+        BindingOut {
+            k: 0, key: 0, n: 0, m: 0, f: 0, dim: 0,
+            qn: -1, bn: -1, pkg: -1, er: -1, td: -1, dc: -1, dm: -1, sc: -1, el: -1, cmp: -1, bound: -1, wc: -1, gt: -1,
+            it: None, ta: None, tp: None, tbs: None, dmeth: None, dfld: None, dtyp: None, ctors: None,
+            typ: -1, vid: -1, cv: -1, vd: -1, rt: -1, md: -1,
+            pt: None, et: None, pn: None, sm: None, ss: None, ov: None, assign: None, cast: None,
+            fim: -1, module: -1, ann: None, tann: None, pann: None, name_offset: -1, source_offset: -1,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

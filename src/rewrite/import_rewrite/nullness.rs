@@ -92,18 +92,26 @@ pub fn default_locations(
     start: NodeId,
     names: &HashSet<String>,
 ) -> HashSet<TypeLocation> {
+    find_default_locations(ast, start, names).unwrap_or_default()
+}
+/// [`default_locations`], `None` when no enclosing element carries a default annotation.
+pub fn find_default_locations(
+    ast: &Ast,
+    start: NodeId,
+    names: &HashSet<String>,
+) -> Option<HashSet<TypeLocation>> {
     let mut node = Some(ast.node(start));
     while let Some(current) = node {
         if current.kind() == NodeKind::CompilationUnit {
             if let Some(package) = current.child("package").and_then(|p| p.binding()) {
                 let annotations = named(ast, &package.data().annotations, names);
                 if !annotations.is_empty() {
-                    return annotation_locations(ast, &annotations);
+                    return Some(annotation_locations(ast, &annotations));
                 }
                 if let Some(module) = package.data().module.map(|id| ast.binding(id)) {
                     let annotations = named(ast, &module.data().annotations, names);
                     if !annotations.is_empty() {
-                        return annotation_locations(ast, &annotations);
+                        return Some(annotation_locations(ast, &annotations));
                     }
                 }
             }
@@ -148,12 +156,12 @@ pub fn default_locations(
                 names,
             );
             if !annotations.is_empty() {
-                return annotation_locations(ast, &annotations);
+                return Some(annotation_locations(ast, &annotations));
             }
         }
         node = current.parent();
     }
-    HashSet::new()
+    None
 }
 fn annotation_locations(ast: &Ast, annotations: &[&Annotation]) -> HashSet<TypeLocation> {
     let mut locations = HashSet::new();
@@ -270,4 +278,151 @@ pub fn inherited_parameter_annotations<'a>(
         .flatten()
         .filter(|a| copy_on_inherit(a, method.ast, options, defaults, TypeLocation::Parameter))
         .collect()
+}
+
+/// The default locations declared by the annotations of a `module-info.java` (an annotation of
+/// one of `names`, matched by qualified name or through the unit's imports): the Java model's
+/// `IModuleDescription` annotations that `NullAnnotationsRewriteOperations.hasNonNullDefault`
+/// reads. `None` when the module is not annotated. An annotation without arguments takes the
+/// locations of `@NonNullByDefault`'s default value.
+pub fn module_info_default_locations(source: &str, names: &HashSet<String>) -> Option<HashSet<TypeLocation>> {
+    let stripped = strip_comments(source);
+    let at = find_module_keyword(&stripped)?;
+    let (imports_text, header) = stripped[..at].split_at(stripped[..at].find('@').unwrap_or(at));
+    let imports: Vec<&str> = imports_text
+        .split(';')
+        .filter_map(|s| s.trim().strip_prefix("import"))
+        .map(str::trim)
+        .filter(|s| !s.starts_with("static"))
+        .collect();
+    let mut result: Option<HashSet<TypeLocation>> = None;
+    let bytes = header.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'@' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$' || bytes[i] == b'.' || bytes[i].is_ascii_whitespace() && header[start..i].trim_end().ends_with('.')) {
+            i += 1;
+        }
+        let name: String = header[start..i].split_whitespace().collect();
+        let mut arguments = None;
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'(' {
+            let mut depth = 0;
+            let mut k = j;
+            while k < bytes.len() {
+                match bytes[k] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            arguments = Some(&header[j + 1..k.min(header.len())]);
+            i = (k + 1).min(bytes.len());
+        }
+        let qualified = if name.contains('.') && names.contains(&name) {
+            Some(name.clone())
+        } else {
+            imports
+                .iter()
+                .find_map(|imp| {
+                    if imp.ends_with(&format!(".{name}")) {
+                        Some((*imp).to_owned())
+                    } else if let Some(pkg) = imp.strip_suffix(".*") {
+                        Some(format!("{pkg}.{name}"))
+                    } else {
+                        None
+                    }
+                })
+                .filter(|q| names.contains(q))
+        };
+        if qualified.is_none() {
+            continue;
+        }
+        let mut locations = HashSet::new();
+        match arguments.map(str::trim).filter(|a| !a.is_empty()) {
+            None => locations.extend([
+                TypeLocation::Parameter,
+                TypeLocation::ReturnType,
+                TypeLocation::Field,
+                TypeLocation::TypeBound,
+                TypeLocation::TypeArgument,
+            ]),
+            Some(arguments) => {
+                let value = arguments.split_once('=').map_or(arguments, |(_, v)| v);
+                for token in value.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                    locations.extend(match token {
+                        "PARAMETER" => Some(TypeLocation::Parameter),
+                        "RETURN_TYPE" => Some(TypeLocation::ReturnType),
+                        "FIELD" => Some(TypeLocation::Field),
+                        "TYPE_PARAMETER" => Some(TypeLocation::TypeParameter),
+                        "TYPE_BOUND" => Some(TypeLocation::TypeBound),
+                        "TYPE_ARGUMENT" => Some(TypeLocation::TypeArgument),
+                        "ARRAY_CONTENTS" => Some(TypeLocation::ArrayContents),
+                        "LOCAL_VARIABLE" => Some(TypeLocation::LocalVariable),
+                        _ => None,
+                    });
+                }
+            }
+        }
+        result.get_or_insert_with(HashSet::new).extend(locations);
+    }
+    result
+}
+
+fn strip_comments(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.peek() == Some(&'/') {
+            for n in chars.by_ref() {
+                if n == '\n' {
+                    out.push('\n');
+                    break;
+                }
+            }
+        } else if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut prev = ' ';
+            for n in chars.by_ref() {
+                if prev == '*' && n == '/' {
+                    break;
+                }
+                prev = n;
+            }
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The offset of the `module` keyword (after an optional `open`) that starts the declaration.
+fn find_module_keyword(source: &str) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut search = 0;
+    while let Some(found) = source[search..].find("module") {
+        let at = search + found;
+        let before_ok = at == 0 || bytes[at - 1].is_ascii_whitespace() || bytes[at - 1] == b')';
+        let after_ok = bytes.get(at + 6).is_some_and(|b| b.is_ascii_whitespace());
+        if before_ok && after_ok {
+            return Some(at);
+        }
+        search = at + 6;
+    }
+    None
 }

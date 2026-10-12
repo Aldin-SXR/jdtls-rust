@@ -251,7 +251,7 @@ impl<'a> Conv<'a> {
         let one = |d: Dom| vec![d];
         match k {
             "line_comment" | "block_comment" => Vec::new(),
-            "ERROR" => self.convs(n),
+            "ERROR" | "pattern" => self.convs(n),
             "package_declaration" => one(self.decl("PackageDeclaration", n, self.decl_children(n))),
             "import_declaration" => {
                 let children = named_children(n).into_iter().filter(|c| c.kind() != "asterisk").map(|c| self.name_chain(c)).collect();

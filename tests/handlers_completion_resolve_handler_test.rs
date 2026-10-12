@@ -38,10 +38,10 @@ fn test_snippet_while_item_defaults_enabled_generic_snippets() {
 }
 
 #[test]
-#[ignore = "@Disabled upstream: requires a real JDK, instead of stubbed JRE with no module info"]
 fn test_module_completion_resolve_shows_documentation() {
     let mut t = setup();
     t.ws.import_projects(&["eclipse/java25"]);
+    t.ws.use_default_runtime("25");
     let root = t.ws.project_root("java25");
     let uri = url::Url::from_file_path(root.join("src/main/java/org/sample/ImportModule.java")).unwrap().to_string();
     let source = "package org.sample;\n\nimport module java.\n\npublic class ImportModule {}\n";

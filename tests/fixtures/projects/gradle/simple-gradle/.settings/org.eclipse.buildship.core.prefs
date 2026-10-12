@@ -1,4 +1,4 @@
-arguments=--init-script /var/folders/w9/_2hmty412lx440kzny3x61y80000gn/T/jdtls-rust-gradle/gradle/init/init.gradle
+arguments=--init-script /tmp/jdtls-x.ID0Qw7/jdtls-rust-gradle/gradle/init/init.gradle
 auto.sync=false
 build.scans.enabled=false
 connection.gradle.distribution=GRADLE_DISTRIBUTION(WRAPPER)

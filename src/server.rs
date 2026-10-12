@@ -108,7 +108,7 @@ async fn publish_diagnostics(
     for state in &snapshots {
         if !ecj_covered.contains(&state.uri) {
             let diags = state
-                .tree
+                .tree()
                 .as_ref()
                 .map(|t| syntax_diagnostics::collect(t))
                 .unwrap_or_default();
@@ -204,6 +204,7 @@ impl tower_lsp::lsp_types::notification::Notification for LanguageStatus {
     const METHOD: &'static str = "language/status";
 }
 
+#[derive(Clone)]
 pub struct JavaLanguageServer {
     client: Client,
     store: Arc<DocumentStore>,
@@ -237,6 +238,8 @@ mod projects;
 
 #[path = "server_project_commands.rs"]
 mod project_command_handlers;
+#[path = "server_syntax.rs"]
+mod syntax_server;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum ClientFlavor {
@@ -347,10 +350,15 @@ impl JavaLanguageServer {
     /// `java/buildWorkspace` (`BuildWorkspaceHandler.buildWorkspace`): the
     /// `BuildWorkspaceStatus` ordinal.  The parameter is `forceRebuild`,
     /// possibly wrapped in an array.
-    pub async fn build_workspace(&self, _force_rebuild: Value) -> LspResult<Value> {
+    pub async fn build_workspace(&self, force_rebuild: Value) -> LspResult<Value> {
+        self.wait_for_update_classpath_job().await;
         drop(self.import_lock.lock().await);
-        let errors = self.lifecycle.build(None).await;
-        Ok(json!(crate::features::lifecycle::build_status(errors)))
+        let force = match &force_rebuild {
+            Value::Array(a) => a.first().and_then(Value::as_bool),
+            v => v.as_bool(),
+        };
+        let monitor = crate::features::lifecycle::BuildMonitor::default();
+        Ok(json!(self.lifecycle.build_workspace(force == Some(true), &monitor).await))
     }
 
     /// `java/buildProjects` (`BuildWorkspaceHandler.buildProjects`).
@@ -374,11 +382,41 @@ impl JavaLanguageServer {
         Ok(navigation::class_file_contents(&self.dispatcher, uri).await)
     }
 
+    /// `java/validateDocument` (`JDTLanguageServer.validateDocument`): validate a document and
+    /// publish its diagnostics now, without waiting for the debounce of an edit.
+    pub async fn validate_document(&self, params: Value) {
+        let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
+            return;
+        };
+        self.lifecycle.refresh_diagnostics(Some(uri), None, false).await;
+    }
+
     // ── Utilities ─────────────────────────────────────────────────────────────
 
     /// (Re-)import all projects under the workspace roots and register their
     /// source files with the document store.
+    /// A changed `.settings/org.eclipse.jdt.core.prefs` (`IJavaProject.setOptions`): the options
+    /// of the owning project take the file's values without running the importers again.
+    fn refresh_project_options(&self, changed: &[std::path::PathBuf]) {
+        let mut ws = self.dispatcher.workspace.write().unwrap_or_else(|e| e.into_inner());
+        for project in ws.projects.iter_mut() {
+            if changed.iter().any(|path| path.ends_with(".settings/org.eclipse.jdt.core.prefs") && path.starts_with(&project.root)) {
+                let prefs = crate::project::project_prefs_of(&project.root, &project.name);
+                if project.kind == crate::project::ProjectKind::Eclipse {
+                    project.options = prefs;
+                } else {
+                    project.options.extend(prefs);
+                }
+            }
+        }
+    }
+
     async fn reimport_workspace(&self) {
+        self.reimport_projects(None).await;
+    }
+
+    async fn reimport_projects(&self, updated: Option<&[String]>) {
+        let updated = updated.map(<[String]>::to_vec);
         let _guard = self.import_lock.lock().await;
         let roots = self.roots.read().await.clone();
         let settings = self.current_import_settings().await;
@@ -390,6 +428,9 @@ impl JavaLanguageServer {
             let mut ws = crate::project::Workspace::import_with_previous(
                 &roots, &settings, Some(&before),
             );
+            if let Some(updated) = &updated {
+                ws.keep_unupdated_projects(&before, updated);
+            }
             ws.configure_filters(&settings.resource_filters);
             if let Err(error) = ws.ensure_default_project() {
                 tracing::error!("Unable to create default Java project: {error}");
@@ -424,6 +465,7 @@ impl JavaLanguageServer {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = ws;
         self.record_build_file_digests();
+        self.check_gradle_wrapper_checksums();
         if self.service_ready.load(std::sync::atomic::Ordering::SeqCst) {
             self.register_watchers().await;
             self.send_classpath_updates(&previous).await;
@@ -480,6 +522,36 @@ impl JavaLanguageServer {
             lifecycle: &self.lifecycle,
         };
         Ok(crate::correction::refactor_edit::get_refactor_edit(&env, params).await)
+    }
+
+    pub async fn get_change_signature_info(&self, params: Value) -> LspResult<Option<Value>> {
+        let format = self.format_env().await;
+        let env = crate::correction::edit::Env {
+            dispatcher: &self.dispatcher,
+            format: &format,
+            lifecycle: &self.lifecycle,
+        };
+        Ok(crate::refactoring::change_signature::get_change_signature_info(&env, params).await)
+    }
+
+    pub async fn get_move_destinations(&self, params: Value) -> LspResult<Option<Value>> {
+        let format = self.format_env().await;
+        let env = crate::correction::edit::Env {
+            dispatcher: &self.dispatcher,
+            format: &format,
+            lifecycle: &self.lifecycle,
+        };
+        Ok(crate::refactoring::move_handler::get_move_destinations(&env, params).await)
+    }
+
+    pub async fn move_refactoring(&self, params: Value) -> LspResult<Option<Value>> {
+        let format = self.format_env().await;
+        let env = crate::correction::edit::Env {
+            dispatcher: &self.dispatcher,
+            format: &format,
+            lifecycle: &self.lifecycle,
+        };
+        Ok(crate::refactoring::move_handler::move_(&env, params).await)
     }
 
     pub async fn infer_selection(&self, params: Value) -> LspResult<Option<Value>> {
@@ -773,11 +845,14 @@ impl LanguageServer for JavaLanguageServer {
         let settings = self.current_import_settings().await;
         tokio::spawn(async move {
             if let Err(e) = dispatcher.start_ecj().await {
-                error!("Failed to start ecj-bridge: {e}");
+                let status = crate::features::status_factory::new_error_status_with(
+                    &format!("jdtls-rust: failed to start ecj-bridge: {e}"), &e.to_string());
+                error!(plugin = status.plugin, severity = status.severity,
+                    cause = ?status.exception, "Failed to start ecj-bridge: {e}");
                 client
                     .show_message(
                         MessageType::ERROR,
-                        format!("jdtls-rust: failed to start ecj-bridge: {e}"),
+                        status.message,
                     )
                     .await;
             } else if !legacy {
@@ -968,9 +1043,24 @@ impl LanguageServer for JavaLanguageServer {
         if self.legacy_diagnostics().await {
             return;
         }
+        if crate::features::syntax_server::enabled() {
+            self.syntax_initialized().await;
+            return;
+        }
+        // `InitHandler`: the allowed wrapper checksums come from the preferences.
+        {
+            let settings = self.current_import_settings().await;
+            if settings.gradle_enabled {
+                crate::project::gradle::checksums::put_sha256(&settings.gradle.wrapper_checksums);
+            }
+        }
         // Custom notifications are permitted after initialize completes.
-        self.reimport_workspace().await;
-        self.report_imported_projects().await;
+        // `ProjectsManager.initializeProjects`: a client that manages the projects itself
+        // (`skipProjectConfiguration`) gets none imported.
+        if !self.client_prefs().ext("skipProjectConfiguration") {
+            self.reimport_workspace().await;
+            self.report_imported_projects().await;
+        }
         // `InitHandler.triggerInitialization` + `JDTLanguageServer.initialized`.
         let client = self.client.clone();
         let dispatcher = Arc::clone(&self.dispatcher);
@@ -986,6 +1076,7 @@ impl LanguageServer for JavaLanguageServer {
         let roots = self.roots.read().await.clone();
         let settings = self.current_import_settings().await;
         let watchers = project_watchers(&ws, &roots, &settings.referenced_libraries.include);
+        let protobuf_config = Arc::clone(&self.config);
         tokio::spawn(async move {
             Self::send_status(&client, "Starting", "Init...").await;
             Self::send_status(&client, "Starting", "0% Starting Java Language Server").await;
@@ -1008,11 +1099,23 @@ impl LanguageServer for JavaLanguageServer {
             .await;
             ready.store(true, std::sync::atomic::Ordering::SeqCst);
             Self::send_status(&client, "ServiceReady", "ServiceReady").await;
+            // `pm.projectsImported(monitor)`: `ProtobufSupport.onDidProjectsImported`.
+            let protobuf = import_settings(&*protobuf_config.read().await).gradle.protobuf_support;
+            let ws = dispatcher.workspace.read().unwrap_or_else(|e| e.into_inner()).clone();
+            project_command_handlers::protobuf_projects_imported(&client, ws, protobuf).await;
         });
     }
 
     async fn shutdown(&self) -> LspResult<()> {
         self.dispatcher.shutdown_ecj().await;
+        // `ClientPreferences.shouldLanguageServerExitOnShutdown`: exit one second after the
+        // shutdown reply, for clients that never send `exit`.
+        if self.client_prefs().ext("shouldLanguageServerExitOnShutdown") {
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                std::process::exit(0);
+            });
+        }
         Ok(())
     }
 
@@ -1110,7 +1213,22 @@ impl LanguageServer for JavaLanguageServer {
         let old_import_settings = self.current_import_settings().await;
         let old_settings_url = crate::features::preferences::current().get_settings_url().map(str::to_owned);
         navigation::update_settings(&params.settings);
+        let old_code_lens = (
+            crate::features::preferences::references_code_lens_enabled(),
+            crate::features::preferences::implementations_code_lens(),
+        );
         crate::features::preferences::update(&params.settings);
+        // `CodeLensPreferenceChangeListener`: ask the client to request the lenses again.
+        let new_code_lens = (
+            crate::features::preferences::references_code_lens_enabled(),
+            crate::features::preferences::implementations_code_lens(),
+        );
+        if old_code_lens != new_code_lens && crate::features::client_caps::code_lens_refresh() {
+            let client = self.client.clone();
+            tokio::spawn(async move {
+                let _ = client.code_lens_refresh().await;
+            });
+        }
         let settings_url_changed =
             old_settings_url.as_deref() != crate::features::preferences::current().get_settings_url();
         if self.service_ready.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1158,6 +1276,10 @@ impl LanguageServer for JavaLanguageServer {
     }
 
     async fn did_change_workspace_folders(&self, params: DidChangeWorkspaceFoldersParams) {
+        // `JDTLanguageServer.didChangeWorkspaceFolders`.
+        if self.client_prefs().ext("skipProjectConfiguration") {
+            return;
+        }
         {
             let mut folders = self.workspace_folders.write().await;
             folders.retain(|folder| {
@@ -1278,8 +1400,11 @@ impl LanguageServer for JavaLanguageServer {
     }
 
     async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
+        // A changed ancestor or symlink can relocate several source URIs.
+        self.store.invalidate_source_paths();
         let mut should_recompile = false;
         let mut reimport = false;
+        let mut prefs_changed = false;
         let legacy = self.legacy_diagnostics().await;
         let mut file_changes: Vec<Url> = Vec::new();
         let changed_paths: Vec<std::path::PathBuf> = params
@@ -1308,6 +1433,12 @@ impl LanguageServer for JavaLanguageServer {
                 if let Some(path) = crate::project::uri_to_path(&change.uri) {
                     self.on_build_file_changed(&path).await;
                 }
+                continue;
+            }
+            if name == "org.eclipse.jdt.core.prefs" {
+                // `IJavaProject.setOptions`: no build support claims the prefs file, so the
+                // importers do not run again (a Maven pom would reset the compiler level).
+                prefs_changed = true;
                 continue;
             }
             if is_build_descriptor(&name) {
@@ -1345,6 +1476,10 @@ impl LanguageServer for JavaLanguageServer {
             }
         }
 
+        if prefs_changed && !reimport {
+            self.refresh_project_options(&changed_paths);
+            should_recompile = true;
+        }
         if reimport {
             self.reimport_workspace().await;
             should_recompile = true;
@@ -1361,7 +1496,7 @@ impl LanguageServer for JavaLanguageServer {
                 .is_some_and(|p| changed_paths.contains(&crate::project::canonicalize_lenient(&p)))
         };
         if !legacy {
-            if reimport || (settings_file_changed && crate::features::preferences::current().is_autobuild_enabled()) {
+            if reimport || prefs_changed || (settings_file_changed && crate::features::preferences::current().is_autobuild_enabled()) {
                 self.lifecycle.build(None).await;
                 if reimport {
                     self.register_watchers().await;
@@ -1421,7 +1556,7 @@ impl LanguageServer for JavaLanguageServer {
                 Some(state) => (
                     pos_to_offset(&state.content, pos).unwrap_or(0),
                     state.content_string(),
-                    state.tree.clone(),
+                    state.tree(),
                 ),
             }
         };
@@ -1564,7 +1699,9 @@ impl LanguageServer for JavaLanguageServer {
     async fn hover(&self, params: HoverParams) -> LspResult<Option<Hover>> {
         let cfg = self.config.read().await.clone();
         Ok(
-            crate::features::hover::handle(&self.dispatcher, &cfg, &params)
+            crate::features::hover::handle_discovering(&self.dispatcher, &cfg, &params, Some(&|uri: String| {
+                Box::pin(async move { self.discover_source(&uri).await })
+            }))
                 .await
                 .flatten(),
         )
@@ -1599,7 +1736,8 @@ impl LanguageServer for JavaLanguageServer {
     ) -> LspResult<Option<GotoDefinitionResponse>> {
         let uri = &params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
-        if let Some(locs) = navigation::definition(&self.dispatcher, uri, pos).await {
+        if let Some(mut locs) = navigation::definition(&self.dispatcher, uri, pos).await {
+            crate::features::syntax_server::mark_locations(&mut locs);
             return Ok(Some(GotoDefinitionResponse::Array(locs)));
         }
         let (offset, content, tree) = match self.store.get(uri) {
@@ -1607,7 +1745,7 @@ impl LanguageServer for JavaLanguageServer {
             Some(s) => (
                 pos_to_offset(&s.content, pos).unwrap_or(0),
                 s.content_string(),
-                s.tree.clone(),
+                s.tree(),
             ),
         };
 
@@ -1652,7 +1790,7 @@ impl LanguageServer for JavaLanguageServer {
             Some(s) => (
                 pos_to_offset(&s.content, pos).unwrap_or(0),
                 s.content_string(),
-                s.tree.clone(),
+                s.tree(),
             ),
         };
 
@@ -1689,7 +1827,10 @@ impl LanguageServer for JavaLanguageServer {
     ) -> LspResult<Option<GotoTypeDefinitionResponse>> {
         let uri = &params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
-        if let Some(locs) = navigation::type_definition(&self.dispatcher, uri, pos).await {
+        if let Some(mut locs) = navigation::type_definition(&self.dispatcher, uri, pos).await {
+            if let Some(locs) = locs.as_mut() {
+                crate::features::syntax_server::mark_locations(locs);
+            }
             return Ok(locs.map(GotoDefinitionResponse::Array));
         }
         let offset = match self.store.get(uri) {
@@ -1769,7 +1910,7 @@ impl LanguageServer for JavaLanguageServer {
             Some(s) => (
                 pos_to_offset(&s.content, pos).unwrap_or(0),
                 s.content_string(),
-                s.tree.clone(),
+                s.tree(),
             ),
         };
 
@@ -1815,7 +1956,7 @@ impl LanguageServer for JavaLanguageServer {
             Some(s) => (
                 pos_to_offset(&s.content, pos).unwrap_or(0),
                 s.content_string(),
-                s.tree.clone(),
+                s.tree(),
             ),
         };
 
@@ -1886,6 +2027,17 @@ impl LanguageServer for JavaLanguageServer {
         let Some(text) = crate::features::document_text(&self.dispatcher, uri).await else {
             return Ok(Some(DocumentSymbolResponse::Nested(Vec::new())));
         };
+        // `JDTUtils.resolveCompilationUnit` of a standalone file creates the default project.
+        if uri.scheme() == "file" {
+            self.ensure_default_project_for(uri).await;
+        }
+        let generated = self.config.read().await.setting("java.symbols.includeGeneratedCode")
+            .and_then(Value::as_bool).unwrap_or(false);
+        if generated {
+            return Ok(Some(crate::features::document_symbol::document_symbols_with_generated(
+                &self.dispatcher, uri, &text,
+            ).await));
+        }
         Ok(Some(crate::features::document_symbol::document_symbols(
             uri, &text,
         )))
@@ -1940,8 +2092,10 @@ impl LanguageServer for JavaLanguageServer {
         };
         let mut lsp_actions = crate::correction::handler::code_actions(&cenv, &params).await;
 
-        // Corrections not ported to Rust yet still come from the bridge.
-        if crate::features::client_caps::supported_code_action_kind(
+        // The Rust port covers every jdt.ls correction; the old hand-written bridge actions added
+        // titles jdt.ls never offers (e.g. "Extract 'x' to field" on a method name, bare
+        // `@SuppressWarnings("x")`), so they are off unless explicitly requested for debugging.
+        if std::env::var("JDTLS_LEGACY_ACTIONS").is_ok() && crate::features::client_caps::supported_code_action_kind(
             CodeActionKind::QUICKFIX.as_str(),
         ) {
             if let Ok(BridgeResponse::CodeActions { actions, .. }) = self
@@ -1990,6 +2144,20 @@ impl LanguageServer for JavaLanguageServer {
                 );
             }
         }
+        // `CodeActionComparator`: quick fixes, refactorings, quick assists, then source actions.
+        // The bridge's remaining actions were appended after the sorted ones; a stable sort by the
+        // kind keeps the order within a kind.
+        fn kind_ordinal(action: &CodeActionOrCommand) -> i32 {
+            let CodeActionOrCommand::CodeAction(action) = action else { return 3000 };
+            match action.kind.as_ref().map(|k| k.as_str()) {
+                Some("quickfix") => 0,
+                Some(k) if k.starts_with("refactor") => 1000,
+                Some("quickassist") => 2000,
+                Some(k) if k.starts_with("source") => 3000,
+                _ => 4000,
+            }
+        }
+        lsp_actions.sort_by_key(kind_ordinal);
         Ok(Some(lsp_actions))
     }
 
@@ -2096,6 +2264,11 @@ impl LanguageServer for JavaLanguageServer {
         &self,
         params: LinkedEditingRangeParams,
     ) -> LspResult<Option<LinkedEditingRanges>> {
+        // This extension is advertised only for lms-monaco. jdt.ls's
+        // standard server rejects the unsupported request with this error.
+        if *self.client_flavor.read().await != ClientFlavor::LmsMonaco {
+            return Err(internal_error("Internal error.".to_owned()));
+        }
         let uri = &params.text_document_position_params.text_document.uri;
         let pos = params.text_document_position_params.position;
         let state = match self.store.get(uri) {
@@ -2103,7 +2276,7 @@ impl LanguageServer for JavaLanguageServer {
             Some(state) => state,
         };
         let content = state.content_string();
-        let tree = state.tree.clone();
+        let tree = state.tree();
         drop(state);
 
         let Some((current_range, placeholder)) = identifier_range_and_text_at(&content, pos) else {
@@ -2280,7 +2453,7 @@ impl LanguageServer for JavaLanguageServer {
         &self,
         params: CallHierarchyOutgoingCallsParams,
     ) -> LspResult<Option<Vec<CallHierarchyOutgoingCall>>> {
-        Ok(crate::features::call_hierarchy::outgoing(&self.dispatcher, &params.item).await)
+        crate::features::call_hierarchy::outgoing(&self.dispatcher, &params.item).await
     }
 
     // ── Type Hierarchy ────────────────────────────────────────────────────────
@@ -2850,11 +3023,9 @@ fn is_build_descriptor(name: &str) -> bool {
 
 /// `JSONUtility.toModel`: a JSON value, or a JSON-encoded string.
 fn json_model(v: &Value) -> Option<Value> {
-    match v {
-        Value::String(s) => serde_json::from_str(s).ok(),
-        Value::Null => None,
-        other => Some(other.clone()),
-    }
+    crate::features::json_utility::to_model(v, Some(serde_json::from_value::<Value>))
+        .ok()
+        .flatten()
 }
 
 /// A `CoreException` thrown from a delegate command.
@@ -3029,7 +3200,8 @@ fn open_java_type_targets(store: &DocumentStore) -> HashMap<String, Url> {
     let mut targets = HashMap::new();
     for state in store.snapshots() {
         let package = parse_package_name(&state.content_string());
-        let Some(tree) = state.tree.as_ref() else {
+        let tree = state.tree();
+        let Some(tree) = tree.as_ref() else {
             continue;
         };
         let content = state.content_string();
@@ -3850,5 +4022,48 @@ mod tests {
         assert!(is_after_numeric_literal_dot("return 0x1f.", 12));
         assert!(!is_after_numeric_literal_dot("return value.", 13));
         assert!(!is_after_numeric_literal_dot("return this.", 12));
+    }
+}
+
+#[cfg(test)]
+mod json_utility_test {
+    //! Port of `org.eclipse.jdt.ls.core.internal.JSONUtilityTest`:
+    //! `JSONUtility.toModel` is `json_model` followed by deserialization into
+    //! the model type (`serde_json::from_value`).
+
+    use super::json_model;
+    use serde_json::Value;
+    use tower_lsp::lsp_types::Position;
+
+    #[test]
+    fn test_json_element_to_object() {
+        let position = Position::new(5, 5);
+        let element = serde_json::to_value(position).unwrap();
+        let position2: Position = serde_json::from_value(json_model(&element).unwrap()).unwrap();
+        assert_eq!(position, position2);
+    }
+
+    #[test]
+    fn test_object_to_object() {
+        // `assertSame`: an already decoded model is passed through unchanged
+        // (a `Value` has no identity, so equality is the strongest check).
+        let position = Position::new(5, 5);
+        let object = serde_json::to_value(position).unwrap();
+        assert_eq!(Some(object.clone()), json_model(&object));
+        let position2: Position = serde_json::from_value(json_model(&object).unwrap()).unwrap();
+        assert_eq!(position, position2);
+    }
+
+    #[test]
+    fn test_null_class() {
+        let error = crate::features::json_utility::to_model::<Value>(&serde_json::json!({}), None).unwrap_err();
+        assert!(matches!(error, crate::features::json_utility::ModelError::NullTarget));
+        assert_eq!("Class can not be null", error.to_string());
+        assert!(crate::features::json_utility::to_model::<Value>(&Value::Null, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn test_null_object() {
+        assert_eq!(None, json_model(&Value::Null));
     }
 }

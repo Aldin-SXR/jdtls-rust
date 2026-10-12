@@ -9,7 +9,7 @@
   <artifactId>ecj-bridge</artifactId>
   <version>0.1.0</version>
   <packaging>jar</packaging>
-  <description>Minimal ECJ wrapper for jdtls-rust — no Eclipse platform, no OSGi</description>
+  <description>Native ECJ compiler bridge and isolated Equinox extension host for jdtls-rust</description>
 
   <properties>
     <maven.compiler.source>17</maven.compiler.source>
@@ -60,6 +60,95 @@
     <sourceDirectory>src</sourceDirectory>
 
     <plugins>
+<plugin>
+  <groupId>org.apache.maven.plugins</groupId>
+  <artifactId>maven-dependency-plugin</artifactId>
+  <version>3.6.1</version>
+  <executions>
+    <execution>
+      <id>native-bundle-host</id>
+      <phase>process-resources</phase>
+      <goals>
+        <goal>copy</goal>
+      </goals>
+      <configuration>
+        <outputDirectory>${project.build.outputDirectory}/bundle-host</outputDirectory>
+        <artifactItems>
+          <artifactItem>
+            <groupId>org.apache.felix</groupId>
+            <artifactId>org.apache.felix.scr</artifactId>
+            <version>2.2.14</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.eclipse.platform</groupId>
+            <artifactId>org.eclipse.core.contenttype</artifactId>
+            <version>3.9.800</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.eclipse.platform</groupId>
+            <artifactId>org.eclipse.core.jobs</artifactId>
+            <version>3.15.800</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.eclipse.platform</groupId>
+            <artifactId>org.eclipse.core.runtime</artifactId>
+            <version>3.34.200</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.eclipse.platform</groupId>
+            <artifactId>org.eclipse.equinox.app</artifactId>
+            <version>1.7.600</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.eclipse.platform</groupId>
+            <artifactId>org.eclipse.equinox.common</artifactId>
+            <version>3.20.300</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.eclipse.platform</groupId>
+            <artifactId>org.eclipse.equinox.preferences</artifactId>
+            <version>3.12.100</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.eclipse.platform</groupId>
+            <artifactId>org.eclipse.equinox.registry</artifactId>
+            <version>3.12.600</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.osgi</groupId>
+            <artifactId>org.osgi.service.component</artifactId>
+            <version>1.5.1</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.osgi</groupId>
+            <artifactId>org.osgi.service.event</artifactId>
+            <version>1.4.1</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.osgi</groupId>
+            <artifactId>org.osgi.service.prefs</artifactId>
+            <version>1.1.2</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.osgi</groupId>
+            <artifactId>org.osgi.util.function</artifactId>
+            <version>1.2.0</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.osgi</groupId>
+            <artifactId>org.osgi.util.promise</artifactId>
+            <version>1.3.0</version>
+          </artifactItem>
+          <artifactItem>
+            <groupId>org.eclipse.platform</groupId>
+            <artifactId>org.eclipse.osgi</artifactId>
+            <version>3.24.200</version>
+          </artifactItem>
+        </artifactItems>
+      </configuration>
+    </execution>
+  </executions>
+</plugin>
       <!-- Build a fat (shaded) JAR that includes ECJ and Gson -->
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>

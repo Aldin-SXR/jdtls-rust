@@ -74,6 +74,8 @@ pub struct MethodLabel {
     pub constructor_type_arguments: Option<Vec<TypeRef>>,
     pub return_type: Option<TypeRef>,
     pub parameters: Vec<ParamLabel>,
+    /// Unsubstituted, qualified parameter types of the method declaration.
+    pub javadoc_parameter_types: Option<Vec<String>>,
     pub varargs: bool,
     pub exceptions: Vec<TypeRef>,
 }

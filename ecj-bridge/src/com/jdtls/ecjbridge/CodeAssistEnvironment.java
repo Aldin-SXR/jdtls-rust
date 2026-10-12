@@ -38,6 +38,7 @@ import org.eclipse.jdt.internal.core.SearchableEnvironment;
 public class CodeAssistEnvironment extends SearchableEnvironment {
 
     private TypeIndex index;
+    private List<String> classpath;
     private InMemoryNameEnvironment binaries;
     private Map<String, String> files;
     private String skipUri;
@@ -61,6 +62,7 @@ public class CodeAssistEnvironment extends SearchableEnvironment {
             throw new IllegalStateException("Cannot allocate code assist environment", e);
         }
         env.files = files;
+        env.classpath = classpath;
         env.skipUri = skipUri;
         env.testUris = testUris;
         env.excludeTestCode = excludeTestCode;
@@ -221,7 +223,25 @@ public class CodeAssistEnvironment extends SearchableEnvironment {
 
     @Override
     public void findModules(char[] prefix, ISearchRequestor requestor, IJavaProject javaProject) {
-        // classpath mode: no modules
+        Set<String> names = new java.util.LinkedHashSet<>();
+        for (String library : classpath) {
+            try {
+                if (RuntimeImage.isImage(library)) {
+                    for (Map<String, Object> descriptor : RuntimeImage.moduleDescriptors(library)) {
+                        names.add((String) descriptor.get("name"));
+                    }
+                } else {
+                    java.lang.module.ModuleFinder.of(java.nio.file.Path.of(library)).findAll()
+                        .forEach(module -> names.add(module.descriptor().name()));
+                }
+            } catch (Exception unavailable) {
+                // Invalid classpath roots have no module declarations to search.
+            }
+        }
+        for (String name : names) {
+            char[] module = name.toCharArray();
+            if (CharOperation.prefixEquals(prefix, module)) requestor.acceptModule(module);
+        }
     }
 
     @Override
@@ -292,7 +312,7 @@ public class CodeAssistEnvironment extends SearchableEnvironment {
         // java.util.Map.Entry, a JDK-internal member type and a source member
         // type of the project): the engine finds them through bindings
         // (imports, enclosing and qualified types) instead.
-        index.searchTypes(qualification, simpleName, matchRule, false, t -> {
+        index.searchTypes(qualification, simpleName, matchRule, findMembers, t -> {
             if (!accepts(searchFor, t.modifiers)) return;
             if (!seen.add(t.qualifiedName())) return;
             storage.acceptType(t.packageName.toCharArray(), t.simpleName.toCharArray(), enclosing(t), t.modifiers, null);

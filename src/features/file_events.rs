@@ -523,6 +523,17 @@ fn move_changes(
     out
 }
 
+/// `MoveHandler.moveCU`'s reference and package declaration edits: the
+/// per-unit text changes of `move_changes` (none when the move cannot be
+/// computed).
+pub(crate) fn move_resource_edits(store: &DocumentStore, ws: &crate::project::Workspace, moves: &[(PathBuf, PathBuf)]) -> Option<Vec<Value>> {
+    let sources = source_paths(ws);
+    if sources.is_empty() {
+        return None;
+    }
+    Some(move_changes(store, ws, &sources, moves))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

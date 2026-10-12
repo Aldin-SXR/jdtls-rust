@@ -1,0 +1,1541 @@
+{
+  "reference": "Eclipse JDT LS 1.58.0 (core 1.58.0.202604151538)",
+  "environment": {
+    "os": "Linux x86_64",
+    "cpu": "AMD Ryzen 9 7945HX, 16 cores / 32 logical CPUs",
+    "ram_gib": 30.945,
+    "jdk": "Temurin 25.0.4.1+1"
+  },
+  "note": "Extracted from recorded results, not a new benchmark run. The measured working tree was dirty. Later warm-up and library-search changes were measured separately; see PERFORMANCE.md.",
+  "runs": {
+    "default": {
+      "source": "benchmark-results/2026-10-11/round3-final5/default",
+      "date_utc": "2026-10-12T12:16:26Z",
+      "git_head": "65acbf90c91c7b852654b403f1f4ba5a87df6a2f",
+      "dirty_tree": true,
+      "rust_binary_sha256": "050fccecfb7a669168a27bda6fea9c463913f09e9f5aa8a8f108c39fbc88f547",
+      "jvm_options_for_both": "",
+      "request_cycles": 40,
+      "edits_per_trial": 10,
+      "rust_environment_overrides": {},
+      "groups": [
+        {
+          "classes": 31,
+          "server": "rust",
+          "trials": 5,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 503.0722249939572,
+              "min": 492.8003459936008,
+              "max": 525.2013950084802
+            },
+            "ready_and_build_ms": {
+              "median": 539.6940670034382,
+              "min": 526.843450992601,
+              "max": 558.4228280058596
+            },
+            "first_feature_set_ready_ms": {
+              "median": 760.3887430159375,
+              "min": 754.767789010657,
+              "max": 770.0663929863367
+            },
+            "first_completion_ms": {
+              "median": 24.417730019195005,
+              "min": 22.203484986675903,
+              "max": 25.213289976818487
+            },
+            "warm_wall_ms": {
+              "median": 456.8720620009117,
+              "min": 453.1815270020161,
+              "max": 478.5043140000198
+            },
+            "warm_cpu_seconds": {
+              "median": 1.9799999999999995,
+              "min": 1.8899999999999997,
+              "max": 2.079999999999999
+            },
+            "idle_pss_bytes": {
+              "median": 583489536,
+              "min": 575507456,
+              "max": 591446016
+            },
+            "total_cpu_seconds": {
+              "median": 14.07,
+              "min": 13.629999999999999,
+              "max": 14.18
+            }
+          },
+          "requests": {
+            "hover": {
+              "count": 200,
+              "median_ms": 1.772932504536584,
+              "p95_ms": 2.361885999562219
+            },
+            "definition": {
+              "count": 200,
+              "median_ms": 1.0632009798428044,
+              "p95_ms": 1.6056469758041203
+            },
+            "completion": {
+              "count": 200,
+              "median_ms": 3.5021914954995736,
+              "p95_ms": 5.006823979783803
+            },
+            "documentSymbol": {
+              "count": 200,
+              "median_ms": 0.2941759885288775,
+              "p95_ms": 0.4478369955904782
+            },
+            "workspaceSymbol": {
+              "count": 200,
+              "median_ms": 0.4758319992106408,
+              "p95_ms": 0.7273459923453629
+            },
+            "references": {
+              "count": 200,
+              "median_ms": 3.5960565001005307,
+              "p95_ms": 5.570850014919415
+            },
+            "diagnostics": {
+              "count": 50,
+              "median_ms": 37.32485849468503,
+              "p95_ms": 44.60543399909511
+            },
+            "diagnostics_error": {
+              "count": 25,
+              "median_ms": 37.49917101231404,
+              "p95_ms": 45.10385400499217
+            },
+            "diagnostics_clear": {
+              "count": 25,
+              "median_ms": 36.65490300045349,
+              "p95_ms": 42.727104999357834
+            }
+          }
+        },
+        {
+          "classes": 31,
+          "server": "upstream",
+          "trials": 5,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 2601.7939139856026,
+              "min": 2576.755059999414,
+              "max": 2797.2591239959
+            },
+            "ready_and_build_ms": {
+              "median": 3155.478797998512,
+              "min": 3112.6996990060434,
+              "max": 3438.810781983193
+            },
+            "first_feature_set_ready_ms": {
+              "median": 6049.819300009403,
+              "min": 5784.032568015391,
+              "max": 6452.717504987959
+            },
+            "first_completion_ms": {
+              "median": 163.9536829898134,
+              "min": 146.37289999518543,
+              "max": 221.84650102281012
+            },
+            "warm_wall_ms": {
+              "median": 1383.8001280091703,
+              "min": 1292.2046360035893,
+              "max": 1515.079254982993
+            },
+            "warm_cpu_seconds": {
+              "median": 5.539999999999999,
+              "min": 4.969999999999999,
+              "max": 6.129999999999999
+            },
+            "idle_pss_bytes": {
+              "median": 1139290112,
+              "min": 1114284032,
+              "max": 1155723264
+            },
+            "total_cpu_seconds": {
+              "median": 34.58,
+              "min": 32.96,
+              "max": 37.76
+            }
+          },
+          "requests": {
+            "hover": {
+              "count": 200,
+              "median_ms": 4.907839989755303,
+              "p95_ms": 7.710542995482683
+            },
+            "definition": {
+              "count": 200,
+              "median_ms": 2.525677002267912,
+              "p95_ms": 4.112263006391004
+            },
+            "completion": {
+              "count": 200,
+              "median_ms": 9.034661008627154,
+              "p95_ms": 13.907582004321739
+            },
+            "documentSymbol": {
+              "count": 200,
+              "median_ms": 1.2874749954789877,
+              "p95_ms": 2.2891700209584087
+            },
+            "workspaceSymbol": {
+              "count": 200,
+              "median_ms": 2.141849006875418,
+              "p95_ms": 3.7652009923476726
+            },
+            "references": {
+              "count": 200,
+              "median_ms": 12.467772015952505,
+              "p95_ms": 23.338328988756984
+            },
+            "diagnostics": {
+              "count": 50,
+              "median_ms": 464.45346050313674,
+              "p95_ms": 512.341124995146
+            },
+            "diagnostics_error": {
+              "count": 25,
+              "median_ms": 473.4810939989984,
+              "p95_ms": 520.3166119754314
+            },
+            "diagnostics_clear": {
+              "count": 25,
+              "median_ms": 461.74915198935196,
+              "p95_ms": 510.5460050108377
+            }
+          }
+        },
+        {
+          "classes": 501,
+          "server": "rust",
+          "trials": 5,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 1000.2767810074147,
+              "min": 991.4240069920197,
+              "max": 1051.3969869934954
+            },
+            "ready_and_build_ms": {
+              "median": 1188.1354799843393,
+              "min": 1175.8730940055102,
+              "max": 1263.0696980049834
+            },
+            "first_feature_set_ready_ms": {
+              "median": 1442.238602990983,
+              "min": 1415.0532970088534,
+              "max": 1531.5705449902453
+            },
+            "first_completion_ms": {
+              "median": 41.76210399600677,
+              "min": 32.101999007863924,
+              "max": 45.446087984601036
+            },
+            "warm_wall_ms": {
+              "median": 582.9091010091361,
+              "min": 556.2245360051747,
+              "max": 642.0818440092262
+            },
+            "warm_cpu_seconds": {
+              "median": 2.419999999999998,
+              "min": 2.209999999999999,
+              "max": 2.76
+            },
+            "idle_pss_bytes": {
+              "median": 678158336,
+              "min": 657411072,
+              "max": 681274368
+            },
+            "total_cpu_seconds": {
+              "median": 20.060000000000002,
+              "min": 19.7,
+              "max": 22.139999999999997
+            }
+          },
+          "requests": {
+            "hover": {
+              "count": 200,
+              "median_ms": 1.761676510795951,
+              "p95_ms": 2.3598429979756474
+            },
+            "definition": {
+              "count": 200,
+              "median_ms": 1.0570830054348335,
+              "p95_ms": 1.5242170193232596
+            },
+            "completion": {
+              "count": 200,
+              "median_ms": 3.2208560005528852,
+              "p95_ms": 4.165577993262559
+            },
+            "documentSymbol": {
+              "count": 200,
+              "median_ms": 0.324348482536152,
+              "p95_ms": 0.4926919937133789
+            },
+            "workspaceSymbol": {
+              "count": 200,
+              "median_ms": 2.430496519082226,
+              "p95_ms": 2.9057810024823993
+            },
+            "references": {
+              "count": 200,
+              "median_ms": 5.189103991142474,
+              "p95_ms": 7.5687249773181975
+            },
+            "diagnostics": {
+              "count": 50,
+              "median_ms": 149.65909998863935,
+              "p95_ms": 212.85935398191214
+            },
+            "diagnostics_error": {
+              "count": 25,
+              "median_ms": 155.61288301250897,
+              "p95_ms": 214.72732201800682
+            },
+            "diagnostics_clear": {
+              "count": 25,
+              "median_ms": 137.72538900957443,
+              "p95_ms": 188.1316670041997
+            }
+          }
+        },
+        {
+          "classes": 501,
+          "server": "upstream",
+          "trials": 5,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 2735.881260014139,
+              "min": 2667.425669002114,
+              "max": 2808.5601850179955
+            },
+            "ready_and_build_ms": {
+              "median": 3874.2997130029835,
+              "min": 3613.8277040154207,
+              "max": 4053.884568013018
+            },
+            "first_feature_set_ready_ms": {
+              "median": 6922.8156190074515,
+              "min": 6431.0985050105955,
+              "max": 7350.142884999514
+            },
+            "first_completion_ms": {
+              "median": 159.75929601700045,
+              "min": 147.4195889895782,
+              "max": 192.07544502569363
+            },
+            "warm_wall_ms": {
+              "median": 2024.9342840106692,
+              "min": 1953.7759859813377,
+              "max": 2071.075347979786
+            },
+            "warm_cpu_seconds": {
+              "median": 7.6299999999999955,
+              "min": 7.3799999999999955,
+              "max": 8.100000000000001
+            },
+            "idle_pss_bytes": {
+              "median": 1140121600,
+              "min": 1127133184,
+              "max": 1159346176
+            },
+            "total_cpu_seconds": {
+              "median": 46.23,
+              "min": 43.29,
+              "max": 50.95
+            }
+          },
+          "requests": {
+            "hover": {
+              "count": 200,
+              "median_ms": 4.422534999321215,
+              "p95_ms": 7.508527982281521
+            },
+            "definition": {
+              "count": 200,
+              "median_ms": 2.0474574994295835,
+              "p95_ms": 4.714455979410559
+            },
+            "completion": {
+              "count": 200,
+              "median_ms": 7.359314011409879,
+              "p95_ms": 14.796609000768512
+            },
+            "documentSymbol": {
+              "count": 200,
+              "median_ms": 1.116626983275637,
+              "p95_ms": 2.054165001027286
+            },
+            "workspaceSymbol": {
+              "count": 200,
+              "median_ms": 4.753576504299417,
+              "p95_ms": 8.400371007155627
+            },
+            "references": {
+              "count": 200,
+              "median_ms": 23.701038502622396,
+              "p95_ms": 44.31698698317632
+            },
+            "diagnostics": {
+              "count": 50,
+              "median_ms": 499.85113549337257,
+              "p95_ms": 519.9261580128223
+            },
+            "diagnostics_error": {
+              "count": 25,
+              "median_ms": 470.9261849930044,
+              "p95_ms": 520.6575859920122
+            },
+            "diagnostics_clear": {
+              "count": 25,
+              "median_ms": 501.0470919951331,
+              "p95_ms": 510.2965380065143
+            }
+          }
+        }
+      ],
+      "equivalence": [
+        {
+          "classes": 31,
+          "repeat": 0,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        },
+        {
+          "classes": 31,
+          "repeat": 1,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        },
+        {
+          "classes": 31,
+          "repeat": 2,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        },
+        {
+          "classes": 31,
+          "repeat": 3,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        },
+        {
+          "classes": 31,
+          "repeat": 4,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 0,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 1,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 2,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 3,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 4,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true
+          }
+        }
+      ]
+    },
+    "post-edit": {
+      "source": "benchmark-results/2026-10-11/round3-final5/post-edit",
+      "date_utc": "2026-10-12T12:13:26Z",
+      "git_head": "65acbf90c91c7b852654b403f1f4ba5a87df6a2f",
+      "dirty_tree": true,
+      "rust_binary_sha256": "050fccecfb7a669168a27bda6fea9c463913f09e9f5aa8a8f108c39fbc88f547",
+      "jvm_options_for_both": "-Xms256m -Xmx2G",
+      "request_cycles": 5,
+      "edits_per_trial": 10,
+      "rust_environment_overrides": {},
+      "groups": [
+        {
+          "classes": 31,
+          "server": "rust",
+          "trials": 3,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 508.0011180252768,
+              "min": 481.3834630185738,
+              "max": 518.3160930173472
+            },
+            "ready_and_build_ms": {
+              "median": 546.1039470101241,
+              "min": 517.1467429900076,
+              "max": 555.4603399941698
+            },
+            "first_feature_set_ready_ms": {
+              "median": 727.120980998734,
+              "min": 699.1390300099738,
+              "max": 746.6182430216577
+            },
+            "first_completion_ms": {
+              "median": 23.93372598453425,
+              "min": 22.197952988790348,
+              "max": 24.00887801195495
+            },
+            "warm_wall_ms": {
+              "median": 73.93481698818505,
+              "min": 71.4984789956361,
+              "max": 75.5298410076648
+            },
+            "warm_cpu_seconds": {
+              "median": 0.33000000000000007,
+              "min": 0.3099999999999996,
+              "max": 0.35000000000000053
+            },
+            "idle_pss_bytes": {
+              "median": 460302336,
+              "min": 450253824,
+              "max": 464384000
+            },
+            "total_cpu_seconds": {
+              "median": 13.02,
+              "min": 12.33,
+              "max": 13.66
+            }
+          },
+          "requests": {
+            "post_edit_hover": {
+              "count": 30,
+              "median_ms": 1.1739114997908473,
+              "p95_ms": 1.6114739992190152
+            },
+            "post_edit_definition": {
+              "count": 30,
+              "median_ms": 0.9161775087704882,
+              "p95_ms": 1.313835004111752
+            },
+            "post_edit_completion": {
+              "count": 30,
+              "median_ms": 4.066498993779533,
+              "p95_ms": 6.122810998931527
+            },
+            "post_edit_documentSymbol": {
+              "count": 30,
+              "median_ms": 0.3071160026593134,
+              "p95_ms": 0.5277990130707622
+            },
+            "post_edit_workspaceSymbol": {
+              "count": 30,
+              "median_ms": 0.572532502701506,
+              "p95_ms": 0.9921159944497049
+            },
+            "post_edit_references": {
+              "count": 30,
+              "median_ms": 4.0775320085231215,
+              "p95_ms": 6.865298986667767
+            }
+          }
+        },
+        {
+          "classes": 31,
+          "server": "upstream",
+          "trials": 3,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 2576.2975430116057,
+              "min": 2562.5495399872307,
+              "max": 2897.167179005919
+            },
+            "ready_and_build_ms": {
+              "median": 3134.9929709977005,
+              "min": 3088.3638609957416,
+              "max": 3534.6470380027313
+            },
+            "first_feature_set_ready_ms": {
+              "median": 6022.337483998854,
+              "min": 5821.596372989006,
+              "max": 6475.895036011934
+            },
+            "first_completion_ms": {
+              "median": 152.70530999987386,
+              "min": 151.508132024901,
+              "max": 178.54206802439876
+            },
+            "warm_wall_ms": {
+              "median": 253.29875899478793,
+              "min": 251.03744000080042,
+              "max": 257.05195698537864
+            },
+            "warm_cpu_seconds": {
+              "median": 0.879999999999999,
+              "min": 0.8699999999999974,
+              "max": 0.9000000000000021
+            },
+            "idle_pss_bytes": {
+              "median": 1101973504,
+              "min": 1093555200,
+              "max": 1151909888
+            },
+            "total_cpu_seconds": {
+              "median": 30.38,
+              "min": 30.36,
+              "max": 33.67
+            }
+          },
+          "requests": {
+            "post_edit_hover": {
+              "count": 30,
+              "median_ms": 3.387510500033386,
+              "p95_ms": 5.183150002267212
+            },
+            "post_edit_definition": {
+              "count": 30,
+              "median_ms": 1.746176989399828,
+              "p95_ms": 4.813958978047594
+            },
+            "post_edit_completion": {
+              "count": 30,
+              "median_ms": 6.0486119909910485,
+              "p95_ms": 13.532373995985836
+            },
+            "post_edit_documentSymbol": {
+              "count": 30,
+              "median_ms": 0.8995264797704294,
+              "p95_ms": 1.673004007898271
+            },
+            "post_edit_workspaceSymbol": {
+              "count": 30,
+              "median_ms": 1.482969499193132,
+              "p95_ms": 3.418224980123341
+            },
+            "post_edit_references": {
+              "count": 30,
+              "median_ms": 8.80571300513111,
+              "p95_ms": 22.883605997776613
+            }
+          }
+        },
+        {
+          "classes": 501,
+          "server": "rust",
+          "trials": 3,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 1020.837071002461,
+              "min": 980.6583210011013,
+              "max": 1057.1437570033595
+            },
+            "ready_and_build_ms": {
+              "median": 1226.5329060028307,
+              "min": 1187.9359259910416,
+              "max": 1251.9309159833938
+            },
+            "first_feature_set_ready_ms": {
+              "median": 1472.5787850038614,
+              "min": 1416.5268139913678,
+              "max": 1486.075514985714
+            },
+            "first_completion_ms": {
+              "median": 40.47237601480447,
+              "min": 40.32442899188027,
+              "max": 44.919349980773404
+            },
+            "warm_wall_ms": {
+              "median": 85.53540101274848,
+              "min": 78.91121300053783,
+              "max": 87.49963299487717
+            },
+            "warm_cpu_seconds": {
+              "median": 0.34999999999999964,
+              "min": 0.3000000000000007,
+              "max": 0.379999999999999
+            },
+            "idle_pss_bytes": {
+              "median": 513228800,
+              "min": 506463232,
+              "max": 568501248
+            },
+            "total_cpu_seconds": {
+              "median": 18.23,
+              "min": 17.349999999999998,
+              "max": 18.27
+            }
+          },
+          "requests": {
+            "post_edit_hover": {
+              "count": 30,
+              "median_ms": 1.2039875000482425,
+              "p95_ms": 1.6827830113470554
+            },
+            "post_edit_definition": {
+              "count": 30,
+              "median_ms": 0.8168595086317509,
+              "p95_ms": 1.2009110068902373
+            },
+            "post_edit_completion": {
+              "count": 30,
+              "median_ms": 3.0603760096710175,
+              "p95_ms": 4.2054340010508895
+            },
+            "post_edit_documentSymbol": {
+              "count": 30,
+              "median_ms": 0.321605009958148,
+              "p95_ms": 0.4042639920953661
+            },
+            "post_edit_workspaceSymbol": {
+              "count": 30,
+              "median_ms": 2.8584709943970665,
+              "p95_ms": 3.4767060133162886
+            },
+            "post_edit_references": {
+              "count": 30,
+              "median_ms": 5.483322500367649,
+              "p95_ms": 10.098628990817815
+            }
+          }
+        },
+        {
+          "classes": 501,
+          "server": "upstream",
+          "trials": 3,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 2908.1800539861433,
+              "min": 2624.9459570099134,
+              "max": 2923.799791984493
+            },
+            "ready_and_build_ms": {
+              "median": 4267.839932988863,
+              "min": 3519.521251990227,
+              "max": 4284.270258998731
+            },
+            "first_feature_set_ready_ms": {
+              "median": 7247.053686005529,
+              "min": 6455.148684995947,
+              "max": 7311.8149880028795
+            },
+            "first_completion_ms": {
+              "median": 181.79798297933303,
+              "min": 152.5229740072973,
+              "max": 201.83852000627667
+            },
+            "warm_wall_ms": {
+              "median": 440.51041899365373,
+              "min": 380.96724898787215,
+              "max": 470.36645698244683
+            },
+            "warm_cpu_seconds": {
+              "median": 2.3299999999999983,
+              "min": 2.0700000000000003,
+              "max": 2.4000000000000057
+            },
+            "idle_pss_bytes": {
+              "median": 1111123968,
+              "min": 1106014208,
+              "max": 1113872384
+            },
+            "total_cpu_seconds": {
+              "median": 45.48,
+              "min": 39.4,
+              "max": 46.49
+            }
+          },
+          "requests": {
+            "post_edit_hover": {
+              "count": 30,
+              "median_ms": 3.4212109894724563,
+              "p95_ms": 4.79066398111172
+            },
+            "post_edit_definition": {
+              "count": 30,
+              "median_ms": 1.552997506223619,
+              "p95_ms": 7.302962010726333
+            },
+            "post_edit_completion": {
+              "count": 30,
+              "median_ms": 5.865548504516482,
+              "p95_ms": 8.659146988065913
+            },
+            "post_edit_documentSymbol": {
+              "count": 30,
+              "median_ms": 0.8678045123815536,
+              "p95_ms": 1.6178200021386147
+            },
+            "post_edit_workspaceSymbol": {
+              "count": 30,
+              "median_ms": 4.110440495423973,
+              "p95_ms": 6.153247988549992
+            },
+            "post_edit_references": {
+              "count": 30,
+              "median_ms": 21.12933549506124,
+              "p95_ms": 41.621618991484866
+            }
+          }
+        }
+      ],
+      "equivalence": [
+        {
+          "classes": 31,
+          "repeat": 0,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 31,
+          "repeat": 1,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 31,
+          "repeat": 2,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 0,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 1,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 2,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        }
+      ]
+    },
+    "post-edit-no-ahead": {
+      "source": "benchmark-results/2026-10-11/round3-final5/post-edit-no-ahead",
+      "date_utc": "2026-10-12T12:28:24Z",
+      "git_head": "65acbf90c91c7b852654b403f1f4ba5a87df6a2f",
+      "dirty_tree": true,
+      "rust_binary_sha256": "050fccecfb7a669168a27bda6fea9c463913f09e9f5aa8a8f108c39fbc88f547",
+      "jvm_options_for_both": "-Xms256m -Xmx2G",
+      "request_cycles": 5,
+      "edits_per_trial": 10,
+      "rust_environment_overrides": {
+        "JDTLS_BRIDGE_NO_AHEAD": "1"
+      },
+      "groups": [
+        {
+          "classes": 31,
+          "server": "rust",
+          "trials": 3,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 497.5490450160578,
+              "min": 479.9428709957283,
+              "max": 532.7991080121137
+            },
+            "ready_and_build_ms": {
+              "median": 530.8172850054689,
+              "min": 514.8988479922991,
+              "max": 570.5047610099427
+            },
+            "first_feature_set_ready_ms": {
+              "median": 718.5749670024961,
+              "min": 700.505158980377,
+              "max": 767.0530100003816
+            },
+            "first_completion_ms": {
+              "median": 22.17005001148209,
+              "min": 21.058176993392408,
+              "max": 24.480705003952608
+            },
+            "warm_wall_ms": {
+              "median": 73.2707129791379,
+              "min": 72.89708300959319,
+              "max": 76.28495001699775
+            },
+            "warm_cpu_seconds": {
+              "median": 0.29000000000000004,
+              "min": 0.28999999999999915,
+              "max": 0.33999999999999986
+            },
+            "idle_pss_bytes": {
+              "median": 457165824,
+              "min": 449892352,
+              "max": 457527296
+            },
+            "total_cpu_seconds": {
+              "median": 12.76,
+              "min": 12.65,
+              "max": 13.299999999999999
+            }
+          },
+          "requests": {
+            "post_edit_hover": {
+              "count": 30,
+              "median_ms": 2.076517484965734,
+              "p95_ms": 2.6308669766876847
+            },
+            "post_edit_definition": {
+              "count": 30,
+              "median_ms": 1.088809993234463,
+              "p95_ms": 1.3915679883211851
+            },
+            "post_edit_completion": {
+              "count": 30,
+              "median_ms": 3.973503000452183,
+              "p95_ms": 5.778228980489075
+            },
+            "post_edit_documentSymbol": {
+              "count": 30,
+              "median_ms": 0.30408550810534507,
+              "p95_ms": 0.426938000600785
+            },
+            "post_edit_workspaceSymbol": {
+              "count": 30,
+              "median_ms": 0.5394199979491532,
+              "p95_ms": 1.1063770216424018
+            },
+            "post_edit_references": {
+              "count": 30,
+              "median_ms": 3.996018014731817,
+              "p95_ms": 6.762280012480915
+            }
+          }
+        },
+        {
+          "classes": 31,
+          "server": "upstream",
+          "trials": 3,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 2565.8377220097464,
+              "min": 2561.094620003132,
+              "max": 2707.715261989506
+            },
+            "ready_and_build_ms": {
+              "median": 3157.527311006561,
+              "min": 3112.220031005563,
+              "max": 3408.1772239878774
+            },
+            "first_feature_set_ready_ms": {
+              "median": 5947.67061600578,
+              "min": 5841.028702998301,
+              "max": 6521.94582298398
+            },
+            "first_completion_ms": {
+              "median": 159.37789899180643,
+              "min": 144.76209599524736,
+              "max": 223.7130050198175
+            },
+            "warm_wall_ms": {
+              "median": 254.71440600813366,
+              "min": 234.7439180011861,
+              "max": 270.280853001168
+            },
+            "warm_cpu_seconds": {
+              "median": 0.8900000000000006,
+              "min": 0.8300000000000018,
+              "max": 1.009999999999998
+            },
+            "idle_pss_bytes": {
+              "median": 1141671936,
+              "min": 1121637376,
+              "max": 1143156736
+            },
+            "total_cpu_seconds": {
+              "median": 31.06,
+              "min": 30.37,
+              "max": 34.97
+            }
+          },
+          "requests": {
+            "post_edit_hover": {
+              "count": 30,
+              "median_ms": 3.7316554953576997,
+              "p95_ms": 5.331974010914564
+            },
+            "post_edit_definition": {
+              "count": 30,
+              "median_ms": 1.9718295079655945,
+              "p95_ms": 3.0698830087203532
+            },
+            "post_edit_completion": {
+              "count": 30,
+              "median_ms": 6.308964511845261,
+              "p95_ms": 8.47919299849309
+            },
+            "post_edit_documentSymbol": {
+              "count": 30,
+              "median_ms": 0.855653008329682,
+              "p95_ms": 1.467144989874214
+            },
+            "post_edit_workspaceSymbol": {
+              "count": 30,
+              "median_ms": 1.716277503874153,
+              "p95_ms": 2.8230489988345653
+            },
+            "post_edit_references": {
+              "count": 30,
+              "median_ms": 9.396428999025375,
+              "p95_ms": 23.080841987393796
+            }
+          }
+        },
+        {
+          "classes": 501,
+          "server": "rust",
+          "trials": 3,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 1018.9444529823959,
+              "min": 939.6001629938837,
+              "max": 1021.241303998977
+            },
+            "ready_and_build_ms": {
+              "median": 1213.4732109843753,
+              "min": 1132.3597279842943,
+              "max": 1228.3823129837401
+            },
+            "first_feature_set_ready_ms": {
+              "median": 1455.623618006939,
+              "min": 1375.3740930114873,
+              "max": 1470.527036988642
+            },
+            "first_completion_ms": {
+              "median": 36.82261201902293,
+              "min": 32.77163000893779,
+              "max": 51.066210988210514
+            },
+            "warm_wall_ms": {
+              "median": 79.03240199084394,
+              "min": 76.30744800553657,
+              "max": 94.39701298833825
+            },
+            "warm_cpu_seconds": {
+              "median": 0.3000000000000007,
+              "min": 0.29999999999999893,
+              "max": 0.41999999999999993
+            },
+            "idle_pss_bytes": {
+              "median": 509291520,
+              "min": 505624576,
+              "max": 509797376
+            },
+            "total_cpu_seconds": {
+              "median": 18.03,
+              "min": 16.93,
+              "max": 18.16
+            }
+          },
+          "requests": {
+            "post_edit_hover": {
+              "count": 30,
+              "median_ms": 1.9803049945039675,
+              "p95_ms": 2.238243992906064
+            },
+            "post_edit_definition": {
+              "count": 30,
+              "median_ms": 1.0942619992420077,
+              "p95_ms": 1.6269620100501925
+            },
+            "post_edit_completion": {
+              "count": 30,
+              "median_ms": 3.1147260015131906,
+              "p95_ms": 4.6837479749228805
+            },
+            "post_edit_documentSymbol": {
+              "count": 30,
+              "median_ms": 0.33315499604213983,
+              "p95_ms": 0.5680180038325489
+            },
+            "post_edit_workspaceSymbol": {
+              "count": 30,
+              "median_ms": 3.045442499569617,
+              "p95_ms": 4.258995002601296
+            },
+            "post_edit_references": {
+              "count": 30,
+              "median_ms": 5.109305493533611,
+              "p95_ms": 10.56931001949124
+            }
+          }
+        },
+        {
+          "classes": 501,
+          "server": "upstream",
+          "trials": 3,
+          "metrics": {
+            "service_ready_ms": {
+              "median": 2723.5230810183566,
+              "min": 2598.0067630007397,
+              "max": 3098.430592013756
+            },
+            "ready_and_build_ms": {
+              "median": 3969.657036999706,
+              "min": 3506.5531890140846,
+              "max": 4517.0665080077015
+            },
+            "first_feature_set_ready_ms": {
+              "median": 6961.411622003652,
+              "min": 6348.718536028173,
+              "max": 7765.144205011893
+            },
+            "first_completion_ms": {
+              "median": 174.7854360146448,
+              "min": 152.225644007558,
+              "max": 198.03774601314217
+            },
+            "warm_wall_ms": {
+              "median": 446.98621801217087,
+              "min": 399.8466480115894,
+              "max": 476.8305589968804
+            },
+            "warm_cpu_seconds": {
+              "median": 2.240000000000002,
+              "min": 2.219999999999999,
+              "max": 2.450000000000003
+            },
+            "idle_pss_bytes": {
+              "median": 1130991616,
+              "min": 1101906944,
+              "max": 1151262720
+            },
+            "total_cpu_seconds": {
+              "median": 43.96,
+              "min": 38.63,
+              "max": 49.07
+            }
+          },
+          "requests": {
+            "post_edit_hover": {
+              "count": 30,
+              "median_ms": 3.441375491092913,
+              "p95_ms": 4.910848016152158
+            },
+            "post_edit_definition": {
+              "count": 30,
+              "median_ms": 1.6757315024733543,
+              "p95_ms": 3.643381001893431
+            },
+            "post_edit_completion": {
+              "count": 30,
+              "median_ms": 5.985322495689616,
+              "p95_ms": 8.928395982366055
+            },
+            "post_edit_documentSymbol": {
+              "count": 30,
+              "median_ms": 0.8905240101739764,
+              "p95_ms": 1.685849012574181
+            },
+            "post_edit_workspaceSymbol": {
+              "count": 30,
+              "median_ms": 4.142789010074921,
+              "p95_ms": 7.03598398831673
+            },
+            "post_edit_references": {
+              "count": 30,
+              "median_ms": 22.07672099757474,
+              "p95_ms": 39.03167400858365
+            }
+          }
+        }
+      ],
+      "equivalence": [
+        {
+          "classes": 31,
+          "repeat": 0,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 31,
+          "repeat": 1,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 31,
+          "repeat": 2,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 0,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 1,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        },
+        {
+          "classes": 501,
+          "repeat": 2,
+          "equal": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true
+          },
+          "full_response_equality": {
+            "hover": true,
+            "definition": true,
+            "completion": true,
+            "documentSymbol": true,
+            "workspaceSymbol": true,
+            "references": true,
+            "all_diagnostic_updates": true,
+            "all_post_edit_features": true
+          }
+        }
+      ]
+    }
+  }
+}

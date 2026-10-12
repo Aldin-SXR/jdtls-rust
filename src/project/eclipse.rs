@@ -25,12 +25,14 @@ pub fn import(
     let dirs: Vec<PathBuf> = match configs {
         Some(files) => {
             let imported: Vec<&Path> = ws.projects.iter().map(|p| p.location.as_path()).collect();
-            files
-                .iter()
-                .filter(|f| f.file_name().is_some_and(|n| n == DESCRIPTION_FILE))
-                .filter_map(|f| f.parent().map(Path::to_path_buf))
-                .filter(|d| !imported.contains(&d.as_path()))
-                .collect()
+            super::importer_paths::find_project_path_by_configuration_name(
+                files,
+                &[DESCRIPTION_FILE],
+                true,
+            )
+            .into_iter()
+            .filter(|d| !imported.contains(&d.as_path()))
+            .collect()
         }
         None => {
             let mut detector = FileDetector::new(root, &[DESCRIPTION_FILE])
@@ -64,15 +66,6 @@ pub fn import(
                 .any(|p| p.name == n && p.location != dir)
         };
         let name = find_unique_project(&desc.name, taken);
-        if desc.has_missing_filter {
-            // `project.open()` fails on a resource filter whose matcher is not
-            // registered (jdt.ls has no `org.eclipse.ui.ide` matchers): the
-            // project is created but stays closed.
-            let mut closed = Project::new(&name, &dir, ProjectKind::Eclipse);
-            closed.build_files = vec![dir.join(DESCRIPTION_FILE)];
-            out.push(closed);
-            continue;
-        }
         out.push(load_with(&dir, &name, desc.natures));
     }
     out
@@ -174,6 +167,7 @@ fn load_with(dir: &Path, name: &str, natures: Vec<String>) -> Project {
             }
         }
     }
+    project.resource_filters = project.resource_filters.with_project_description(&super::metadata::resolve(dir, name, DESCRIPTION_FILE));
     project
 }
 
