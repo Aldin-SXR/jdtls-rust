@@ -108,7 +108,7 @@ final class RenameBindingService {
         try (SourceMirror mirror = new SourceMirror(files)) {
             parse(mirror, List.of(uri), classpath, sourceLevel, (u, cu) -> {
                 result.packageName = cu.getPackage() == null ? "" : cu.getPackage().getName().getFullyQualifiedName();
-                result.prepare = prepareElement(cu, offset);
+                result.prepare = prepareElement(cu, source, offset);
                 result.select = selectElement(cu, source, offset);
             });
         }
@@ -116,17 +116,24 @@ final class RenameBindingService {
     }
 
     /** {@code OccurrencesFinder.initialize(ast, offset, 0)}: the covering Name and its binding. */
-    private Element prepareElement(CompilationUnit cu, int offset) {
+    private Element prepareElement(CompilationUnit cu, String source, int offset) {
         ASTNode node = NodeFinder.perform(cu, offset, 0);
         if (!(node instanceof Name name)) return null;
         SimpleName simple = name instanceof QualifiedName q ? q.getName() : (SimpleName) name;
         IBinding binding = bindingOf(simple);
-        if (binding == null) return null;
+        if (binding == null || isGenerated(cu, source, binding)) return null;
         Element e = describe(binding);
         if (e == null) return null;
         e.nameStart = simple.getStartPosition();
         e.nameLength = simple.getLength();
         return e;
+    }
+
+    /** A method Lombok generated has no name to change. */
+    private static boolean isGenerated(CompilationUnit cu, String source, IBinding binding) {
+        if (!LombokSupport.ACTIVE || !(binding instanceof IMethodBinding method)) return false;
+        ASTNode declaration = cu.findDeclaringNode(method.getMethodDeclaration().getKey());
+        return declaration != null && LombokSupport.isGenerated(declaration, source);
     }
 
     /** {@code ICompilationUnit.codeSelect(offset, 0)}. */
@@ -158,7 +165,7 @@ final class RenameBindingService {
         ASTNode node = NodeFinder.perform(cu, start, end - start);
         if (!(node instanceof SimpleName simple)) return null;
         IBinding binding = bindingOf(simple);
-        if (binding == null) return null;
+        if (binding == null || isGenerated(cu, source, binding)) return null;
         if (binding instanceof IMethodBinding m) {
             IMethodBinding decl = m.getMethodDeclaration();
             ITypeBinding declaring = decl.getDeclaringClass();
@@ -328,7 +335,7 @@ final class RenameBindingService {
                     @Override
                     public boolean visit(SimpleName n) {
                         if (nameSet.contains(n.getIdentifier())) {
-                            Occurrence o = classify(n);
+                            Occurrence o = LombokSupport.isInSource(n, files.get(uri)) ? classify(n) : null;
                             if (o != null) fo.occurrences.add(o);
                         }
                         if (packageName != null) packageOccurrence(n, packageName, fo);

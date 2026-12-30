@@ -322,6 +322,10 @@ public class CompilationService {
         }
 
         String joinedClasspath = String.join(java.io.File.pathSeparator, classpath);
+        String processorPath = BridgeOptions.current().getOrDefault("jdtls.bridge.processorPath", joinedClasspath);
+        if (processorPath.isEmpty()) {
+            return null;
+        }
         String version = resolveVersion(sourceLevel);
 
         try {
@@ -329,7 +333,7 @@ public class CompilationService {
             Path generatedClasses = Files.createTempDirectory("jdtls-rust-apt-bin");
             String[] args = {
                     "-classpath", joinedClasspath,
-                    "-processorpath", joinedClasspath,
+                    "-processorpath", processorPath,
                     "-source", version,
                     "-target", version,
                     "-s", generatedSources.toString(),

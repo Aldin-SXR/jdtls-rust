@@ -4,6 +4,7 @@
 //! (`<repo>/<group path>/<artifact>/<version>/<artifact>-<version>[-<classifier>].<ext>`),
 //! recording the origin in `_remote.repositories` as the Maven resolver does.
 
+use super::maven_support::Remote;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -65,6 +66,20 @@ pub fn fetch(
     classifier: Option<&str>,
     ext: &str,
 ) -> Option<PathBuf> {
+    let remotes: Vec<Remote> = repos.iter().cloned().map(Remote::new).collect();
+    fetch_from(local_repo, &remotes, g, a, v, classifier, ext)
+}
+
+/// `fetch` from repositories with credentials.
+pub fn fetch_from(
+    local_repo: &Path,
+    repos: &[Remote],
+    g: &str,
+    a: &str,
+    v: &str,
+    classifier: Option<&str>,
+    ext: &str,
+) -> Option<PathBuf> {
     if g.is_empty()
         || a.is_empty()
         || v.is_empty()
@@ -84,17 +99,22 @@ pub fn fetch(
     }
     let rel_url = rel.to_string_lossy().replace('\\', "/");
     for repo in repos {
-        let url = format!("{}/{}", repo.url.trim_end_matches('/'), rel_url);
+        // A deployed snapshot is stored under its timestamp.
+        let rel_url = match v.ends_with("-SNAPSHOT").then(|| snapshot_file(repo, &rel_url, a, v, classifier, ext)).flatten() {
+            Some(name) => format!("{}/{name}", rel_url.rsplit_once('/').map_or("", |(dir, _)| dir)),
+            None => rel_url.clone(),
+        };
+        let url = format!("{}/{}", repo.repository.url.trim_end_matches('/'), rel_url);
         {
             let mut failed = FAILED.lock().unwrap();
             if failed.get_or_insert_with(HashSet::new).contains(&url) {
                 continue;
             }
         }
-        match get(&url) {
+        match get(&url, repo.authorization.as_deref()) {
             Some(bytes) => {
                 if write_atomically(&target, &bytes).is_ok() {
-                    record_origin(&target, &repo.id);
+                    record_origin(&target, &repo.repository.id);
                     return Some(target);
                 }
             }
@@ -108,6 +128,74 @@ pub fn fetch(
         }
     }
     None
+}
+
+/// The timestamped file name of a snapshot artifact in `repo`.
+fn snapshot_file(repo: &Remote, rel_url: &str, a: &str, v: &str, classifier: Option<&str>, ext: &str) -> Option<String> {
+    let dir = rel_url.rsplit_once('/')?.0;
+    let bytes = metadata(repo, dir)?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let classifier = classifier.unwrap_or("");
+    let child = |n: roxmltree::Node, tag: &str| n.children().find(|c| c.has_tag_name(tag))
+        .and_then(|c| c.text()).unwrap_or("").trim().to_owned();
+    let value = doc.descendants().filter(|n| n.has_tag_name("snapshotVersion"))
+        .find(|n| child(*n, "extension") == ext && child(*n, "classifier") == classifier)
+        .map(|n| child(n, "value"))?;
+    if value == v || value.contains(['/', '\\']) {
+        return None;
+    }
+    let suffix = if classifier.is_empty() { String::new() } else { format!("-{classifier}") };
+    Some(format!("{a}-{value}{suffix}.{ext}"))
+}
+
+type Cached = std::collections::HashMap<String, Option<std::sync::Arc<Vec<u8>>>>;
+/// `maven-metadata.xml` files read in this session.
+static METADATA: Mutex<Option<Cached>> = Mutex::new(None);
+
+fn metadata(repo: &Remote, dir: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+    if globally_offline() {
+        return None;
+    }
+    let url = format!("{}/{dir}/maven-metadata.xml", repo.repository.url.trim_end_matches('/'));
+    if let Some(known) = METADATA.lock().unwrap().get_or_insert_with(Cached::new).get(&url) {
+        return known.clone();
+    }
+    let read = get(&url, repo.authorization.as_deref()).map(std::sync::Arc::new);
+    METADATA.lock().unwrap().get_or_insert_with(Cached::new).insert(url, read.clone());
+    read
+}
+
+/// The versions of an artifact: those the repositories list, else those of
+/// the metadata or folders in the local repository's `directory`.
+pub fn versions(directory: &Path, repos: &[Remote], g: &str, a: &str) -> Vec<String> {
+    let listed = |bytes: &[u8]| -> Vec<String> {
+        let Some(doc) = std::str::from_utf8(bytes).ok().and_then(|t| roxmltree::Document::parse(t).ok()) else {
+            return Vec::new();
+        };
+        doc.descendants().filter(|n| n.has_tag_name("version") && n.parent().is_some_and(|p| p.has_tag_name("versions")))
+            .filter_map(|n| n.text().map(|t| t.trim().to_owned()))
+            // A version names a folder of the local repository.
+            .filter(|v| !v.is_empty() && !v.contains(['/', '\\']) && v != "..").collect()
+    };
+    let mut out = Vec::new();
+    for repo in repos {
+        if let Some(bytes) = metadata(repo, &format!("{}/{a}", g.replace('.', "/"))) {
+            out.extend(listed(&bytes));
+            let _ = write_atomically(&directory.join(format!("maven-metadata-{}.xml", repo.repository.id.replace(['/', '\\'], "_"))), &bytes);
+        }
+    }
+    if out.is_empty() {
+        for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.path().join(format!("{a}-{name}.pom")).is_file() {
+                out.push(name);
+            } else if name.starts_with("maven-metadata") && name.ends_with(".xml") {
+                out.extend(std::fs::read(entry.path()).map(|b| listed(&b)).unwrap_or_default());
+            }
+        }
+    }
+    out
 }
 
 /// Direct agent (no proxy), used for `NO_PROXY` hosts and when no proxy is set.
@@ -201,8 +289,15 @@ fn agent_for(url: &str) -> &'static ureq::Agent {
     }
 }
 
-fn get(url: &str) -> Option<Vec<u8>> {
-    let resp = agent_for(url).get(url).call().ok()?;
+fn get(url: &str, authorization: Option<&str>) -> Option<Vec<u8>> {
+    if url.starts_with("file:") {
+        return std::fs::read(url::Url::parse(url).ok()?.to_file_path().ok()?).ok();
+    }
+    let mut request = agent_for(url).get(url);
+    if let Some(authorization) = authorization {
+        request = request.set("Authorization", authorization);
+    }
+    let resp = request.call().ok()?;
     if resp.status() != 200 {
         return None;
     }

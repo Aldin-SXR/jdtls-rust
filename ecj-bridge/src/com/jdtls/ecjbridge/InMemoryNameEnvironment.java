@@ -114,6 +114,30 @@ public class InMemoryNameEnvironment implements INameEnvironment {
         }
     }
 
+    /** The top-level types declared in a file with another name: a fact of the set's shape. */
+    private static final class SecondaryTypes {
+        private static final Object KEY = new Object();
+        final Map<String, String> uriOf = new HashMap<>();
+
+        static SecondaryTypes of(Map<String, String> sourceFiles) {
+            return sourceFiles instanceof SourceSet set ? set.shape().fact(KEY, () -> new SecondaryTypes(set))
+                    : new SecondaryTypes(sourceFiles);
+        }
+
+        private SecondaryTypes(Map<String, String> sourceFiles) {
+            // In uri order, so that a type declared twice always has the same file.
+            for (Map.Entry<String, String> file : new TreeMap<>(sourceFiles).entrySet()) {
+                if (!file.getKey().endsWith(".java") || file.getValue() == null) continue;
+                String prefix = InMemorySourceClasspath.packageOf(file.getValue()).replace('.', '/');
+                for (String type : InMemorySourceClasspath.topLevelTypes(file.getValue())) {
+                    if (!file.getKey().endsWith("/" + type + ".java")) {
+                        uriOf.putIfAbsent(prefix.isEmpty() ? type : prefix + "/" + type, file.getKey());
+                    }
+                }
+            }
+        }
+    }
+
     private static final Object SOURCE_LOOKUPS = new Object();
 
     /**
@@ -127,6 +151,7 @@ public class InMemoryNameEnvironment implements INameEnvironment {
     }
 
     private final SourceLookups sourceLookups;
+    private SecondaryTypes secondaryTypes;
 
     /**
      * Return the cached ClasspathEntry list for the given classpath, building it on first use.
@@ -277,8 +302,13 @@ public class InMemoryNameEnvironment implements INameEnvironment {
             String module = binaryName.startsWith("java/") && !(entry instanceof JrtClasspathEntry) ? null : entry.moduleName(binaryName);
             if (module != null) moduleSink.add(module);
         }
+        if (first != null) return first;
 
-        return first;
+        // 4. A secondary type, declared in a file with another name. A unit of the
+        // same compilation needs no lookup; main sources seen from tests do.
+        if (secondaryTypes == null) secondaryTypes = SecondaryTypes.of(sourceFiles);
+        String uri = secondaryTypes.uriOf.get(binaryName);
+        return uri == null ? null : new NameEnvironmentAnswer(sourceUnit(uri), null);
     }
 
     private ICompilationUnit findSourceUnit(String binaryName) {
@@ -295,7 +325,10 @@ public class InMemoryNameEnvironment implements INameEnvironment {
             }
             sourceLookups.uriOfName.put(binaryName, uri);
         }
-        if (uri.isEmpty()) return null;
+        return uri.isEmpty() ? null : sourceUnit(uri);
+    }
+
+    private ICompilationUnit sourceUnit(String uri) {
         String source = sourceFiles.get(uri);
         return source == null ? null : new InMemoryCompilationUnit(uri, source, expectedPackage(uri));
     }

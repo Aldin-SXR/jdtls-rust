@@ -427,10 +427,14 @@ final class SemanticAstService {
                 }
             }
             // Pass 1: number every node in preorder.
+            String source = request.files == null ? null : request.files.get(request.uri);
             for (ASTNode root : roots) {
                 root.accept(new ASTVisitor(true) {
                     @Override
                     public boolean preVisit2(ASTNode node) {
+                        if (LombokSupport.isGenerated(node, source)) {
+                            return false;
+                        }
                         nodeIndex.put(node, order.size());
                         order.add(node);
                         return true;
@@ -644,10 +648,8 @@ final class SemanticAstService {
                 } else if (d.isChildListProperty()) {
                     pr[i++] = 1;
                     List<?> l = (List<?>) v;
-                    int[] ids = new int[l.size()];
-                    for (int j = 0; j < ids.length; j++) {
-                        ids[j] = nodeIndex.getOrDefault(l.get(j), -1);
-                    }
+                    int[] ids = l.stream().filter(child -> !LombokSupport.ACTIVE || nodeIndex.containsKey(child))
+                            .mapToInt(child -> nodeIndex.getOrDefault(child, -1)).toArray();
                     pr[i++] = lists.size();
                     lists.add(ids);
                 } else {

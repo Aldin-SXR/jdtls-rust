@@ -51,6 +51,11 @@ pub struct Dispatcher {
     pub store: Arc<DocumentStore>,
     pub workspace: Arc<super::versioned::VersionedLock<Workspace>>,
     ecj: Arc<RwLock<Option<EcjProcess>>>,
+    /// The Lombok agent the bridge runs with, when the projects use Lombok.
+    lombok: std::sync::Mutex<Option<std::path::PathBuf>>,
+    /// Held while the bridge starts; whether that waits for the project import.
+    starting: tokio::sync::Mutex<()>,
+    deferred: std::sync::atomic::AtomicBool,
     config: Arc<RwLock<Config>>,
     /// Scoped source sets, reused while the documents and workspace are unchanged.
     scoped_files: std::sync::Mutex<HashMap<ScopeKey, ScopedFiles>>,
@@ -65,6 +70,9 @@ impl Dispatcher {
             store,
             workspace: Arc::new(super::versioned::VersionedLock::new(Workspace::default())),
             ecj: Arc::new(RwLock::new(None)),
+            lombok: std::sync::Mutex::new(None),
+            starting: tokio::sync::Mutex::new(()),
+            deferred: std::sync::atomic::AtomicBool::new(false),
             config,
             scoped_files: std::sync::Mutex::new(HashMap::new()),
             binary_element_info: std::sync::Mutex::new(std::collections::HashSet::new()),
@@ -75,9 +83,52 @@ impl Dispatcher {
     pub async fn start_ecj(&self) -> Result<()> {
         let java_binary = self.config.read().await.java_binary();
         let jar = ecj_jar_path()?;
-        let socket = crate::embedded_jar::socket_path();
-        let proc = EcjProcess::ensure_started(jar, &java_binary, socket).await?;
-        *self.ecj.write().await = Some(proc);
+        let _starting = self.starting.lock().await;
+        let lombok = self.lombok.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let socket = crate::embedded_jar::socket_path(lombok.as_deref());
+        let started = EcjProcess::ensure_started(jar, &java_binary, &socket, lombok.as_deref()).await;
+        let proc = match (started, lombok) {
+            (Err(error), Some(lombok)) => {
+                tracing::error!("Lombok support is off: the compiler does not start with {}: {error}", lombok.display());
+                let socket = crate::embedded_jar::socket_path(None);
+                EcjProcess::ensure_started(jar, &java_binary, &socket, None).await?
+            }
+            (started, _) => started?,
+        };
+        if let Some(previous) = self.ecj.write().await.replace(proc) {
+            previous.disconnect().await;
+        }
+        Ok(())
+    }
+
+    /// Leave starting the bridge to [`Self::use_lombok`], after the import.
+    pub fn defer_ecj(&self) {
+        self.deferred.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn is_ecj_deferred(&self) -> bool {
+        self.deferred.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Run the bridge with the Lombok agent `jar` (`None`: without). Requests
+    /// wait while a bridge started without it is replaced.
+    pub async fn use_lombok(&self, jar: Option<std::path::PathBuf>) -> Result<()> {
+        let changed = {
+            let mut lombok = self.lombok.lock().unwrap_or_else(|e| e.into_inner());
+            // Projects that no longer use Lombok do not need another JVM.
+            let changed = jar.is_some() && *lombok != jar;
+            if changed {
+                tracing::info!("Lombok support: {}", jar.as_ref().unwrap().display());
+                *lombok = jar;
+            }
+            changed
+        };
+        if self.deferred.swap(false, std::sync::atomic::Ordering::SeqCst) || changed {
+            if let Some(previous) = self.ecj.write().await.take() {
+                previous.disconnect().await;
+            }
+            self.start_ecj().await?;
+        }
         Ok(())
     }
 
@@ -94,8 +145,8 @@ impl Dispatcher {
         }
         // Remove the socket file so ensure_started spawns a fresh daemon
         // rather than reconnecting to a potentially unhealthy one.
-        let socket = crate::embedded_jar::socket_path();
-        let _ = std::fs::remove_file(socket);
+        let lombok = self.lombok.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let _ = std::fs::remove_file(crate::embedded_jar::socket_path(lombok.as_deref()));
         self.start_ecj().await
     }
 
@@ -504,6 +555,11 @@ impl Dispatcher {
         );
         if project.runtime.is_some() {
             options.insert("jdtls.bridge.explicitRuntime".into(), "true".into());
+        }
+        // `annotationProcessorPaths`; without it, processors come from the class path.
+        let processors = if project.processors_disabled { Some(Vec::new()) } else { project.annotation_processor_path.clone() };
+        if let Some(path) = processors.and_then(|jars| std::env::join_paths(jars).ok()) {
+            options.insert("jdtls.bridge.processorPath".into(), path.to_string_lossy().into_owned());
         }
         let source_level = project
             .compliance()

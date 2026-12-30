@@ -197,8 +197,8 @@ fn import_dir(dir: &Path, settings: &ImportSettings) -> Vec<Project> {
             );
             fallback::import_build(dir)
         }
-        Err(model::FetchError::Failed { message, .. }) => {
-            tracing::error!("Gradle synchronization of {} failed: {message}", dir.display());
+        Err(model::FetchError::Failed { message, causes }) => {
+            tracing::error!("Gradle synchronization of {} failed: {message} {}", dir.display(), causes.join("; "));
             failed_import(dir, &message)
         }
     }

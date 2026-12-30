@@ -1,7 +1,8 @@
 //! Local HTTP coverage of repository fallback, caching and concurrent Maven writes.
-#[path = "../src/project/download.rs"]
-#[allow(dead_code)]
-mod download;
+#[path = "../src/project/mod.rs"]
+#[allow(dead_code, unused_imports)]
+mod project;
+use project::download;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;

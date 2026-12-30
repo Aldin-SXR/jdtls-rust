@@ -7,7 +7,8 @@ suite. For how the port is done, see [PORTING.md](PORTING.md).
   correction, completion, project-manager and performance integrations.
 * **Reference:** eclipse.jdt.ls 1.58.0. The upstream checkout is 1.58.0-SNAPSHOT
   (2026-04-10), and the oracle in `.oracle/` is the 1.58.0 release.
-* **Last updated:** 2026-10-11.
+* **Last updated:** test results 2026-10-11; "Next steps" and "Known differences" were
+  checked against the code on 2026-12-29, without a new test run.
 
 ## Summary
 
@@ -148,7 +149,8 @@ summarized above. Its 18 ignores are historical; the current count is six.
 ## Earlier class-by-class verification
 
 This historical verification table predates the complete method-name audit above.
-Its per-class port/pass/ignore counts have not been refreshed from the current run.
+Its per-class port/pass/ignore counts have not been refreshed from the current run, so
+"not ported" and "remain unported" notes in it may no longer hold.
 
 "Oracle" means the ported test file was also run against the real jdt.ls 1.58.0
 (`JDTLS_ORACLE=1`). Oracle failures are listed with their cause.
@@ -377,6 +379,10 @@ fragment; its result is in
 
 ## Lifecycle/init integration evidence
 
+The "evidence" sections, here and after "Updating this file", are dated logs of
+individual batches. Their counts and "remaining" notes describe the state at that time.
+For current gaps, see "Next steps" and "Known differences from jdt.ls".
+
 The lifecycle/init/file-event branch is integrated and verified. This adds 51
 substantive upstream ports (49 passing, 2 ignored), including the two
 `DiagnosticsCommandTest` cases and package deletion/diagnostic filtering from
@@ -558,8 +564,8 @@ assertions: JUnit signature help and Reactor's exact 119 workspace-symbol matche
 * Six empty placeholders and five incomplete test bodies are excluded, rather than
   counted as ignored ports. Unported cases include classpath-job scheduling/merging,
   explicit invalid-project cleanup and unmanaged-jar SHA-1 source discovery/hover.
-* Gradle still reads build scripts heuristically; Tooling API/Buildship model parity
-  is unfinished. Passing project-selection tests do not establish Gradle parity.
+* Gradle's static reading of build scripts is only a fallback for when the Tooling API is
+  unavailable. Passing project-selection tests do not establish Gradle parity.
 
 ## Preferences integration evidence
 
@@ -684,32 +690,18 @@ jdt.ls 1.58.0.
 
 ## Next steps
 
-* Unresolved types: `NewCUProposal` and `AddTypeParameterProposalCore` are ported
-  (`unresolved_elements/new_type.rs`). Still ignored: the 7 ambiguous-type tests (dispatch
-  written, unproven), add-all-missing-imports, two annotation cases and the sealed case. The
-  import-only proposal is written but disabled (`IMPORT_ONLY_ENABLED`) until the
-  similar-type search skips test-source types for main code.
-* Getter/setter: `src/correction/getter_setter.rs` has a self-encapsulate port; only
-  `test_invisible_field_to_getter_setter_5` passes. The proposal is blocked because the
-  bridge's field binding reports `is_from_source() == false`; check the declaring class
-  instead, then verify the never-run `sef` path against the oracle.
+Every upstream test method is ported and only six are ignored (see "Ignored tests"), so
+`scripts/parity-count.py` no longer shows what is missing. Known open work:
 
-Run `scripts/parity-count.py` for the per-class gap. The largest remaining items:
-
-* Type quick fixes (`NewCUProposal`, add import / add-all-missing-imports, ambiguous
-  types, type parameters) and getter/setter self-encapsulation: 33 ported tests wait on them.
-* Refactoring (118 tests): extract variable/constant are wired (`quick_assist::refactor_proposals`); next ExtractField/ExtractMethod and the remaining classes.
-* The remaining correction classes (null annotations, Javadoc, convert-to-record,
-  reorg, lambda, ...), Gradle importer (45), `ProjectCommandTest` (28), m2e pom
-  markers (WorkspaceDiagnostics, MavenBuildSupport), core utilities, syntax server and
-  filesystem tests.
-* Environment for running the suite in a Linux container: install JDK 8 (for
-  `test_forbidden_reference`) and JDK 25, and set
-  `JAVA_HOME` to it for tests (JDK 21 stays the default `java` for Gradle 8.5);
-  `scripts/install-decompiler-from-oracle.sh` when the JetBrains repository is unreachable.
-  Downloads honour `HTTPS_PROXY`/`NO_PROXY` and `SSL_CERT_FILE`. Rust does not yet fall
-  back to `-javadoc.jar` downloads when no sources jar exists, as m2e does
-  (`test_hover_with_attached_javadoc` passes only once that jar is cached).
+* **Extract interface** is not implemented: there is no code action, no
+  `java/getRefactorEdit` case and no `java/checkExtractInterfaceStatus` request.
+* **`java/extendedDocumentSymbol`** is not implemented.
+* The gaps listed under "Known differences from jdt.ls", notably rename edge cases and
+  incremental builds.
+* Compare more real projects against the oracle. Spring PetClinic (Gradle and Maven),
+  its microservices version and `mall` (Lombok) were compared so far.
+* Rust does not fall back to `-javadoc.jar` downloads when no sources jar exists, as m2e
+  does (`test_hover_with_attached_javadoc` passes only once that jar is cached).
 
 ## Test environment
 
@@ -739,8 +731,9 @@ Facts that cost time to find out:
 * **Cold bridge daemon flake.** Right after a fresh daemon start, the first code-action requests can return
   empty results (`index out of bounds: the len is 0`). Rerunning with the daemon warm passes. The script warms
   it up first. The cause in the server is not fixed.
-* The Gradle importer reads an installed distribution from `~/.gradle/wrapper/dists/gradle-8.5-bin/*/gradle-8.5`;
-  without one it silently falls back to static reading and most Gradle tests fail. It does not download.
+* The Gradle importer uses the Tooling API of a distribution installed below `~/.gradle/wrapper/dists`, else
+  downloads version 8.9 (the one jdt.ls bundles), which then downloads the Gradle the build asks for. Offline
+  and without a distribution it falls back to static reading, and most Gradle tests fail.
   Toolchain tests need `org.gradle.java.installations.paths` in `~/.gradle/gradle.properties`
   (JDK 17, 21, 25) with auto-detection off.
 * Maven artifacts that must be cached once: `commons-primitives:1.0:jar:javadoc` and
@@ -749,6 +742,9 @@ Facts that cost time to find out:
 * `runtime_source_and_javadoc_attachments_reach_project_classpaths` (`jvm_configuration_regressions`) needs a JDK 25 that ships `src.zip`.
   Debian's `openjdk-25-jdk` does not. The Java 26 tests need `JAVA_HOME` at a JDK 26 and stay ignored in the
   default run.
+* `test_forbidden_reference` needs a JDK 8. Use `scripts/install-decompiler-from-oracle.sh`
+  when the JetBrains repository is unreachable. Downloads honour `HTTPS_PROXY`/`NO_PROXY`
+  and `SSL_CERT_FILE`.
 * Some Gradle tests rewrite tracked fixture files (`simple-gradle/.project`, `.gradle/**/*.lock`).
   The script snapshots tracked fixtures and restores their pre-run contents after
   each environment, preserving changes that were already present in the working tree.
@@ -761,28 +757,27 @@ Facts that cost time to find out:
   range, retaining the upstream hover assertion (both snippet cases oracle pass).
   Other build differences may surface as more cases are ported.
 * **Resource filters:** the default filters, direct manager operations, saved-file
-  builds and tested Java regex forms work. Java-specific Unicode inline flags/properties,
-  string-encoded filter lists and arbitrary persisted `.project` matcher
-  descriptors remain unported. The tested forms do not establish complete
-  `java.util.regex.Pattern` compatibility.
+  builds, tested Java regex forms and persisted `.project` regex matchers work. Other
+  `.project` matcher types match nothing and are logged as missing. Java-specific Unicode
+  inline flags/properties and string-encoded filter lists remain unported. The tested
+  forms do not establish complete `java.util.regex.Pattern` compatibility.
 * **`java.signatureHelp.enabled`** defaults to `true`, where jdt.ls defaults to
   `false`. This keeps signature help working for clients that send no settings
   (lms-monaco, `web/`).
-* **Attached Javadoc HTML for methods** (anchor computation) isn't ported. Types,
-  fields and packages are.
 * **Hover edge cases:** `var` at compliance 1.8 returns `[]` instead of `[""]`; packages
   split across JDK modules pick a different module root; a type variable inside a
   varargs parameter.
-* **References:** jdt.ls searches every workspace project, but we search only the
-  requesting project's closure plus its libraries. Binary subtypes aren't searched
-  for implementations.
 * **Rename:** overriding methods are linked only through files that mention the name;
-  a package rename covers only the selected source folder; the "type already exists"
-  check and textual or comment matches aren't implemented.
+  a package rename covers only the selected source folder; a type rename checks for an
+  existing compilation unit but not for other type-name conflicts; textual and comment
+  matches aren't implemented.
 * **Signature help fallback path** (no AST context) is approximate; no test covers it.
-* **Downloads:** Maven artifact and source downloads are implemented. Custom repository
-  and mirror handling, complete Maven model parity and unmanaged-jar source discovery
-  remain unfinished.
+* **Maven:** the model covers profiles, version ranges, relocations, BOMs, system scope,
+  resource folders and `annotationProcessorPaths`, and artifacts come from the
+  repositories of the POMs and of `settings.xml`, including mirrors and servers.
+  Encrypted passwords, proxies of `settings.xml`, private-key logins and build
+  extensions are not supported. No Maven plugin runs, so sources a plugin generates
+  must have been generated by a build. Unmanaged-jar source discovery remains unfinished.
 * **Accessor template dependencies:** locale-sensitive date/time/user resolvers,
   global template preference fallback and occurrence-qualified local/anonymous
   `${enclosing_type}` names still need parity work. Project templates and ordinary
@@ -816,32 +811,23 @@ Facts that cost time to find out:
   ordinary type-use annotations, annotated dimensions and varargs use the shared
   AST import builder. Exact custom-JDK binding contents retain the
   standalone-parser limitation above.
-* **Lombok** is not supported in any feature.
+* **Lombok:** a `-javaagent:<path>/lombok.jar` from the client is forwarded to the compiler
+  bridge. Without one, the server uses the Lombok jar of the imported projects (the newest,
+  or 1.18.42 when that is older than 1.18.20), as the VS Code extension does for jdt.ls;
+  `java.jdt.ls.lombokSupport.enabled: false` turns that off. Hover shows the inferred type
+  of a `val` instead of `val`, and references to a field of a second class in a file can
+  include the builder's. "Generate Setters" is still offered for the fields `@Value` makes
+  final. Code actions on a Lombok annotation differ on purpose: jdt.ls offers assists for
+  the hidden generated code there.
 * **`refactoring_extract_variable_test::test_extract_variable1`** fails identically on the oracle on this machine: attached JDK sources change the inferred parameter name (`index` instead of `i`).
-* **Extension bundles.** jdt.ls loads OSGi bundles (`initializationOptions.bundles`,
-  e.g. java-debug and the test runner) that contribute delegate commands. The Rust
-  server can't host Eclipse plug-ins; its delegate-command registry
-  (`features/execute_command.rs`) only takes Rust contributions.
+* **Extension bundles.** OSGi bundles that contribute delegate commands load from
+  `initializationOptions.bundles` and `java.reloadBundles`, into a separate native Equinox
+  host. The tests use small test bundles; java-debug and the Java test runner have not been
+  verified, and they need JDT LS classes that this host may not provide.
 * **Builder.** Saved-file problems come from a full rebuild of the affected projects,
-  not JDT's incremental builder: duplicate types across files are reported by ECJ in
-  build order rather than as the builder's duplicate class-file problems, and no class
-  files are written to output folders.
-
-## Saved work branches
-
-The project-import WIP branch `worktree-agent-a1e31779b8b46b008` (`af6a7a8`)
-is now integrated and verified. No saved WIP branch remains unmerged.
-
-## Largest remaining work
-
-| Work | Upstream tests | Share of suite |
-|---|---:|---:|
-| Remaining quick fixes and assists (`correction`) | 536 | 26% |
-| Remaining completion (LazyResolve 20, Chain 12, Postfix 29, ranking/resolve/insert-replace 9) | 70 | 3% |
-| Remaining project managers | 77 | 4% |
-| Refactoring | 119 | 6% |
-| Remaining handlers outside completion: code actions, generation, imports, save actions, markers and lifecycle/init | 206 | 10% |
-| Core utilities, preferences, commands and the rest | 229 | 11% |
+  not JDT's incremental builder, so duplicate types across files can be reported
+  differently. Class files are written to the output folders and unchanged ones are left
+  alone; the builder does not delete the class files of removed types.
 
 ## Updating this file
 
@@ -850,8 +836,8 @@ table), `--all` to list every class, or `--markdown` for a table of ported class
 It counts `#[test]`/`#[ignore` in `tests/<pkg>_<class_snake>.rs` and in `mod
 <class_snake>` blocks under `src/` (unit ports), plus the few irregular unit ports
 listed in its `EXTRA` table. Keep `tests/lsp.rs` and `tests/*_regressions.rs` for our own
-regressions; they are never counted. Update this file whenever a branch is merged into
-`jdtls-parity`.
+regressions; they are never counted. Update this file, including "Next steps" and "Known
+differences from jdt.ls", whenever a branch is merged into `main`.
 
 ## Paste integration evidence
 

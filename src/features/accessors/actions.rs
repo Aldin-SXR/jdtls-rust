@@ -22,9 +22,9 @@ pub(crate) async fn actions(
     };
     let (options, _) = env.dispatcher.options_for(Some(&req.uri)).await;
     let profile = super::profile(env.dispatcher, &req.uri).await;
-    let both = super::unimplemented(&selected.model, AccessorKind::BOTH, &options, &profile);
-    let getters = super::unimplemented(&selected.model, AccessorKind::GETTER, &options, &profile);
-    let setters = super::unimplemented(&selected.model, AccessorKind::SETTER, &options, &profile);
+    let both = super::unimplemented(&selected, AccessorKind::BOTH, &options, &profile);
+    let getters = super::unimplemented(&selected, AccessorKind::GETTER, &options, &profile);
+    let setters = super::unimplemented(&selected, AccessorKind::SETTER, &options, &profile);
     let covered = fully_covered(req);
     let covering = req.context.covering_node();
     let nodes = if covered.is_empty() {

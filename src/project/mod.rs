@@ -20,7 +20,9 @@ pub mod invisible;
 pub mod jar;
 pub mod jdt_defaults;
 pub mod metadata;
+pub mod lombok;
 pub mod maven;
+pub mod maven_support;
 pub mod maven_identifiers;
 pub mod null_analysis;
 pub mod prefs;
@@ -223,6 +225,10 @@ pub struct Project {
     /// `project.build.sourceEncoding`).
     pub encoding: Option<String>,
     pub maven_compiler_configuration: Option<maven::ConfiguredCompiler>,
+    /// Maven: the jars of `<annotationProcessorPaths>`, which replace the
+    /// dependencies as the place to look for annotation processors.
+    pub annotation_processor_path: Option<Vec<PathBuf>>,
+    pub processors_disabled: bool,
 }
 
 impl Project {
@@ -247,6 +253,8 @@ impl Project {
             runtime: None,
             encoding: None,
             maven_compiler_configuration: None,
+            annotation_processor_path: None,
+            processors_disabled: false,
         }
     }
 

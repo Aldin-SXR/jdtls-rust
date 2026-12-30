@@ -14,7 +14,7 @@
 mod binary_implementations;
 pub(crate) mod binary_reference;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -371,17 +371,70 @@ async fn nav(d: &Dispatcher, uri: &Url, pos: Position, op: &str, include_declara
     nav_with_preferences(d, uri, pos, op, include_declaration, prefs()).await
 }
 
+/// `nav` over the whole workspace, as JDT's search scope is: after the
+/// projects `uri` sees, the projects that see it. A library element
+/// (`binary`) may be used by any project.
+async fn nav_workspace(d: &Dispatcher, uri: &Url, pos: Position, op: &str, include_declaration: bool, binary: bool) -> Option<NavOutcome> {
+    let mut outcome = nav(d, uri, pos, op, include_declaration).await?;
+    let contexts = if binary {
+        d.project_contexts().await.into_iter().filter(|(name, ..)| name.is_some()).map(|(_, ctx, _)| ctx).collect()
+    } else {
+        d.dependent_contexts(uri).await
+    };
+    if contexts.is_empty() {
+        return Some(outcome);
+    }
+    let first = resolve_target(d, uri).await?;
+    let mut searched: HashSet<String> = first.ctx.files.keys().cloned().collect();
+    let text = first.ctx.files.get(uri.as_str()).cloned();
+    for mut ctx in contexts {
+        let new: HashSet<String> = ctx.files.keys().filter(|file| !searched.contains(*file)).cloned().collect();
+        if new.is_empty() {
+            continue;
+        }
+        if let (Some(text), false) = (&text, ctx.files.contains_key(uri.as_str())) {
+            ctx.files.insert(uri.to_string(), text.clone());
+        }
+        if let Some(more) = nav_in(d, uri, pos, op, include_declaration, prefs(), Some(ctx)).await {
+            // The libraries of every project were part of the first search.
+            for (location, raw) in more.locations.into_iter().zip(more.raw) {
+                if new.contains(location.uri.as_str()) {
+                    outcome.locations.push(location);
+                    outcome.raw.push(raw);
+                }
+            }
+        }
+        searched.extend(new);
+    }
+    if outcome.search_count > 1 && outcome.locations.len() == outcome.raw.len() {
+        // Field and accessor searches are reported one after the other.
+        let mut pairs: Vec<_> = outcome.locations.into_iter().zip(outcome.raw).collect();
+        pairs.sort_by_key(|(_, raw)| raw.search_index);
+        (outcome.locations, outcome.raw) = pairs.into_iter().unzip();
+    }
+    Some(outcome)
+}
+
 async fn nav_with_preferences(d: &Dispatcher, uri: &Url, pos: Position, op: &str, include_declaration: bool, p: NavPrefs) -> Option<NavOutcome> {
+    nav_in(d, uri, pos, op, include_declaration, p, None).await
+}
+
+/// `other`: the sources and classpath of another project to search in.
+async fn nav_in(d: &Dispatcher, uri: &Url, pos: Position, op: &str, include_declaration: bool, p: NavPrefs, other: Option<RequestContext>) -> Option<NavOutcome> {
     if !d.is_ecj_ready().await {
         return None;
     }
-    let target = resolve_target(d, uri).await?;
+    let mut target = resolve_target(d, uri).await?;
+    let with_libraries = other.is_none();
+    if let Some(ctx) = other {
+        target.ctx = ctx;
+    }
     let ws = workspace(d);
     let RequestContext { files, classpath, source_level, options } = clone_ctx(&target.ctx);
-    let system_modules = if op == "references" && p.class_file_contents_support {
+    let system_modules = if with_libraries && op == "references" && p.class_file_contents_support {
         system_modules(d, &target).await
     } else { None };
-    let libraries = if op == "references" && p.class_file_contents_support {
+    let libraries = if with_libraries && op == "references" && p.class_file_contents_support {
         let mut roots = Vec::new();
         for project in &ws.projects {
             for library in &project.libraries {
@@ -620,7 +673,10 @@ pub async fn implementation(d: &Dispatcher, uri: &Url, pos: Position) -> Option<
     if !is_resolvable(d, uri) {
         return Some(Vec::new());
     }
-    let mut locations = nav(d, uri, pos, "implementation", false).await?.locations;
+    let semantic = super::semantic::Semantic::new(d).await;
+    let binary = semantic.select(uri, pos).await
+        .is_some_and(|(selection, _)| selection.select.first().is_some_and(|element| !element.from_source));
+    let mut locations = nav_workspace(d, uri, pos, "implementation", false, binary).await?.locations;
     if prefs().class_file_contents_support {
         binary_implementations::append(d, uri, pos, &mut locations).await;
     }
@@ -639,15 +695,19 @@ pub async fn references(d: &Dispatcher, uri: &Url, pos: Position, include_declar
     let targets = nav(d, uri, pos, "referenceTargets", include_declaration).await?;
     // Field/accessor searches are concatenated in search order.
     if targets.search_count > 1 {
-        return Some(locations_of(nav(d, uri, pos, "references", include_declaration).await?));
+        return Some(locations_of(nav_workspace(d, uri, pos, "references", include_declaration, false).await?));
     }
     let mut local_declaration = None;
     let semantic = super::semantic::Semantic::new(d).await;
     let selection = semantic.select(uri, pos).await;
     let source_method = selection.as_ref().is_some_and(|(selection, _)| selection.select.first()
         .is_some_and(|element| element.from_source && element.kind == "method" && element.has_source_location()));
-    let mut locations = if source_method { Vec::new() } else {
+    let binary = selection.as_ref().is_some_and(|(selection, _)| selection.select.first().is_some_and(|element| !element.from_source));
+    let local = selection.as_ref().is_some_and(|(selection, _)| selection.selected_kind.as_deref() == Some("local"));
+    let mut locations = if source_method { Vec::new() } else if local {
         locations_of(nav(d, uri, pos, "references", include_declaration).await?)
+    } else {
+        locations_of(nav_workspace(d, uri, pos, "references", include_declaration, binary).await?)
     };
     if let Some((selection, _)) = selection {
         if include_declaration && selection.selected_kind.as_deref() == Some("local") && !selection.selected_parameter {

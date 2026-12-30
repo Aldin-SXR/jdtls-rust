@@ -73,6 +73,9 @@ pub struct GenerateAccessorsParams {
 pub(crate) struct Selection {
     pub declaration: NodeId,
     pub model: TypeDecl,
+    /// Name and parameter types of the methods the compiler knows, which
+    /// include those Lombok generated.
+    pub methods: Vec<(String, Vec<String>)>,
 }
 
 /// SourceAssistProcessor.getSelectionType, falling back to findPrimaryType.
@@ -104,6 +107,7 @@ pub(crate) fn selection(context: &Context, uri: &Url) -> Option<Selection> {
                 return Some(Selection {
                     declaration: n.id,
                     model: model.clone(),
+                    methods: declared_methods(n),
                 });
             }
         }
@@ -124,7 +128,18 @@ pub(crate) fn selection(context: &Context, uri: &Url) -> Option<Selection> {
     Some(Selection {
         declaration: declaration.id,
         model: primary.clone(),
+        methods: declared_methods(declaration),
     })
+}
+
+fn declared_methods(declaration: Node<'_>) -> Vec<(String, Vec<String>)> {
+    // The binding of a record also lists its implicit accessors, which can still be generated.
+    if declaration.is(NodeKind::RecordDeclaration) {
+        return Vec::new();
+    }
+    declaration.binding().and_then(|t| t.declared_methods()).unwrap_or_default().into_iter()
+        .map(|m| (m.name().to_owned(), m.parameter_types().iter().map(|p| naming::method_type(p.name())).collect()))
+        .collect()
 }
 
 fn all_types(types: &[TypeDecl]) -> Vec<&TypeDecl> {
@@ -188,7 +203,7 @@ pub async fn resolve(d: &Dispatcher, params: AccessorParams) -> Vec<AccessorFiel
     };
     let (options, _) = d.options_for(Some(uri)).await;
     unimplemented(
-        &selected.model,
+        &selected,
         params.kind,
         &options,
         &profile(d, uri).await,
@@ -196,11 +211,12 @@ pub async fn resolve(d: &Dispatcher, params: AccessorParams) -> Vec<AccessorFiel
 }
 
 pub(crate) fn unimplemented(
-    t: &TypeDecl,
+    selected: &Selection,
     kind: AccessorKind,
     options: &BTreeMap<String, String>,
     profile: &templates::Profile,
 ) -> Vec<AccessorField> {
+    let t = &selected.model;
     if matches!(t.kind, TypeKind::Interface | TypeKind::Annotation) {
         return Vec::new();
     }
@@ -214,9 +230,9 @@ pub(crate) fn unimplemented(
             if f.enum_constant || (t.kind == TypeKind::Record && !f.record_component) {
                 return None;
             }
-            let generate_getter = !has_getter(t, f, options);
+            let generate_getter = !has_getter(selected, f, options);
             let generate_setter =
-                f.flags & flags::FINAL == 0 && !has_setter(t, f, options, profile);
+                f.flags & flags::FINAL == 0 && !has_setter(selected, f, options, profile);
             let (generate_getter, generate_setter) = match kind {
                 AccessorKind::GETTER => (generate_getter, false),
                 AccessorKind::SETTER => (false, generate_setter),
@@ -232,19 +248,24 @@ pub(crate) fn unimplemented(
         })
         .collect()
 }
-fn has_getter(t: &TypeDecl, f: &FieldDecl, options: &BTreeMap<String, String>) -> bool {
+fn has_getter(selected: &Selection, f: &FieldDecl, options: &BTreeMap<String, String>) -> bool {
+    let t = &selected.model;
     let first = naming::getter(t, f, options, true);
     let second = naming::getter(t, f, options, false);
     t.members.iter().any(|m| matches!(m, Member::Method(m) if !m.constructor && m.params.is_empty() && (m.name == first || f.type_label.as_deref() == Some("boolean") && m.name == second)))
+        || selected.methods.iter().any(|(name, params)| params.is_empty()
+            && (*name == first || f.type_label.as_deref() == Some("boolean") && *name == second))
 }
 fn has_setter(
-    t: &TypeDecl,
+    selected: &Selection,
     f: &FieldDecl,
     options: &BTreeMap<String, String>,
     profile: &templates::Profile,
 ) -> bool {
     let name = naming::setter(f, options, profile.use_is);
-    t.members.iter().any(|m| matches!(m, Member::Method(m) if !m.constructor && m.name == name && m.params.len() == 1 && naming::method_type(&m.params[0]) == naming::method_type(f.type_label.as_deref().unwrap_or(""))))
+    let field_type = naming::method_type(f.type_label.as_deref().unwrap_or(""));
+    selected.model.members.iter().any(|m| matches!(m, Member::Method(m) if !m.constructor && m.name == name && m.params.len() == 1 && naming::method_type(&m.params[0]) == field_type))
+        || selected.methods.iter().any(|(method, params)| *method == name && params.len() == 1 && params[0] == field_type)
 }
 
 pub async fn generate(env: &Env<'_>, params: GenerateAccessorsParams) -> Option<WorkspaceEdit> {
@@ -328,10 +349,10 @@ pub(crate) async fn create_change(
             anyhow::bail!("Field {} does not exist", accessor.field_name);
         };
         for getter in [true, false] {
-            if getter && (!accessor.generate_getter || has_getter(&selected.model, field, &options))
+            if getter && (!accessor.generate_getter || has_getter(&selected, field, &options))
                 || !getter
                     && (!accessor.generate_setter
-                        || has_setter(&selected.model, field, &options, &profile))
+                        || has_setter(&selected, field, &options, &profile))
             {
                 continue;
             }

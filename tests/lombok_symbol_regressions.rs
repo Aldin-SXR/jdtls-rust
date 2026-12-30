@@ -10,7 +10,9 @@ fn symbols(show_generated: bool, agent: bool) -> Value {
         let home = std::env::var("HOME").unwrap();
         workspace.oracle_java_options.push(format!("-javaagent:{home}/.m2/repository/org/projectlombok/lombok/1.18.32/lombok-1.18.32.jar"));
     }
-    workspace.settings = json!({"java":{"symbols":{"includeGeneratedCode":show_generated}}});
+    workspace.settings = json!({"java":{"symbols":{"includeGeneratedCode":show_generated},
+        // Without an agent from the client, the server would load the project's Lombok itself.
+        "jdt":{"ls":{"lombokSupport":{"enabled":agent}}}}});
     workspace.import_projects(&["maven/mavenlombok"]);
     let uri = workspace.class_uri("mavenlombok", "org.sample.Test");
     let mut symbols = workspace.request("textDocument/documentSymbol", json!({"textDocument":{"uri":uri}}));

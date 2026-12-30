@@ -59,6 +59,7 @@ impl EcjProcess {
         jar_path: &Path,
         java_binary: &str,
         socket_path: &Path,
+        lombok: Option<&Path>,
     ) -> Result<Self> {
         // 1. Fast path — bridge is already running.
         if let Ok(stream) = UnixStream::connect(socket_path).await {
@@ -82,7 +83,7 @@ impl EcjProcess {
         // the requests running beside them, and twice the CPU time of the session.
         let many_processors = std::thread::available_parallelism().is_ok_and(|count| count.get() >= 16);
         let mut child = Command::new(java_binary)
-            .args(std::env::args().filter(|argument| argument.starts_with("-javaagent:")))
+            .args(crate::embedded_jar::agents(lombok))
             // A JVM collects once its class metadata first passes 21 MB, which the
             // bridge does 0.8 s after it starts: 12 ms stopped, next to the first
             // requests of a session. The classes it has loaded by then stay loaded.
@@ -104,20 +105,30 @@ impl EcjProcess {
             })?;
 
         // Reap the child in a background thread so it never becomes a zombie.
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exit = Arc::clone(&exited);
         std::thread::spawn(move || {
             let _ = child.wait();
+            exit.store(true, std::sync::atomic::Ordering::SeqCst);
         });
 
         // 3. Poll until the socket is ready (up to 30 s): often at first, a JVM
         //    binds its socket within a fraction of a second and every request
         //    of the session waits for this connection.
         let started = std::time::Instant::now();
+        let mut exited_at = None;
         while started.elapsed() < Duration::from_secs(30) {
             let pause = if started.elapsed() < Duration::from_secs(2) { 5 } else { 100 };
             tokio::time::sleep(Duration::from_millis(pause)).await;
             if let Ok(stream) = UnixStream::connect(socket_path).await {
                 info!("ecj-bridge ready after ~{}ms", started.elapsed().as_millis());
                 return Ok(Self::from_stream(stream));
+            }
+            // It may have lost the race for the socket; otherwise it failed.
+            if exited.load(std::sync::atomic::Ordering::SeqCst)
+                && exited_at.get_or_insert_with(std::time::Instant::now).elapsed() > Duration::from_secs(3)
+            {
+                return Err(anyhow!("ecj-bridge exited before it created its socket"));
             }
         }
 
@@ -242,6 +253,11 @@ impl EcjProcess {
 
     /// Send a graceful shutdown to the bridge connection.
     /// The bridge daemon itself remains running for other connected clients.
+    /// Close the connection; the daemon exits once it has been idle.
+    pub async fn disconnect(&self) {
+        let _ = tokio::io::AsyncWriteExt::shutdown(&mut self.inner.lock().await.writer).await;
+    }
+
     pub async fn shutdown(&self) {
         let id = next_id();
         let _ = self.send(BridgeRequest::Shutdown { id }).await;

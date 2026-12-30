@@ -464,11 +464,27 @@ impl JavaLanguageServer {
             .workspace
             .write()
             .unwrap_or_else(|e| e.into_inner()) = ws;
+        self.use_project_lombok().await;
         self.record_build_file_digests();
         self.check_gradle_wrapper_checksums();
         if self.service_ready.load(std::sync::atomic::Ordering::SeqCst) {
             self.register_watchers().await;
             self.send_classpath_updates(&previous).await;
+        }
+    }
+
+    /// Start the compiler with the Lombok of the imported projects, if any.
+    async fn use_project_lombok(&self) {
+        let jar = if lombok_enabled() {
+            let ws = self.workspace_snapshot();
+            let maven = self.current_import_settings().await.maven;
+            tokio::task::spawn_blocking(move || crate::project::lombok::agent(&ws, &maven)).await.unwrap_or_default()
+        } else {
+            None
+        };
+        if let Err(e) = self.dispatcher.use_lombok(jar).await {
+            error!("Failed to start ecj-bridge: {e}");
+            self.client.show_message(MessageType::ERROR, format!("jdtls-rust: failed to start ecj-bridge: {e}")).await;
         }
     }
 
@@ -783,6 +799,12 @@ impl LanguageServer for JavaLanguageServer {
         *self.rename_client.write().await =
             crate::features::rename::RenameClient::from_capabilities(&params.capabilities);
 
+        // `InitHandler`: the extension bundles of the client.
+        let bundles: Vec<String> = params.initialization_options.as_ref()
+            .and_then(|options| options.get("bundles")).and_then(|bundles| bundles.as_array())
+            .map(|bundles| bundles.iter().filter_map(|b| b.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+
         // Parse initializationOptions
         if let Some(opts) = params.initialization_options {
             let mut cfg: Config = serde_json::from_value::<Config>(opts)
@@ -821,6 +843,16 @@ impl LanguageServer for JavaLanguageServer {
             cfg.root_paths = root_paths;
         }
 
+        if !bundles.is_empty() {
+            let java = self.config.read().await.java_binary();
+            if tokio::task::spawn_blocking(move || {
+                crate::features::bundle_host::set_java(java);
+                crate::features::bundles::load_bundles(&bundles)
+            }).await.is_ok_and(|loaded| !loaded) {
+                tracing::error!("Failed to load extension bundles");
+            }
+        }
+
         // Import workspace projects (Gradle → Maven → Eclipse → invisible).
         // `BaseInitHandler.handleInitializationOptions`: the root paths are
         // `initializationOptions.workspaceFolders`, else `rootUri`/`rootPath`,
@@ -843,7 +875,18 @@ impl LanguageServer for JavaLanguageServer {
         let prefs = self.client_prefs();
         let roots = self.roots.read().await.clone();
         let settings = self.current_import_settings().await;
+        let lombok_roots = (!legacy && !crate::features::syntax_server::enabled() && lombok_enabled())
+            .then(|| roots.clone());
+        if let Some(roots) = lombok_roots {
+            if tokio::task::spawn_blocking(move || crate::project::lombok::mentioned(&roots)).await.unwrap_or(false) {
+                // The import tells which agent the JVM needs.
+                dispatcher.defer_ecj();
+            }
+        }
         tokio::spawn(async move {
+            if dispatcher.is_ecj_deferred() {
+                return;
+            }
             if let Err(e) = dispatcher.start_ecj().await {
                 let status = crate::features::status_factory::new_error_status_with(
                     &format!("jdtls-rust: failed to start ecj-bridge: {e}"), &e.to_string());
@@ -1060,6 +1103,8 @@ impl LanguageServer for JavaLanguageServer {
         if !self.client_prefs().ext("skipProjectConfiguration") {
             self.reimport_workspace().await;
             self.report_imported_projects().await;
+        } else {
+            self.use_project_lombok().await;
         }
         // `InitHandler.triggerInitialization` + `JDTLanguageServer.initialized`.
         let client = self.client.clone();
@@ -3044,6 +3089,13 @@ pub(crate) fn data_dir() -> std::path::PathBuf {
     })
 }
 
+/// Whether to look for the projects' Lombok: not when the client turned it off
+/// or passed the agent itself.
+fn lombok_enabled() -> bool {
+    crate::features::preferences::get_bool(crate::project::lombok::ENABLED).unwrap_or(true)
+        && !crate::project::lombok::given_by_client()
+}
+
 /// The default VM's home (`JavaRuntime.getDefaultVMInstall()`).
 pub(crate) fn vm_home(cfg: &Config) -> Option<std::path::PathBuf> {
     if let Some(vm) = cfg.runtime_registry.as_ref().and_then(|r| r.default_install()) {
@@ -3091,6 +3143,9 @@ fn import_settings(cfg: &Config) -> crate::project::ImportSettings {
     s.data_dir = Some(data_dir());
     s.vm_home = vm_home(cfg);
     s.vm_version = s.vm_home.as_deref().and_then(crate::project::vm_version);
+    // m2e activates profiles for the JVM the server runs on, not the default JRE.
+    s.maven.jdk_version = cfg.server_java_home().and_then(|home| crate::project::vm_version(&home))
+        .or_else(|| s.vm_version.clone());
     s.runtime_registry = cfg.runtime_registry.clone();
     s.gradle.default_vm = s.vm_home.clone();
     s.gradle.launcher_java = s.vm_home.clone();

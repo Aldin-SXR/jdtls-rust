@@ -8,7 +8,6 @@ use once_cell::sync::OnceCell;
 use std::path::{Path, PathBuf};
 
 static JAR_PATH: OnceCell<PathBuf> = OnceCell::new();
-static SOCKET_PATH: OnceCell<PathBuf> = OnceCell::new();
 
 /// FNV-1a hash of the embedded JAR bytes — used to version filenames so that
 /// stale files from old builds are never accidentally reused.
@@ -24,19 +23,22 @@ fn jar_hash() -> u64 {
 /// Unix socket path for the shared ecj-bridge daemon process.
 /// Path: `<tmp>/ecj-bridge-<hash>.sock`; Java agents participate in the hash so
 /// an agent-enabled server cannot reuse an unmodified compiler process.
-pub fn socket_path() -> &'static Path {
-    SOCKET_PATH
-        .get_or_init(|| {
-            let mut hash = jar_hash();
-            for argument in std::env::args().filter(|argument| argument.starts_with("-javaagent:")) {
-                for byte in argument.bytes().chain(std::iter::once(0)) {
-                    hash ^= byte as u64;
-                    hash = hash.wrapping_mul(0x100000001b3);
-                }
-            }
-            std::env::temp_dir().join(format!("ecj-bridge-{hash:016x}.sock"))
-        })
-        .as_path()
+/// `lombok` is the agent the server adds itself.
+pub fn socket_path(lombok: Option<&Path>) -> PathBuf {
+    let mut hash = jar_hash();
+    for argument in agents(lombok) {
+        for byte in argument.bytes().chain(std::iter::once(0)) {
+            hash ^= byte as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    std::env::temp_dir().join(format!("ecj-bridge-{hash:016x}.sock"))
+}
+
+/// The `-javaagent` options of the bridge JVM.
+pub fn agents(lombok: Option<&Path>) -> Vec<String> {
+    std::env::args().filter(|argument| argument.starts_with("-javaagent:"))
+        .chain(lombok.map(|jar| format!("-javaagent:{}", jar.display()))).collect()
 }
 
 /// Returns the path to the extracted JAR, extracting it on first call.

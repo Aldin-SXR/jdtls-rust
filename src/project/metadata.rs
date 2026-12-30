@@ -156,6 +156,9 @@ fn is_annotation_processor_jar(jar: &Path) -> bool {
 /// The jars m2e-apt puts on the factory path: the dependencies of the
 /// classpath container that are not test-scoped.
 fn factory_path_jars(project: &Project) -> Vec<PathBuf> {
+    if let Some(jars) = &project.annotation_processor_path {
+        return jars.clone();
+    }
     project
         .classpath
         .iter()
@@ -164,6 +167,11 @@ fn factory_path_jars(project: &Project) -> Vec<PathBuf> {
         .filter(|e| e.kind == EntryKind::Library && !e.is_test())
         .filter_map(|e| e.location.clone())
         .collect()
+}
+
+/// Whether m2e-apt enables annotation processing for `project`.
+pub fn processes_annotations(project: &Project) -> bool {
+    !project.processors_disabled && factory_path_jars(project).iter().any(|jar| is_annotation_processor_jar(jar))
 }
 
 fn factory_path(jars: &[PathBuf]) -> String {
@@ -215,7 +223,7 @@ fn persist_maven(project: &Project, filters: &ResourceFilters) -> io::Result<()>
             compiler.insert(key.to_owned(), value.clone());
         }
     }
-    let processors = factory_path_jars(project).iter().any(|jar| is_annotation_processor_jar(jar));
+    let processors = processes_annotations(project);
     compiler.insert(
         "org.eclipse.jdt.core.compiler.processAnnotations".into(),
         if processors { "enabled" } else { "disabled" }.into(),

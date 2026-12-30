@@ -51,10 +51,22 @@ public final class BundleRealm implements AutoCloseable {
    case "refresh" -> {List<Bundle> targets=new ArrayList<>();for(var id:(List<?>)request.get("ids")){var b=handles.get(((Number)id).longValue());if(b!=null)targets.add(b);}if(!targets.isEmpty()){var latch=new CountDownLatch(1);var error=new java.util.concurrent.atomic.AtomicReference<Throwable>();wiring.refreshBundles(targets,event->{if(event.getType()==FrameworkEvent.ERROR){error.set(event.getThrowable());latch.countDown();}else if(event.getType()==FrameworkEvent.PACKAGES_REFRESHED)latch.countDown();});if(!latch.await(30,TimeUnit.SECONDS))throw new IllegalStateException("Bundle refresh timed out");if(error.get()!=null)throw new IllegalStateException("Bundle refresh failed",error.get());}yield true;}
    case "start" -> {var b=bundle(request);if(b.getState()==Bundle.UNINSTALLED)throw new IllegalStateException("Cannot start uninstalled bundle");if(b.getState()!=Bundle.STARTING&&b.getBundleId()!=0&&(b.adapt(BundleRevision.class).getTypes()&BundleRevision.TYPE_FRAGMENT)==0){b.adapt(BundleStartLevel.class).setStartLevel(4);b.start(Bundle.START_ACTIVATION_POLICY);}yield info(b);}
    case "extension" -> {List<String> results=new ArrayList<>();for(var element:elements((String)request.get("point"))){var extension=elementType.getMethod("createExecutableExtension",String.class).invoke(element,"class");results.add(extension.toString());}yield results;}
-   case "configurationElements" -> {List<Object> results=new ArrayList<>();for(var element:elements((String)request.get("point")))results.add(configurationElement(element));yield results;}
+   case "configurationElements" -> {awaitContributions();List<Object> results=new ArrayList<>();for(var element:elements((String)request.get("point")))results.add(configurationElement(element));yield results;}
    case "invoke" -> {Object result=null;boolean found=false;for(var element:elements("org.eclipse.jdt.ls.core.delegateCommandHandler")){var className=elementType.getMethod("getAttribute",String.class).invoke(element,"class");if(Objects.equals(className,request.get("class")) && (request.get("bundleId")==null || contributorId(element)==((Number)request.get("bundleId")).longValue())){String key=contributorId(element)+"/"+className;Object extension=extensions.get(key);if(extension==null){extension=elementType.getMethod("createExecutableExtension",String.class).invoke(element,"class");extensions.put(key,extension);}result=extension.getClass().getMethod("executeCommand",String.class,List.class,monitorType).invoke(extension,request.get("command"),request.get("arguments"),monitor);found=true;break;}}if(!found)throw new IllegalArgumentException("No delegate handler "+request.get("class"));yield result;}
    default -> throw new IllegalArgumentException("Unknown bundle operation "+op);
   };
+ }
+ /** The registry can learn of a resolved bundle after the call that loaded it: wait for those with a plugin.xml. */
+ private void awaitContributions() throws Exception {
+  var known=registry.getClass().getMethod("hasContributor",String.class); known.setAccessible(true);
+  long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+  for(var bundle:framework.getBundleContext().getBundles()) {
+   if(bundle.getBundleId()==0||(bundle.getState()&(Bundle.RESOLVED|Bundle.STARTING|Bundle.ACTIVE))==0||(bundle.adapt(BundleRevision.class).getTypes()&BundleRevision.TYPE_FRAGMENT)!=0||bundle.getEntry("plugin.xml")==null)continue;
+   // The registry ignores bundles that are not singletons.
+   var names=ManifestElement.parseHeader(Constants.BUNDLE_SYMBOLICNAME,bundle.getHeaders("").get(Constants.BUNDLE_SYMBOLICNAME));
+   if(names==null||!"true".equals(names[0].getDirective(Constants.SINGLETON_DIRECTIVE)))continue;
+   while(!(Boolean)known.invoke(registry,Long.toString(bundle.getBundleId()))&&System.nanoTime()<deadline)Thread.sleep(5);
+  }
  }
  private long contributorId(Object element) throws Exception {
   Object contributor=elementType.getMethod("getContributor").invoke(element);

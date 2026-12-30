@@ -138,6 +138,33 @@ pub fn requested_version(config: &BuildConfiguration) -> Option<GradleVersion> {
     }
 }
 
+/// The version jdt.ls bundles; it runs the builds of older and newer Gradles.
+const TOOLING_API: &str = "8.9";
+
+/// The class path of the Tooling API: an installed Gradle distribution's, or
+/// else downloaded. It then downloads the Gradle the build asks for.
+fn tooling_class_path(config: &BuildConfiguration) -> Option<std::ffi::OsString> {
+    if let Some(lib) = tooling_libs(config) {
+        return Some(lib.join("*").into_os_string());
+    }
+    if config.offline_mode {
+        return None;
+    }
+    let mut maven = crate::project::maven::Resolver::with_settings(&Default::default());
+    maven.repositories.push(crate::project::download::Repository {
+        id: "gradle".into(),
+        url: "https://repo.gradle.org/gradle/libs-releases".into(),
+    });
+    let jar = |group: &str, artifact: &str, version: &str| {
+        let local = maven.local_repo.join(crate::project::download::artifact_path(group, artifact, version, None, "jar"));
+        if local.is_file() { Some(local) } else { maven.download_artifact(group, artifact, version, None, "jar") }
+    };
+    std::env::join_paths([
+        jar("org.gradle", "gradle-tooling-api", TOOLING_API)?,
+        jar("org.slf4j", "slf4j-api", "1.7.36")?,
+    ]).ok()
+}
+
 /// Tooling API libraries (the `lib` directory of a Gradle distribution).
 fn tooling_libs(config: &BuildConfiguration) -> Option<PathBuf> {
     let has_api = |lib: &Path| {
@@ -231,8 +258,8 @@ fn run_helper_tasks(
     mode: &str,
     tasks: &[&str],
 ) -> Result<String, FetchError> {
-    let lib = tooling_libs(config).ok_or_else(|| {
-        FetchError::Unavailable("no Gradle distribution with the Tooling API is installed".into())
+    let class_path = tooling_class_path(config).ok_or_else(|| {
+        FetchError::Unavailable("no Gradle distribution is installed and the Tooling API cannot be downloaded".into())
     })?;
     let helper = helper_path(settings).map_err(|e| FetchError::Unavailable(e.to_string()))?;
     let work = tempfile::tempdir().map_err(|e| FetchError::Unavailable(e.to_string()))?;
@@ -268,7 +295,7 @@ fn run_helper_tasks(
     std::fs::write(&request_file, request).map_err(|e| FetchError::Unavailable(e.to_string()))?;
     let output = Command::new(launcher(settings))
         .arg("-cp")
-        .arg(lib.join("*"))
+        .arg(class_path)
         .arg(&helper)
         .arg(&request_file)
         .current_dir(work.path())

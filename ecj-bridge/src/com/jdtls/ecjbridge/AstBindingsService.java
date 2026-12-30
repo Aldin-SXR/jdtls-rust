@@ -116,7 +116,7 @@ final class AstBindingsService {
         if (cu == null) {
             return new AstBindingsResponse(req.id, List.of(), List.of(), List.of());
         }
-        return new Collector(req.id).collect(cu);
+        return new Collector(req.id, req.files == null ? null : req.files.get(req.uri)).collect(cu);
     }
 
     /**
@@ -434,8 +434,11 @@ final class AstBindingsService {
         private final List<int[]> bindings = new ArrayList<>();
         private final IdentityHashMap<IBinding, Integer> bindingIndex = new IdentityHashMap<>();
 
-        Collector(long id) {
+        private final String source;
+
+        Collector(long id, String source) {
             this.id = id;
+            this.source = source;
         }
 
         AstBindingsResponse collect(CompilationUnit cu) {
@@ -455,6 +458,9 @@ final class AstBindingsService {
             root.accept(new ASTVisitor(true) {
                 @Override
                 public boolean preVisit2(ASTNode node) {
+                    if (LombokSupport.isGenerated(node, source)) {
+                        return false;
+                    }
                     int parent = depth[0] == 0 ? -1 : stack[depth[0] - 1];
                     int idx = add(node, parent, commentRoot && depth[0] == 0);
                     if (depth[0] < stack.length) {
@@ -466,6 +472,9 @@ final class AstBindingsService {
 
                 @Override
                 public void postVisit(ASTNode node) {
+                    if (LombokSupport.isGenerated(node, source)) {
+                        return;
+                    }
                     depth[0]--;
                 }
             });

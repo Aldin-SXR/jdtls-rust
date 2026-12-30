@@ -129,6 +129,12 @@ final class InMemorySourceClasspath extends ClasspathLocation {
                 end = end < 0 ? n : end + 2;
                 for (int k = i; k < end; k++) if (text.charAt(k) != '\n') sb.setCharAt(k, ' ');
                 i = end;
+            } else if (text.startsWith("\"\"\"", i)) {
+                int end = i + 3;
+                while (end < n && !text.startsWith("\"\"\"", end)) end += text.charAt(end) == '\\' ? 2 : 1;
+                end = Math.min(n, end + 3);
+                for (int k = i; k < end; k++) if (text.charAt(k) != '\n') sb.setCharAt(k, ' ');
+                i = end;
             } else if (c == '"' || c == '\'') {
                 int k = i + 1;
                 while (k < n && text.charAt(k) != c && text.charAt(k) != '\n') {

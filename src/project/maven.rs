@@ -4,6 +4,7 @@
 //! transitively against the local repository — no Maven process needed.
 
 use super::detect::FileDetector;
+use super::maven_support::{self as support, compare_versions, in_range, is_range, Activation, Remote};
 use super::{
     compliance_options, normalize_java_version, project_prefs, source_attachment, ClasspathEntry,
     EntryKind, ImportSettings, Marker, Project, ProjectKind, Workspace,
@@ -21,6 +22,31 @@ pub struct Dep {
     pub typ: Option<String>,
     pub optional: bool,
     pub exclusions: Vec<(String, String)>,
+    /// The jar of a `system` dependency.
+    pub system_path: Option<String>,
+}
+
+impl Dep {
+    /// The classifier of the artifact file (`test-jar` implies `tests`).
+    fn artifact_classifier(&self) -> Option<&str> {
+        self.classifier.as_deref().filter(|c| !c.is_empty())
+            .or((self.typ.as_deref() == Some("test-jar")).then_some("tests"))
+    }
+    /// `Dependency.getManagementKey`: management applies to one type and classifier.
+    fn management_key(&self) -> ManagementKey {
+        (self.group.clone(), self.artifact.clone(), self.typ.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "jar".into()),
+            self.classifier.clone().unwrap_or_default())
+    }
+}
+
+/// Group, artifact, type and classifier.
+type ManagementKey = (String, String, String, String);
+
+#[derive(Debug, Clone, Default)]
+struct RawProfile {
+    id: String,
+    activation: Activation,
+    body: RawPom,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,6 +73,35 @@ pub struct RawPom {
     compiler: BTreeMap<String, String>,
     compiler_args: Vec<String>,
     extra_sources: Vec<(String, bool)>,
+    /// `<resources>` / `<testResources>` directories, when declared.
+    resources: Option<Vec<String>>,
+    test_resources: Option<Vec<String>>,
+    build_dir: Option<String>,
+    output_dir: Option<String>,
+    test_output_dir: Option<String>,
+    processor_paths: Option<Vec<Dep>>,
+    repositories: Vec<Remote>,
+    profiles: Vec<RawProfile>,
+    /// `<distributionManagement><relocation>`.
+    relocation: Option<(Option<String>, Option<String>, Option<String>)>,
+}
+
+impl RawPom {
+    /// Lay `over` (a child POM or an active profile) on this one.
+    fn overlay(&mut self, over: &RawPom) {
+        self.properties.extend(over.properties.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.compiler.extend(over.compiler.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if !over.compiler_args.is_empty() {
+            self.compiler_args = over.compiler_args.clone();
+        }
+        // The first declaration of a dependency or repository wins.
+        let before = |over: &[Dep], own: &mut Vec<Dep>| { own.splice(0..0, over.iter().cloned()); };
+        before(&over.deps, &mut self.deps);
+        before(&over.dep_mgmt, &mut self.dep_mgmt);
+        self.repositories.splice(0..0, over.repositories.iter().cloned());
+        macro_rules! set { ($($f:ident),*) => { $(if over.$f.is_some() { self.$f = over.$f.clone(); })* } }
+        set!(source_dir, test_source_dir, resources, test_resources, build_dir, output_dir, test_output_dir, processor_paths);
+    }
 }
 
 /// Effective (inherited + interpolated) model.
@@ -58,13 +113,23 @@ pub struct Model {
     pub packaging: String,
     pub properties: BTreeMap<String, String>,
     pub deps: Vec<Dep>,
-    pub dep_mgmt: HashMap<(String, String), Dep>,
+    pub dep_mgmt: HashMap<ManagementKey, Dep>,
     pub modules: Vec<String>,
     pub source_dir: String,
     pub test_source_dir: String,
     pub compiler: BTreeMap<String, String>,
     pub compiler_args: Vec<String>,
     pub extra_sources: Vec<(String, bool)>,
+    pub resources: Vec<String>,
+    pub test_resources: Vec<String>,
+    pub build_dir: String,
+    pub output_dir: String,
+    pub test_output_dir: String,
+    /// `<annotationProcessorPaths>` of the compiler plugin.
+    pub processor_paths: Option<Vec<Dep>>,
+    pub repositories: Vec<Remote>,
+    /// Where `<relocation>` says the artifact moved to.
+    pub relocation: Option<(String, String, String)>,
     /// `group:artifact:version` of a parent POM that cannot be resolved.
     pub unresolved_parent: Option<String>,
 }
@@ -125,6 +190,7 @@ fn parse_dep(node: roxmltree::Node) -> Dep {
                 )
             })
             .collect(),
+        system_path: child_text(node, "systemPath"),
     }
 }
 
@@ -163,7 +229,39 @@ pub fn parse_pom(text: &str) -> Option<RawPom> {
         packaging: child_text(root, "packaging"),
         ..Default::default()
     };
-    for n in root.children().filter(|n| n.is_element()) {
+    parse_body(root, &mut pom);
+    for profile in root.children().filter(|n| n.has_tag_name("profiles"))
+        .flat_map(|n| n.children().filter(|n| n.has_tag_name("profile")))
+    {
+        let mut body = RawPom::default();
+        parse_body(profile, &mut body);
+        pom.profiles.push(RawProfile {
+            id: child_text(profile, "id").unwrap_or_default(),
+            activation: support::activation(profile).unwrap_or_default(),
+            body,
+        });
+    }
+    // m2e LocalProjectScanner visits modules from every profile, including
+    // inactive profiles, when importing the module tree.
+    for module in root
+        .children()
+        .filter(|n| n.has_tag_name("profiles"))
+        .flat_map(|n| n.children().filter(|n| n.has_tag_name("profile")))
+        .flat_map(|n| n.children().filter(|n| n.has_tag_name("modules")))
+        .flat_map(|n| n.children().filter(|n| n.has_tag_name("module")))
+    {
+        if let Some(module) = module.text().map(str::trim) {
+            if !pom.modules.iter().any(|m| m == module) {
+                pom.modules.push(module.to_owned());
+            }
+        }
+    }
+    Some(pom)
+}
+
+/// The elements a project and a profile share.
+fn parse_body(node: roxmltree::Node, pom: &mut RawPom) {
+    for n in node.children().filter(|n| n.is_element()) {
         match n.tag_name().name() {
             "parent" => {
                 pom.parent = Some(ParentRef {
@@ -202,31 +300,29 @@ pub fn parse_pom(text: &str) -> Option<RawPom> {
                     .filter_map(|c| c.text().map(|t| t.trim().to_owned()))
                     .collect()
             }
-            "build" => parse_build(n, &mut pom),
+            "repositories" => pom.repositories = support::repositories(node),
+            "distributionManagement" => {
+                pom.relocation = n.children().find(|c| c.has_tag_name("relocation")).map(|r| {
+                    (child_text(r, "groupId"), child_text(r, "artifactId"), child_text(r, "version"))
+                })
+            }
+            "build" => parse_build(n, pom),
             _ => {}
         }
     }
-    // m2e LocalProjectScanner visits modules from every profile, including
-    // inactive profiles, when importing the module tree.
-    for module in root
-        .children()
-        .filter(|n| n.has_tag_name("profiles"))
-        .flat_map(|n| n.children().filter(|n| n.has_tag_name("profile")))
-        .flat_map(|n| n.children().filter(|n| n.has_tag_name("modules")))
-        .flat_map(|n| n.children().filter(|n| n.has_tag_name("module")))
-    {
-        if let Some(module) = module.text().map(str::trim) {
-            if !pom.modules.iter().any(|m| m == module) {
-                pom.modules.push(module.to_owned());
-            }
-        }
-    }
-    Some(pom)
 }
 
 fn parse_build(build: roxmltree::Node, pom: &mut RawPom) {
     pom.source_dir = child_text(build, "sourceDirectory");
     pom.test_source_dir = child_text(build, "testSourceDirectory");
+    pom.build_dir = child_text(build, "directory");
+    pom.output_dir = child_text(build, "outputDirectory");
+    pom.test_output_dir = child_text(build, "testOutputDirectory");
+    let directories = |list: &str, item: &str| build.children().find(|n| n.has_tag_name(list)).map(|n| {
+        n.children().filter(|r| r.has_tag_name(item)).filter_map(|r| child_text(r, "directory")).collect()
+    });
+    pom.resources = directories("resources", "resource");
+    pom.test_resources = directories("testResources", "testResource");
     let plugins = build
         .children()
         .filter(|n| n.has_tag_name("plugins") || n.has_tag_name("pluginManagement"))
@@ -243,10 +339,16 @@ fn parse_build(build: roxmltree::Node, pom: &mut RawPom) {
                     "enablePreview",
                     "parameters",
                     "compilerId",
+                    "proc",
                 ] {
                     if let Some(v) = child_text(cfg, key) {
                         pom.compiler.entry(key.to_owned()).or_insert(v);
                     }
+                }
+                if let Some(paths) = cfg.children().find(|c| c.has_tag_name("annotationProcessorPaths")) {
+                    pom.processor_paths.get_or_insert_with(|| {
+                        paths.children().filter(|c| c.is_element()).map(parse_dep).collect()
+                    });
                 }
                 if let Some(args) = cfg.children().find(|c| c.has_tag_name("compilerArgs")) {
                     if pom.compiler_args.is_empty() {
@@ -283,26 +385,57 @@ pub struct Resolver {
     pub local_repo: PathBuf,
     pub repositories: Vec<super::download::Repository>,
     cache: HashMap<PathBuf, Option<Model>>,
+    raw_cache: HashMap<PathBuf, Option<std::rc::Rc<RawPom>>>,
     settings: MavenSettings,
+    xml: support::Settings,
+    /// Repositories declared by the POMs being resolved.
+    declared: Vec<Remote>,
+    /// POMs of the workspace's Maven projects.
+    workspace: HashMap<(String, String), (String, PathBuf)>,
 }
 
 impl Resolver {
     pub fn new() -> Self {
-        Self {
-            local_repo: local_repository(),
-            repositories: super::download::default_repositories(),
-            cache: HashMap::new(),
-            settings: MavenSettings::default(),
-        }
+        Self::with_settings(&MavenSettings::default())
     }
 
     pub fn with_settings(settings: &MavenSettings) -> Self {
+        let xml = support::Settings::load(
+            settings.user_settings.as_deref(), settings.global_settings.as_deref(), settings.jdk_version.as_deref());
         Self {
-            local_repo: local_repository(),
+            local_repo: xml.local_repository.clone().unwrap_or_else(local_repository),
             repositories: super::download::default_repositories(),
             cache: HashMap::new(),
+            raw_cache: HashMap::new(),
             settings: settings.clone(),
+            xml,
+            declared: Vec::new(),
+            workspace: HashMap::new(),
         }
+    }
+
+    fn offline(&self) -> bool {
+        self.settings.offline || self.xml.offline
+    }
+
+    /// The repositories to ask, in Maven's order: those of `settings.xml`,
+    /// of the POMs, then the defaults. Maven Central has no snapshots.
+    fn remotes(&self) -> Vec<Remote> {
+        let central = super::download::central();
+        let defaults = self.repositories.iter().map(|r| Remote { snapshots: *r != central, ..Remote::new(r.clone()) });
+        self.xml.effective(self.xml.repositories.iter().chain(&self.declared).cloned().chain(defaults))
+    }
+
+    /// The highest available version in `range`.
+    fn version_in_range(&self, g: &str, a: &str, range: &str) -> Option<String> {
+        let directory = self.repo_dir(g, a, "");
+        let remotes = if self.offline() { Vec::new() } else { self.remotes() };
+        let mut versions = super::download::versions(&directory, &remotes, g, a);
+        if let Some((version, _)) = self.workspace.get(&(g.to_owned(), a.to_owned())) {
+            versions.push(version.clone());
+        }
+        versions.retain(|version| in_range(range, version));
+        versions.into_iter().max_by(|a, b| compare_versions(a, b))
     }
 
     /// Download `group:artifact:version[:classifier]@ext` into the local
@@ -315,12 +448,13 @@ impl Resolver {
         classifier: Option<&str>,
         ext: &str,
     ) -> Option<PathBuf> {
-        if self.settings.offline {
+        if self.offline() {
             return None;
         }
-        super::download::fetch(
+        let remotes: Vec<Remote> = self.remotes().into_iter().filter(|r| r.serves(v)).collect();
+        super::download::fetch_from(
             &self.local_repo,
-            &self.repositories,
+            &remotes,
             g,
             a,
             v,
@@ -334,6 +468,12 @@ impl Resolver {
     }
 
     fn artifact_model(&mut self, g: &str, a: &str, v: &str) -> Option<Model> {
+        if let Some((version, pom)) = self.workspace.get(&(g.to_owned(), a.to_owned())) {
+            if version == v {
+                let pom = pom.clone();
+                return self.model(&pom);
+            }
+        }
         let pom = self.repo_pom(g, a, v);
         if !pom.is_file() {
             self.download_artifact(g, a, v, None, "pom")?;
@@ -400,100 +540,161 @@ impl Resolver {
         m
     }
 
-    fn build_model(&mut self, path: &Path) -> Option<Model> {
-        let raw = parse_pom(&std::fs::read_to_string(path).ok()?)?;
-        let parent_model = raw.parent.as_ref().and_then(|p| {
-            let dir = path.parent()?;
-            let rel = p
-                .relative_path
-                .clone()
-                .unwrap_or_else(|| "../pom.xml".to_owned());
-            let mut candidate = dir.join(&rel);
-            if candidate.is_dir() {
-                candidate = candidate.join("pom.xml");
-            }
-            if !rel.is_empty() && candidate.is_file() {
-                if let Some(m) = self.model(&super::canonicalize_lenient(&candidate)) {
-                    if m.artifact == p.artifact && m.group == p.group {
-                        return Some(m);
-                    }
+    /// The parsed POM at `path`.
+    fn raw(&mut self, path: &Path) -> Option<std::rc::Rc<RawPom>> {
+        if let Some(raw) = self.raw_cache.get(path) {
+            return raw.clone();
+        }
+        let raw = std::fs::read_to_string(path).ok().and_then(|text| parse_pom(&text)).map(std::rc::Rc::new);
+        self.raw_cache.insert(path.to_path_buf(), raw.clone());
+        raw
+    }
+
+    /// The POM file of `raw`'s parent.
+    fn parent_pom(&mut self, dir: &Path, raw: &RawPom) -> Option<PathBuf> {
+        let p = raw.parent.as_ref()?;
+        let rel = p.relative_path.clone().unwrap_or_else(|| "../pom.xml".to_owned());
+        let mut candidate = dir.join(&rel);
+        if candidate.is_dir() {
+            candidate = candidate.join(POM_FILE);
+        }
+        if !rel.is_empty() && candidate.is_file() {
+            let candidate = super::canonicalize_lenient(&candidate);
+            if let Some(found) = self.raw(&candidate) {
+                let group = found.group.as_ref().or(found.parent.as_ref().map(|p| &p.group));
+                if found.artifact == p.artifact && group == Some(&p.group) {
+                    return Some(candidate);
                 }
             }
-            self.artifact_model(&p.group, &p.artifact, &p.version)
-        });
-
-        let mut m = parent_model.clone().unwrap_or_default();
-        if m.unresolved_parent.is_none() && parent_model.is_none() {
-            m.unresolved_parent = raw
-                .parent
-                .as_ref()
-                .map(|p| format!("{}:{}:{}", p.group, p.artifact, p.version));
         }
-        // Modules and build directories are not inherited.
+        if let Some((version, pom)) = self.workspace.get(&(p.group.clone(), p.artifact.clone())) {
+            if *version == p.version {
+                return Some(pom.clone());
+            }
+        }
+        let version = if is_range(&p.version) {
+            self.version_in_range(&p.group, &p.artifact, &p.version)?
+        } else {
+            p.version.clone()
+        };
+        let pom = self.repo_pom(&p.group, &p.artifact, &version);
+        if pom.is_file() {
+            return Some(pom);
+        }
+        self.download_artifact(&p.group, &p.artifact, &version, None, "pom")
+    }
+
+    /// `raw` with its active profiles applied (`DefaultProfileSelector`).
+    fn with_profiles(&self, raw: &RawPom, dir: &Path, selected: &[String]) -> RawPom {
+        let mut out = raw.clone();
+        out.profiles.clear();
+        let mut properties = raw.properties.clone();
+        for name in ["basedir", "project.basedir"] {
+            properties.insert(name.into(), dir.to_string_lossy().into_owned());
+        }
+        let deselected = |p: &RawProfile| selected.iter()
+            .any(|s| s.strip_prefix(['!', '-']) == Some(p.id.as_str()));
+        let active = |p: &RawProfile| !deselected(p) && (selected.iter().any(|s| s.trim_start_matches(['+', '?']) == p.id)
+            || p.activation.holds(dir, self.settings.jdk_version.as_deref(), &properties));
+        let explicit = raw.profiles.iter().any(active);
+        for profile in &raw.profiles {
+            if active(profile) || (!explicit && profile.activation.by_default && !deselected(profile)) {
+                out.overlay(&profile.body);
+                out.extra_sources.extend(profile.body.extra_sources.iter().cloned());
+            }
+        }
+        out
+    }
+
+    /// Maven's order: apply profiles to each POM of the parent chain, merge
+    /// the chain, and only then interpolate, so that a child's property
+    /// changes what its parents declared with it.
+    fn build_model(&mut self, path: &Path) -> Option<Model> {
+        let raw = self.raw(path)?;
+        let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        let is_project = !path.starts_with(&self.local_repo);
+        let mut selected = Vec::new();
+        if is_project {
+            selected.extend(resolver_configuration(&dir, &raw.artifact).split(',')
+                .map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()));
+            selected.extend(self.xml.active_profiles.iter().cloned());
+        }
+
+        let declared = self.declared.len();
+        let mut m = Model::default();
+        let mut chain = vec![self.with_profiles(&raw, &dir, &selected)];
+        let mut visited = vec![path.to_path_buf()];
+        let mut current = dir.clone();
+        while chain[chain.len() - 1].parent.is_some() {
+            let child = chain[chain.len() - 1].clone();
+            // The child's repositories are where its parent may be.
+            let mut properties = self.xml.properties.clone();
+            properties.extend(child.properties.clone());
+            self.declare(&child.repositories, &properties);
+            let parent = self.parent_pom(&current, &child).filter(|p| !visited.contains(p));
+            let found = parent.and_then(|p| Some((self.raw(&p)?, p)));
+            let Some((parent, pom)) = found else {
+                m.unresolved_parent = child.parent.as_ref()
+                    .map(|p| format!("{}:{}:{}", p.group, p.artifact, p.version));
+                break;
+            };
+            current = pom.parent().unwrap_or(Path::new("")).to_path_buf();
+            visited.push(pom);
+            chain.push(self.with_profiles(&parent, &current, &selected));
+        }
+        let mut merged = RawPom::default();
+        for pom in chain.iter().rev() {
+            merged.overlay(pom);
+        }
+
+        // Modules and the sources plugins add are not inherited.
         m.modules = raw.modules.clone();
-        m.extra_sources = raw.extra_sources.clone();
-        m.artifact = raw.artifact.clone();
-        m.group = raw
-            .group
-            .clone()
-            .or_else(|| raw.parent.as_ref().map(|p| p.group.clone()))
-            .unwrap_or_default();
-        m.version = raw
-            .version
-            .clone()
-            .or_else(|| raw.parent.as_ref().map(|p| p.version.clone()))
-            .unwrap_or_default();
+        let mut props = merged.properties;
+        if is_project {
+            props.extend(self.xml.properties.clone());
+        }
+        let parent = raw.parent.as_ref();
+        if let Some(p) = parent {
+            props.insert("project.parent.version".into(), p.version.clone());
+            props.insert("project.parent.groupId".into(), p.group.clone());
+        }
+        m.artifact = interpolate(&raw.artifact, &props);
+        m.group = interpolate(&raw.group.clone().or_else(|| parent.map(|p| p.group.clone())).unwrap_or_default(), &props);
+        m.version = interpolate(&raw.version.clone().or_else(|| parent.map(|p| p.version.clone())).unwrap_or_default(), &props);
         m.packaging = raw.packaging.clone().unwrap_or_else(|| "jar".to_owned());
-        m.source_dir = raw
-            .source_dir
-            .clone()
-            .unwrap_or_else(|| "src/main/java".to_owned());
-        m.test_source_dir = raw
-            .test_source_dir
-            .clone()
-            .unwrap_or_else(|| "src/test/java".to_owned());
-        for (k, v) in &raw.properties {
-            m.properties.insert(k.clone(), v.clone());
+        let basedir = dir.to_string_lossy().into_owned();
+        for (k, v) in [
+            ("project.version", &m.version),
+            ("pom.version", &m.version),
+            ("version", &m.version),
+            ("project.groupId", &m.group),
+            ("pom.groupId", &m.group),
+            ("project.artifactId", &m.artifact),
+            ("project.basedir", &basedir),
+            ("basedir", &basedir),
+        ] {
+            props.insert(k.to_owned(), v.clone());
         }
-        for (k, v) in &raw.compiler {
-            m.compiler.insert(k.clone(), v.clone());
+        for name in ["java.version", "user.home", "os.name", "os.arch", "file.separator"] {
+            if !props.contains_key(name) {
+                if let Some(value) = support::system_property(name, self.settings.jdk_version.as_deref()) {
+                    props.insert(name.to_owned(), value);
+                }
+            }
         }
-        if !raw.compiler_args.is_empty() {
-            m.compiler_args = raw.compiler_args.clone();
-        }
-        if let Some(p) = &raw.parent {
-            m.properties
-                .insert("project.parent.version".into(), p.version.clone());
-            m.properties
-                .insert("project.parent.groupId".into(), p.group.clone());
-        }
-        let builtins = [
-            ("project.version", m.version.clone()),
-            ("pom.version", m.version.clone()),
-            ("version", m.version.clone()),
-            ("project.groupId", m.group.clone()),
-            ("pom.groupId", m.group.clone()),
-            ("project.artifactId", m.artifact.clone()),
-            (
-                "project.basedir",
-                path.parent()
-                    .unwrap_or(Path::new(""))
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-            (
-                "basedir",
-                path.parent()
-                    .unwrap_or(Path::new(""))
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
-        ];
-        for (k, v) in builtins {
-            m.properties.insert(k.to_owned(), v);
-        }
+        // `${project.build.directory}` and the output folders are absolute paths.
+        let mut folder = |property: &str, value: Option<String>, default: &str| {
+            let value = interpolate(value.as_deref().unwrap_or(default), &props);
+            let value = dir.join(value).to_string_lossy().into_owned();
+            props.insert(property.to_owned(), value.clone());
+            value
+        };
+        m.build_dir = folder("project.build.directory", merged.build_dir, "target");
+        m.output_dir = folder("project.build.outputDirectory", merged.output_dir, "${project.build.directory}/classes");
+        m.test_output_dir = folder("project.build.testOutputDirectory", merged.test_output_dir, "${project.build.directory}/test-classes");
+        m.source_dir = merged.source_dir.unwrap_or_else(|| "src/main/java".to_owned());
+        m.test_source_dir = merged.test_source_dir.unwrap_or_else(|| "src/test/java".to_owned());
 
-        let props = m.properties.clone();
         let interp = |s: &str| interpolate(s, &props);
         let interp_dep = |d: &Dep| Dep {
             group: interp(&d.group),
@@ -501,89 +702,167 @@ impl Resolver {
             version: d.version.as_deref().map(interp),
             scope: d.scope.as_deref().map(interp),
             classifier: d.classifier.as_deref().map(interp),
-            typ: d.typ.clone(),
+            typ: d.typ.as_deref().map(interp),
             optional: d.optional,
             exclusions: d.exclusions.clone(),
+            system_path: d.system_path.as_deref().map(interp),
         };
+        for remote in &merged.repositories {
+            let mut remote = remote.clone();
+            remote.repository.url = interp(&remote.repository.url);
+            if !m.repositories.contains(&remote) {
+                m.repositories.push(remote);
+            }
+        }
         // dependencyManagement: child entries override parent's; BOM imports
         // contribute entries that do not override explicit ones.
         let mut boms = Vec::new();
-        for d in raw.dep_mgmt.iter().map(interp_dep) {
+        for d in merged.dep_mgmt.iter().map(interp_dep) {
             if d.scope.as_deref() == Some("import") && d.typ.as_deref() == Some("pom") {
-                boms.push(d);
+                if !boms.iter().any(|b: &Dep| b.group == d.group && b.artifact == d.artifact) {
+                    boms.push(d);
+                }
             } else {
-                m.dep_mgmt.insert((d.group.clone(), d.artifact.clone()), d);
+                manage(&mut m.dep_mgmt, d);
             }
         }
+        self.declared.truncate(declared);
+        self.declare(&m.repositories, &props);
         for bom in boms {
             if let Some(v) = &bom.version {
                 if let Some(bm) = self.artifact_model(&bom.group, &bom.artifact, v) {
-                    for (k, d) in bm.dep_mgmt {
-                        m.dep_mgmt.entry(k).or_insert(d);
+                    for (_, d) in bm.dep_mgmt {
+                        manage(&mut m.dep_mgmt, d);
                     }
                 }
             }
         }
-        let mut deps: Vec<Dep> = raw.deps.iter().map(interp_dep).collect();
-        for d in deps.iter_mut() {
-            apply_management(d, &m.dep_mgmt);
-        }
-        // Inherited dependencies come after the child's own.
-        let inherited: Vec<Dep> = parent_model.map(|p| p.deps).unwrap_or_default();
-        for d in inherited {
-            if !deps
-                .iter()
-                .any(|x| x.group == d.group && x.artifact == d.artifact)
+        self.declared.truncate(declared);
+        // The child's own dependencies come before the inherited ones.
+        for mut d in merged.deps.iter().map(interp_dep) {
+            apply_management(&mut d, &m.dep_mgmt);
+            if !m.deps.iter().any(|x| x.group == d.group && x.artifact == d.artifact
+                && x.artifact_classifier() == d.artifact_classifier())
             {
-                deps.push(d);
+                m.deps.push(d);
             }
         }
-        m.deps = deps;
+        m.processor_paths = merged.processor_paths.map(|paths| paths.iter().map(interp_dep).map(|mut d| {
+            if d.version.is_none() {
+                d.version = m.dep_mgmt.get(&d.management_key()).and_then(|x| x.version.clone());
+            }
+            d
+        }).collect());
+        let all = |dirs: Option<Vec<String>>, default: &str| -> Vec<String> {
+            dirs.map_or_else(|| vec![default.to_owned()], |dirs| dirs.iter().map(|d| interp(d)).collect())
+        };
+        m.resources = all(merged.resources, "src/main/resources");
+        m.test_resources = all(merged.test_resources, "src/test/resources");
         m.source_dir = interp(&m.source_dir);
         m.test_source_dir = interp(&m.test_source_dir);
-        m.compiler = m
-            .compiler
-            .iter()
-            .map(|(k, v)| (k.clone(), interp(v)))
-            .collect();
-        m.compiler_args = m.compiler_args.iter().map(|a| interp(a)).collect();
-        m.extra_sources = m
-            .extra_sources
-            .iter()
-            .map(|(s, t)| (interp(s), *t))
-            .collect();
+        m.compiler = merged.compiler.iter().map(|(k, v)| (k.clone(), interp(v))).collect();
+        m.compiler_args = merged.compiler_args.iter().map(|a| interp(a)).collect();
+        m.extra_sources = chain[0].extra_sources.iter().map(|(s, t)| (interp(s), *t)).collect();
+        m.relocation = raw.relocation.as_ref().map(|(g, a, v)| (
+            g.as_deref().map(interp).unwrap_or_else(|| m.group.clone()),
+            a.as_deref().map(interp).unwrap_or_else(|| m.artifact.clone()),
+            v.as_deref().map(interp).unwrap_or_else(|| m.version.clone()),
+        ));
+        m.properties = props;
         Some(m)
+    }
+
+    fn declare(&mut self, repositories: &[Remote], properties: &BTreeMap<String, String>) {
+        for remote in repositories {
+            let mut remote = remote.clone();
+            remote.repository.url = interpolate(&remote.repository.url, properties);
+            if !remote.repository.url.contains("${") && !self.declared.contains(&remote) {
+                self.declared.push(remote);
+            }
+        }
+    }
+
+    /// The jars of `<annotationProcessorPaths>` and what they depend on.
+    fn processor_path(&mut self, model: &Model) -> Option<Vec<PathBuf>> {
+        let paths = Model { deps: model.processor_paths.clone()?, repositories: model.repositories.clone(), ..Default::default() };
+        let mut jars = Vec::new();
+        for (dep, _) in self.resolve(&paths) {
+            let Some(v) = dep.version.as_deref() else { continue };
+            jars.extend(self.artifact_jar(&dep.group, &dep.artifact, v, dep.artifact_classifier())
+                .or_else(|| self.download_artifact(&dep.group, &dep.artifact, v, dep.artifact_classifier(), "jar")));
+        }
+        Some(jars)
     }
 
     /// Transitively resolve dependencies of `model` (Maven "nearest wins").
     /// Returns `(dep, effective scope)` for every resolved artifact.
     pub fn resolve(&mut self, model: &Model) -> Vec<(Dep, String)> {
-        let mut out: Vec<(Dep, String)> = Vec::new();
-        let mut seen: HashSet<(String, String, Option<String>)> = HashSet::new();
-        let mut queue: VecDeque<(Dep, String, Vec<(String, String)>)> = VecDeque::new();
-        for d in &model.deps {
-            let scope = d.scope.clone().unwrap_or_else(|| "compile".into());
-            queue.push_back((d.clone(), scope, d.exclusions.clone()));
+        struct Pending {
+            dep: Dep,
+            scope: String,
+            exclusions: Vec<(String, String)>,
+            direct: bool,
+            relocations: u8,
         }
-        while let Some((dep, scope, exclusions)) = queue.pop_front() {
-            if !seen.insert((
-                dep.group.clone(),
-                dep.artifact.clone(),
-                dep.classifier.clone(),
-            )) {
-                continue;
+        self.declared = model.repositories.clone();
+        let mut out: Vec<(Dep, String)> = Vec::new();
+        // Artifact to its place in `out`, whether it is direct, and its exclusions.
+        let mut seen: HashMap<(String, String, Option<String>), (usize, bool, Vec<(String, String)>)> = HashMap::new();
+        let mut queue: VecDeque<Pending> = model.deps.iter().map(|d| Pending {
+            dep: d.clone(),
+            scope: d.scope.clone().unwrap_or_else(|| "compile".into()),
+            exclusions: d.exclusions.clone(),
+            direct: true,
+            relocations: 0,
+        }).collect();
+        while let Some(Pending { mut dep, scope, mut exclusions, direct, relocations }) = queue.pop_front() {
+            let key = |dep: &Dep| (dep.group.clone(), dep.artifact.clone(), dep.artifact_classifier().map(str::to_owned));
+            if let Some((index, known_direct, known_exclusions)) = seen.get(&key(&dep)) {
+                // The nearest version stays, in the widest scope that asks for
+                // it; a scope the project itself declares is final.
+                if *known_direct || scope_width(&scope) <= scope_width(&out[*index].1) {
+                    continue;
+                }
+                out[*index].1 = scope.clone();
+                dep = out[*index].0.clone();
+                exclusions = known_exclusions.clone();
+            } else {
+                let Some(mut version) = dep.version.clone() else { continue };
+                if is_range(&version) {
+                    if let Some(chosen) = self.version_in_range(&dep.group, &dep.artifact, &version) {
+                        version = chosen;
+                        dep.version = Some(version.clone());
+                    }
+                }
+                if scope != "system" {
+                    let moved = self.artifact_model(&dep.group, &dep.artifact, &version).and_then(|m| m.relocation);
+                    // Bounded, as two POMs may name each other.
+                    if let Some((group, artifact, version)) = moved
+                        .filter(|to| relocations < 8 && *to != (dep.group.clone(), dep.artifact.clone(), version.clone()))
+                    {
+                        dep.group = group;
+                        dep.artifact = artifact;
+                        dep.version = Some(version);
+                        queue.push_front(Pending { dep, scope, exclusions, direct, relocations: relocations + 1 });
+                        continue;
+                    }
+                }
+                seen.insert(key(&dep), (out.len(), direct, exclusions.clone()));
+                out.push((dep.clone(), scope.clone()));
             }
-            let Some(version) = dep.version.clone() else {
-                continue;
-            };
-            out.push((dep.clone(), scope.clone()));
             if scope == "system" {
                 continue;
             }
-            let Some(dm) = self.artifact_model(&dep.group, &dep.artifact, &version) else { continue };
-            for td in dm.deps {
-                let ts = td.scope.clone().unwrap_or_else(|| "compile".into());
-                if td.optional || ts == "test" || ts == "provided" || ts == "system" {
+            let Some(version) = dep.version.as_deref() else { continue };
+            let Some(dm) = self.artifact_model(&dep.group, &dep.artifact, version) else { continue };
+            for remote in dm.repositories {
+                if !self.declared.contains(&remote) {
+                    self.declared.push(remote);
+                }
+            }
+            for mut td in dm.deps {
+                let declared = td.scope.as_deref().unwrap_or("compile");
+                if td.optional || matches!(declared, "test" | "provided" | "system") {
                     continue;
                 }
                 if exclusions
@@ -592,28 +871,48 @@ impl Resolver {
                 {
                     continue;
                 }
-                let mut td = td;
                 // The root's dependencyManagement wins for transitive deps.
-                if let Some(managed) = model.dep_mgmt.get(&(td.group.clone(), td.artifact.clone()))
+                if let Some(managed) = model.dep_mgmt.get(&td.management_key())
                 {
                     if managed.version.is_some() {
                         td.version = managed.version.clone();
                     }
+                    if managed.scope.is_some() {
+                        td.scope = managed.scope.clone();
+                    }
+                    td.exclusions.extend(managed.exclusions.iter().cloned());
                 }
+                let ts = td.scope.clone().unwrap_or_else(|| "compile".into());
                 let eff = match (scope.as_str(), ts.as_str()) {
+                    (_, "test") => "test".to_owned(),
                     ("compile", s) => s.to_owned(),
-                    ("provided", _) => "provided".into(),
-                    ("runtime", _) => "runtime".into(),
-                    ("test", _) => "test".into(),
                     (s, _) => s.to_owned(),
                 };
                 let mut ex = exclusions.clone();
                 ex.extend(td.exclusions.iter().cloned());
-                queue.push_back((td, eff, ex));
+                queue.push_back(Pending { dep: td, scope: eff, exclusions: ex, direct: false, relocations: 0 });
             }
         }
+        // `declared` keeps the repositories that serve the artifacts' jars.
         out
     }
+}
+
+/// `JavaScopeSelector`: which of two scopes a shared dependency gets.
+fn scope_width(scope: &str) -> u8 {
+    match scope {
+        "compile" => 4,
+        "runtime" => 3,
+        "provided" => 2,
+        "system" => 1,
+        _ => 0,
+    }
+}
+
+/// Add a managed dependency: the first entry wins, but one for the plain jar
+/// is preferred to one for a classified artifact.
+fn manage(mgmt: &mut HashMap<ManagementKey, Dep>, d: Dep) {
+    mgmt.entry(d.management_key()).or_insert(d);
 }
 
 impl Default for Resolver {
@@ -622,8 +921,8 @@ impl Default for Resolver {
     }
 }
 
-fn apply_management(d: &mut Dep, mgmt: &HashMap<(String, String), Dep>) {
-    if let Some(m) = mgmt.get(&(d.group.clone(), d.artifact.clone())) {
+fn apply_management(d: &mut Dep, mgmt: &HashMap<ManagementKey, Dep>) {
+    if let Some(m) = mgmt.get(&d.management_key()) {
         if d.version.is_none() {
             d.version = m.version.clone();
         }
@@ -865,6 +1164,8 @@ pub struct MavenSettings {
     pub user_settings: Option<PathBuf>,
     /// `java.configuration.maven.globalSettings`.
     pub global_settings: Option<PathBuf>,
+    /// The Java version profiles are activated for.
+    pub jdk_version: Option<String>,
 }
 
 /// The modules of the effective model of `pom`, `<modules>` plus those of
@@ -1002,7 +1303,9 @@ pub fn import(
         .map(|p| p.location.as_path())
         .collect();
 
-    let mut resolver = Resolver::with_settings(&settings.maven);
+    let mut maven = settings.maven.clone();
+    maven.jdk_version = maven.jdk_version.or_else(|| settings.vm_version.clone());
+    let mut resolver = Resolver::with_settings(&maven);
     // LocalProjectScanner: every root pom plus its module tree.
     let mut pom_dirs: Vec<(PathBuf, Model)> = Vec::new();
     let mut seen = HashSet::new();
@@ -1040,29 +1343,33 @@ pub fn import(
     }
     let duplicate_template = pom_dirs.len() > artifact_ids.len();
 
-    let mut workspace_gas: HashMap<(String, String), String> = HashMap::new();
+    let mut workspace_gas: HashMap<(String, String), (String, String)> = HashMap::new();
     for p in ws
         .projects
         .iter()
         .filter(|p| p.has_nature(super::MAVEN_NATURE))
     {
         if let Some(m) = resolver.model(&p.location.join(POM_FILE)) {
-            workspace_gas.insert((m.group.clone(), m.artifact.clone()), p.name.clone());
+            let key = (m.group.clone(), m.artifact.clone());
+            workspace_gas.insert(key.clone(), (p.name.clone(), m.version.clone()));
+            resolver.workspace.insert(key, (m.version, p.location.join(POM_FILE)));
         }
     }
-    for (_, m) in &pom_dirs {
+    for (dir, m) in &pom_dirs {
         let name = if duplicate_template {
             format!("{}-{}", m.group, m.artifact)
         } else {
             m.artifact.clone()
         };
-        workspace_gas.insert((m.group.clone(), m.artifact.clone()), name);
+        let key = (m.group.clone(), m.artifact.clone());
+        workspace_gas.insert(key.clone(), (name, m.version.clone()));
+        resolver.workspace.insert(key, (m.version.clone(), dir.join(POM_FILE)));
     }
 
     pom_dirs
         .into_iter()
         .map(|(dir, model)| {
-            let name = workspace_gas[&(model.group.clone(), model.artifact.clone())].clone();
+            let name = workspace_gas[&(model.group.clone(), model.artifact.clone())].0.clone();
             to_project(&dir, &name, &model, &mut resolver, &workspace_gas, settings)
         })
         .collect()
@@ -1252,7 +1559,7 @@ fn to_project(
     name: &str,
     model: &Model,
     resolver: &mut Resolver,
-    workspace: &HashMap<(String, String), String>,
+    workspace: &HashMap<(String, String), (String, String)>,
     settings: &ImportSettings,
 ) -> Project {
     let mut project = Project::new(name, dir, ProjectKind::Maven);
@@ -1266,7 +1573,7 @@ fn to_project(
     }
     project.maven_compiler_configuration = Some(ConfiguredCompiler {
         configuration: CompilerConfiguration::from_model(model),
-        settings: settings.maven.clone(),
+        settings: resolver.settings.clone(),
     });
     project.natures = vec![
         super::JAVA_NATURE.to_owned(),
@@ -1279,8 +1586,9 @@ fn to_project(
             dir.join(rel)
         }
     };
-    let classes = dir.join("target/classes");
-    let test_classes = dir.join("target/test-classes");
+    let classes = abs(&model.output_dir);
+    let test_classes = abs(&model.test_output_dir);
+    let build_dir = abs(&model.build_dir);
     project.output = Some(classes.clone());
 
     let mut sources: Vec<ClasspathEntry> = Vec::new();
@@ -1299,13 +1607,9 @@ fn to_project(
     for (s, t) in model.extra_sources.iter().filter(|(_, t)| !t) {
         push(source_entry(&project, &abs(s), Some(&classes), *t, false));
     }
-    push(source_entry(
-        &project,
-        &abs("src/main/resources"),
-        Some(&classes),
-        false,
-        true,
-    ));
+    for resources in &model.resources {
+        push(source_entry(&project, &abs(resources), Some(&classes), false, true));
+    }
     push(source_entry(
         &project,
         &abs(&model.test_source_dir),
@@ -1322,25 +1626,26 @@ fn to_project(
             false,
         ));
     }
-    push(source_entry(
-        &project,
-        &abs("src/test/resources"),
-        Some(&test_classes),
-        true,
-        true,
-    ));
+    for resources in &model.test_resources {
+        push(source_entry(&project, &abs(resources), Some(&test_classes), true, true));
+    }
+    project.processors_disabled = model.compiler.get("proc").or_else(|| model.properties.get("maven.compiler.proc"))
+        .is_some_and(|v| v == "none")
+        || model.compiler_args.iter().any(|a| a == "-proc:none");
+    if !project.processors_disabled {
     push(apt_entry(
         &project,
-        &abs("target/generated-sources/annotations"),
+        &build_dir.join("generated-sources/annotations"),
         None,
         false,
     ));
     push(apt_entry(
         &project,
-        &abs("target/generated-test-sources/test-annotations"),
+        &build_dir.join("generated-test-sources/test-annotations"),
         Some(&test_classes),
         true,
     ));
+    }
     project.classpath = sources;
 
     let target = compiler_levels(model).1;
@@ -1369,8 +1674,16 @@ fn to_project(
         .push(("maven.pomderived".into(), "true".into()));
     let mut missing_artifacts: Vec<Dep> = Vec::new();
     for (dep, scope) in resolver.resolve(model) {
-        if let Some(pname) = workspace.get(&(dep.group.clone(), dep.artifact.clone())) {
+        let sibling = workspace.get(&(dep.group.clone(), dep.artifact.clone()))
+            .filter(|(_, version)| dep.version.as_deref() == Some(version));
+        if let Some((pname, _)) = sibling {
             let path = format!("/{pname}");
+            if scope != "test" {
+                // A module used by main code and as a test dependency is not test-only.
+                for known in container.children.iter_mut().filter(|c| c.kind == EntryKind::Project && c.path == path) {
+                    known.attributes.retain(|(key, _)| key != "test");
+                }
+            }
             if pname != name
                 && !container
                     .children
@@ -1387,30 +1700,25 @@ fn to_project(
             }
             continue;
         }
-        if dep.typ.as_deref().is_some_and(|t| t == "pom") {
+        if dep.typ.as_deref().is_some_and(|t| matches!(t, "pom" | "war" | "ear" | "zip" | "tar.gz")) {
             continue;
         }
         let Some(v) = dep.version.as_deref() else {
             continue;
         };
-        let classifier = dep
-            .classifier
-            .as_deref()
-            .or(if dep.typ.as_deref() == Some("test-jar") {
-                Some("tests")
-            } else {
-                None
-            });
+        let classifier = dep.artifact_classifier();
+        let system = dep.system_path.as_ref().filter(|_| scope == "system").map(PathBuf::from);
         let jar = match resolver.artifact_jar(&dep.group, &dep.artifact, v, classifier) {
+            _ if system.is_some() => system.clone().filter(|jar| jar.is_file()),
             Some(j) => Some(j),
             None => resolver.download_artifact(&dep.group, &dep.artifact, v, classifier, "jar"),
         };
         let jar = match jar {
             Some(jar) => jar,
             None => {
-                let expected = resolver
+                let expected = system.unwrap_or_else(|| resolver
                     .local_repo
-                    .join(super::download::artifact_path(&dep.group, &dep.artifact, v, classifier, "jar"));
+                    .join(super::download::artifact_path(&dep.group, &dep.artifact, v, classifier, "jar")));
                 if let Some(direct) = model
                     .deps
                     .iter()
@@ -1468,8 +1776,13 @@ fn to_project(
         .markers
         .extend(pom_markers(&dir.join(POM_FILE), model, &missing_artifacts));
 
-    let options = compiler_options(model, dir, name, settings.vm_version.as_deref());
-    project.options = options;
+    project.annotation_processor_path = resolver.processor_path(model);
+    project.options = compiler_options(model, dir, name, settings.vm_version.as_deref());
+    let processing = super::metadata::processes_annotations(&project);
+    project.options.insert(
+        "org.eclipse.jdt.core.compiler.processAnnotations".into(),
+        if processing { "enabled" } else { "disabled" }.into(),
+    );
     // Explicit raw libraries retained by m2e have authoritative attachments.
     if let Ok(xml) = std::fs::read_to_string(super::metadata::resolve(dir, name, ".classpath")) {
         let mut raw = project.clone();

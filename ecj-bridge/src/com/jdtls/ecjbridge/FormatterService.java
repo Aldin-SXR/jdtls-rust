@@ -26,7 +26,8 @@ public class FormatterService {
                                          int indentationLevel, String lineSeparator,
                                          Map<String, String> options) {
         CodeFormatter formatter = createCodeFormatter(options);
-        TextEdit edit = formatter.format(kind, source, offset, length, indentationLevel, lineSeparator);
+        TextEdit edit = LombokSupport.without(
+                () -> formatter.format(kind, source, offset, length, indentationLevel, lineSeparator));
         if (edit == null) {
             return null;
         }
@@ -46,7 +47,8 @@ public class FormatterService {
                                                  int indentationLevel, String lineSeparator,
                                                  Map<String, String> options) {
         CodeFormatter formatter = new DefaultCodeFormatter(new HashMap<>(options == null ? Map.of() : options));
-        TextEdit edit = formatter.format(kind, source, offset, length, indentationLevel, lineSeparator);
+        TextEdit edit = LombokSupport.without(
+                () -> formatter.format(kind, source, offset, length, indentationLevel, lineSeparator));
         if (edit == null) {
             return null;
         }

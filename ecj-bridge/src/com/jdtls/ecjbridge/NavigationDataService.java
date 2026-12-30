@@ -1232,6 +1232,14 @@ final class NavigationDataService {
         Located src = sourceDeclaration(units, b);
         if (src != null) {
             ASTNode name = nameNode(src.decl);
+            if (b instanceof IMethodBinding method && src.decl instanceof MethodDeclaration && isGenerated(src.unit, src.decl, name)) {
+                // JDTUtils.toLocation: a Lombok accessor leads to its field.
+                IVariableBinding field = accessedField(method);
+                ASTNode declaration = field == null ? null : findDeclaration(src.unit.cu, key(field));
+                if (declaration != null) {
+                    name = nameNode(declaration);
+                }
+            }
             return src.unit.location(name.getStartPosition(), name.getLength());
         }
         if (b instanceof IVariableBinding v && !v.isField() || b instanceof ITypeBinding t && t.isTypeVariable()) {
@@ -1242,6 +1250,25 @@ final class NavigationDataService {
             return null;
         }
         return binaryLocation(units.options, cfType, b, decompiledWholeNode);
+    }
+
+    /** The field {@code method} is the getter or setter of. */
+    static IVariableBinding accessedField(IMethodBinding method) {
+        ITypeBinding owner = method.getDeclaringClass().getTypeDeclaration();
+        String accessor = key(method.getMethodDeclaration());
+        for (IVariableBinding field : owner.getDeclaredFields()) {
+            IMethodBinding getter = getter(field, owner), setter = setter(field, owner);
+            if (getter != null && accessor.equals(key(getter)) || setter != null && accessor.equals(key(setter))) {
+                return field;
+            }
+        }
+        return null;
+    }
+
+    /** {@code JDTUtils.isGenerated}. */
+    private static boolean isGenerated(Unit unit, ASTNode declaration, ASTNode name) {
+        return LombokSupport.isGenerated(declaration, unit.source) || name.getLength() <= 0
+                || name.getStartPosition() == declaration.getStartPosition() && name.getLength() == declaration.getLength();
     }
 
     private static boolean isFromClassFileUnit(Units units, ITypeBinding t) {

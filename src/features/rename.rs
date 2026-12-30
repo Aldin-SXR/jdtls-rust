@@ -594,6 +594,12 @@ async fn rename_method(
             m.declaring_type_name.as_deref().unwrap_or("")
         )));
     }
+    // A declaration Lombok generated is not in the source: renaming only its
+    // calls would break them.
+    if !occ.files.values().flat_map(|f| &f.occurrences).any(|o| o.role.as_deref() == Some("decl")
+        && o.key.as_deref() == Some(key)) {
+        return Err(invalid_request(NOT_SUPPORTED));
+    }
     let mut change = RenameChange::default();
     for f in occ.files.values() {
         for o in &f.occurrences {

@@ -125,6 +125,15 @@ impl Config {
 
         "java".to_owned()
     }
+
+    /// The home of the JVM the server runs its Java code with.
+    pub fn server_java_home(&self) -> Option<PathBuf> {
+        let java = PathBuf::from(self.java_binary());
+        let java = if java.is_absolute() { java } else {
+            std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join("java")).find(|java| java.is_file())?
+        };
+        Some(java.canonicalize().ok()?.parent()?.parent()?.to_path_buf())
+    }
 }
 
 fn java_binary_from_home(home: &str) -> Option<String> {

@@ -1249,6 +1249,12 @@ final class HoverService {
     private static Map<String, Object> location(Ctx ctx, IBinding b) {
         if (b == null || b instanceof IPackageBinding) return null;
         Decl d = decl(ctx, b);
+        if (d != null && b instanceof IMethodBinding method && LombokSupport.isGenerated(d.node, d.source)) {
+            // JDTUtils.toLocation: a Lombok accessor leads to its field.
+            IVariableBinding field = NavigationDataService.accessedField(method);
+            Decl written = field == null ? null : decl(ctx, field);
+            d = written == null ? d : written;
+        }
         if (d != null) {
             SimpleName name = declName(d.node);
             int pos = name != null ? name.getStartPosition() : d.node.getStartPosition();

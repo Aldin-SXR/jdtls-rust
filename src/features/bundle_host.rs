@@ -4,6 +4,12 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+static JAVA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// The Java the server is configured with, for the extension host.
+pub fn set_java(java: String) {
+    let _ = JAVA.set(java);
+}
+
 pub const UNINSTALLED: u32 = 1;
 pub const STARTING: u32 = 8;
 pub const ACTIVE: u32 = 32;
@@ -64,8 +70,8 @@ pub struct Bundle {
 }
 impl BundleHost {
     pub fn new() -> Result<Self, String> {
-        let java = std::env::var_os("JAVA_HOME")
-            .map(|home| std::path::PathBuf::from(home).join("bin/java"))
+        let java = JAVA.get().map(std::path::PathBuf::from).or_else(|| std::env::var_os("JAVA_HOME")
+            .map(|home| std::path::PathBuf::from(home).join("bin/java")))
             .unwrap_or_else(|| "java".into());
         let mut command = Command::new(java);
         command.args(std::env::args().filter(|argument| argument.starts_with("-D")));
