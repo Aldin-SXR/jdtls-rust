@@ -18,6 +18,14 @@ pub async fn document_symbols_with_generated(
     uri: &Url,
     src: &str,
 ) -> DocumentSymbolResponse {
+    symbols(uri, src, &unit_with_generated(dispatcher, uri, src).await)
+}
+
+pub(super) async fn unit_with_generated(
+    dispatcher: &crate::analysis::dispatcher::Dispatcher,
+    uri: &Url,
+    src: &str,
+) -> CompilationUnit {
     let mut cu = java_model::parse(src);
     let context = dispatcher.context_for(Some(uri)).await;
     let mut context = context;
@@ -27,7 +35,7 @@ pub async fn document_symbols_with_generated(
             add_generated_methods(&mut cu.types, methods, src, &context.options);
         }
     }
-    symbols(uri, src, &cu)
+    cu
 }
 
 fn utf16_offset(source: &str, offset: i64) -> usize {
@@ -209,6 +217,12 @@ fn symbols(uri: &Url, src: &str, cu: &CompilationUnit) -> DocumentSymbolResponse
     }
 }
 
+/// The hierarchical outline of a source text, whatever the client supports.
+pub(super) fn hierarchical_symbols(src: &str) -> Vec<serde_json::Value> {
+    let ctx = Ctx { src, li: LineIndex::new(src), tags: client_caps::symbol_tags() };
+    ctx.hierarchical(&java_model::parse(src)).into_iter().filter_map(|s| serde_json::to_value(s).ok()).collect()
+}
+
 struct Ctx<'a> {
     src: &'a str,
     li: LineIndex,
@@ -262,7 +276,7 @@ pub fn method_label(m: &MethodDecl) -> String {
     s
 }
 
-fn type_kind(t: &TypeDecl) -> SymbolKind {
+pub(super) fn type_kind(t: &TypeDecl) -> SymbolKind {
     match t.kind {
         TypeKind::Interface | TypeKind::Annotation => SymbolKind::INTERFACE,
         TypeKind::Enum => SymbolKind::ENUM,
@@ -270,7 +284,7 @@ fn type_kind(t: &TypeDecl) -> SymbolKind {
     }
 }
 
-fn field_kind(f: &FieldDecl) -> SymbolKind {
+pub(super) fn field_kind(f: &FieldDecl) -> SymbolKind {
     if f.enum_constant {
         SymbolKind::ENUM_MEMBER
     } else if f.flags & flags::STATIC != 0 && f.flags & flags::FINAL != 0 {

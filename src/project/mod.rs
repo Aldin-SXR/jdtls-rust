@@ -23,6 +23,7 @@ pub mod metadata;
 pub mod lombok;
 pub mod maven;
 pub mod maven_support;
+mod maven_password;
 pub mod maven_identifiers;
 pub mod null_analysis;
 pub mod prefs;

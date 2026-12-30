@@ -938,6 +938,10 @@ impl<'a> Parser<'a> {
         } else if pending.is_empty() && self.pos == first {
             self.pos += 1;
         }
+        // Every variable of a declaration has the source range of the whole declaration.
+        if let Some(end) = pending.last().map(|f| f.source.1) {
+            pending.iter_mut().for_each(|f| f.source.1 = end);
+        }
         members.extend(pending.into_iter().map(Member::Field));
     }
 

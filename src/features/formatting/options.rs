@@ -178,6 +178,12 @@ pub fn combined_default_formatter_settings() -> BTreeMap<String, String> {
 pub fn workspace_formatter_options(settings: &FormatSettings, roots: &[PathBuf]) -> BTreeMap<String, String> {
     let mut java_options = combined_default_formatter_settings();
     let Some(path) = settings.settings_url.as_deref().and_then(|u| formatter_path(u, roots)) else {
+        // `PreferenceManager.update` sets the client's tab options, which
+        // `configureSettings` resets when there is a file to read.
+        let preferences = crate::features::preferences::current();
+        if preferences.get_settings_url().is_none() {
+            preferences.update_tab_size_insert_spaces(&mut java_options);
+        }
         return java_options;
     };
     let formatter_options = match std::fs::read_to_string(&path) {

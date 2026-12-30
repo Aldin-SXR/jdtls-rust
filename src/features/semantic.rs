@@ -332,6 +332,28 @@ impl<'a> Semantic<'a> {
         }
     }
 
+    /// The types `uri` declares, local ones included, and the types they extend by key.
+    pub async fn file_types(&self, uri: &str) -> Option<(Vec<Elem>, HashMap<String, Elem>)> {
+        let pc = self.context_of(uri)?;
+        let v = self.query(pc, json!({ "op": "fileTypes", "uri": uri })).await?;
+        let types = serde_json::from_value(v["types"].clone()).ok()?;
+        let mut supertypes: HashMap<String, Elem> = serde_json::from_value(v["supertypes"].clone()).ok()?;
+        for e in supertypes.values_mut().filter(|e| e.from_source) {
+            self.complete(e).await;
+        }
+        Some((types, supertypes))
+    }
+
+    /// Outlines of library types and of every type they lead to (`LibraryOutlineService`).
+    pub async fn library_types(&self, uri: &str, names: &[String]) -> Option<Value> {
+        let pc = self.context_of(uri).or_else(|| self.contexts.first())?;
+        let attachments = {
+            let ws = self.dispatcher.workspace.read().unwrap_or_else(|e| e.into_inner());
+            super::navigation::source_attachments(&ws)
+        };
+        self.query(pc, json!({ "op": "libraryTypes", "names": names, "sourceAttachments": attachments })).await
+    }
+
     pub async fn element(&self, key: &str, project: Option<&str>) -> Option<Elem> {
         let mut order: Vec<&ProjectContext> = Vec::new();
         if let Some(pc) = self.context_named(project) {

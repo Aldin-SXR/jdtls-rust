@@ -4,7 +4,7 @@
 //! (`<repo>/<group path>/<artifact>/<version>/<artifact>-<version>[-<classifier>].<ext>`),
 //! recording the origin in `_remote.repositories` as the Maven resolver does.
 
-use super::maven_support::Remote;
+use super::maven_support::{ProxyServer, Remote, Route};
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -111,7 +111,7 @@ pub fn fetch_from(
                 continue;
             }
         }
-        match get(&url, repo.authorization.as_deref()) {
+        match get(&url, repo) {
             Some(bytes) => {
                 if write_atomically(&target, &bytes).is_ok() {
                     record_origin(&target, &repo.repository.id);
@@ -161,7 +161,7 @@ fn metadata(repo: &Remote, dir: &str) -> Option<std::sync::Arc<Vec<u8>>> {
     if let Some(known) = METADATA.lock().unwrap().get_or_insert_with(Cached::new).get(&url) {
         return known.clone();
     }
-    let read = get(&url, repo.authorization.as_deref()).map(std::sync::Arc::new);
+    let read = get(&url, repo).map(std::sync::Arc::new);
     METADATA.lock().unwrap().get_or_insert_with(Cached::new).insert(url, read.clone());
     read
 }
@@ -212,6 +212,10 @@ static PROXIED: once_cell::sync::Lazy<Option<ureq::Agent>> = once_cell::sync::La
 });
 
 fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
+    builder(proxy).build()
+}
+
+fn builder(proxy: Option<ureq::Proxy>) -> ureq::AgentBuilder {
     let mut builder = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(120));
@@ -221,7 +225,7 @@ fn agent(proxy: Option<ureq::Proxy>) -> ureq::Agent {
     if let Some(tls) = tls_config() {
         builder = builder.tls_config(tls);
     }
-    builder.build()
+    builder
 }
 
 /// The bundled web PKI roots plus any certificates in `SSL_CERT_FILE` (e.g. a corporate
@@ -289,15 +293,61 @@ fn agent_for(url: &str) -> &'static ureq::Agent {
     }
 }
 
-fn get(url: &str, authorization: Option<&str>) -> Option<Vec<u8>> {
+/// Agent through a proxy of `settings.xml`. It leaves redirects to `get`, which
+/// must not pass the proxy's credentials on.
+fn agent_through(proxy: &ProxyServer) -> Option<ureq::Agent> {
+    static AGENTS: Mutex<Option<std::collections::HashMap<ProxyServer, ureq::Agent>>> = Mutex::new(None);
+    let mut agents = AGENTS.lock().unwrap();
+    let agents = agents.get_or_insert_with(Default::default);
+    if let Some(agent) = agents.get(proxy) {
+        return Some(agent.clone());
+    }
+    let credentials = proxy.credentials.as_ref().map(|(user, password)| format!("{user}:{password}@")).unwrap_or_default();
+    let server = ureq::Proxy::new(format!("http://{credentials}{}:{}", proxy.host, proxy.port)).ok()?;
+    let agent = builder(Some(server)).redirects(0).build();
+    agents.insert(proxy.clone(), agent.clone());
+    Some(agent)
+}
+
+fn call_through(proxy: &ProxyServer, url: &str, authorization: Option<&str>) -> Option<ureq::Response> {
+    let agent = agent_through(proxy)?;
+    let first = url::Url::parse(url).ok()?;
+    let mut url = first.clone();
+    for _ in 0..6 {
+        let mut request = agent.request_url("GET", &url);
+        if let Some(authorization) = authorization.filter(|_| url.origin() == first.origin()) {
+            request = request.set("Authorization", authorization);
+        }
+        // `ureq` authenticates only the tunnels of `https`.
+        if let Some(authorization) = proxy.authorization().filter(|_| url.scheme() == "http") {
+            request = request.set("Proxy-Authorization", &authorization);
+        }
+        let response = request.call().ok()?;
+        if !(300..400).contains(&response.status()) {
+            return Some(response);
+        }
+        url = url.join(response.header("Location")?).ok()?;
+    }
+    None
+}
+
+fn get(url: &str, repo: &Remote) -> Option<Vec<u8>> {
     if url.starts_with("file:") {
         return std::fs::read(url::Url::parse(url).ok()?.to_file_path().ok()?).ok();
     }
-    let mut request = agent_for(url).get(url);
-    if let Some(authorization) = authorization {
-        request = request.set("Authorization", authorization);
-    }
-    let resp = request.call().ok()?;
+    let authorization = repo.authorization.as_deref();
+    let call = |agent: &ureq::Agent| {
+        let mut request = agent.get(url);
+        if let Some(authorization) = authorization {
+            request = request.set("Authorization", authorization);
+        }
+        request.call().ok()
+    };
+    let resp = match &repo.route {
+        Route::Environment => call(agent_for(url)),
+        Route::Direct => call(&DIRECT),
+        Route::Proxy(proxy) => call_through(proxy, url, authorization),
+    }?;
     if resp.status() != 200 {
         return None;
     }

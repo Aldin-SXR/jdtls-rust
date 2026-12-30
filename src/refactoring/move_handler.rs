@@ -48,7 +48,7 @@ fn refactor_edit(result: MoveResult) -> Value {
 
 /// `ChangeUtil`: resource operations only reach clients that support them;
 /// otherwise the text edits go to `WorkspaceEdit.changes`.
-fn assemble(ops: Vec<Op>) -> Value {
+pub fn assemble(ops: Vec<Op>) -> Value {
     if crate::features::client_caps::resource_operations() {
         let changes: Vec<Value> = ops
             .into_iter()
@@ -186,7 +186,7 @@ fn package_nodes(ws: &Workspace, project: &crate::project::Project, selected: &[
 }
 
 /// `getPackageDestinations(documentUris)`.
-fn package_destinations(env: &Env<'_>, uris: &[String]) -> Value {
+pub fn package_destinations(env: &Env<'_>, uris: &[String]) -> Value {
     let ws = env.dispatcher.workspace.read().unwrap_or_else(|e| e.into_inner()).clone();
     let mut projects: Vec<String> = Vec::new();
     let mut selected: Vec<PathBuf> = Vec::new();

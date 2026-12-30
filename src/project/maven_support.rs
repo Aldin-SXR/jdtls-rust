@@ -228,11 +228,49 @@ pub struct Remote {
     pub releases: bool,
     pub snapshots: bool,
     pub authorization: Option<String>,
+    pub route: Route,
+}
+
+/// How a repository is reached.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Route {
+    /// As the proxy variables of the environment say.
+    #[default]
+    Environment,
+    Direct,
+    Proxy(ProxyServer),
+}
+
+/// An active `<proxy>` of `settings.xml`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ProxyServer {
+    pub host: String,
+    pub port: u16,
+    /// User name and password.
+    pub credentials: Option<(String, String)>,
+}
+
+impl ProxyServer {
+    pub fn authorization(&self) -> Option<String> {
+        self.credentials.as_ref().map(|(user, password)| basic(user, password))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ProxyRule {
+    /// The protocol of the repositories the proxy is for.
+    protocol: String,
+    server: ProxyServer,
+    except: Vec<regex::Regex>,
+}
+
+fn basic(user: &str, password: &str) -> String {
+    format!("Basic {}", base64(format!("{user}:{password}").as_bytes()))
 }
 
 impl Remote {
     pub fn new(repository: Repository) -> Self {
-        Self { repository, releases: true, snapshots: true, authorization: None }
+        Self { repository, releases: true, snapshots: true, authorization: None, route: Route::Environment }
     }
     pub fn serves(&self, version: &str) -> bool {
         if version.ends_with("-SNAPSHOT") { self.snapshots } else { self.releases }
@@ -252,6 +290,7 @@ pub struct Settings {
     pub local_repository: Option<PathBuf>,
     pub offline: bool,
     mirrors: Vec<Mirror>,
+    proxies: Vec<ProxyRule>,
     /// Server id to `Authorization` header.
     servers: BTreeMap<String, String>,
     pub active_profiles: Vec<String>,
@@ -281,6 +320,7 @@ pub fn repositories(node: roxmltree::Node) -> Vec<Remote> {
                 releases: enabled("releases"),
                 snapshots: enabled("snapshots"),
                 authorization: None,
+                route: Route::Environment,
             });
         }
     }
@@ -340,13 +380,33 @@ impl Settings {
         for server in items(root, "servers", "server") {
             let (Some(id), Some(user), Some(password)) =
                 (text(server, "id"), text(server, "username"), text(server, "password")) else { continue };
-            // A `{…}` password is encrypted with the user's master password.
-            if password.starts_with('{') && password.ends_with('}') {
-                tracing::warn!("settings.xml: the encrypted password of server '{id}' is not supported");
+            if self.servers.contains_key(&id) {
                 continue;
             }
-            let credentials = format!("{}:{}", expand(&user), expand(&password));
-            self.servers.entry(id).or_insert_with(|| format!("Basic {}", base64(credentials.as_bytes())));
+            match super::maven_password::decrypt(&expand(&password)) {
+                Ok(password) => {
+                    self.servers.insert(id, basic(&expand(&user), &password));
+                }
+                Err(e) => tracing::warn!("settings.xml: cannot decrypt the password of server '{id}': {e}"),
+            }
+        }
+        for proxy in items(root, "proxies", "proxy") {
+            let value = |tag: &str| text(proxy, tag).map(|v| expand(&v)).filter(|v| !v.is_empty());
+            let (Some(host), false) = (value("host"), value("active").as_deref() == Some("false")) else { continue };
+            let credentials = value("username").and_then(|user| match super::maven_password::decrypt(&value("password").unwrap_or_default()) {
+                Ok(password) => Some((user, password)),
+                Err(e) => {
+                    tracing::warn!("settings.xml: cannot decrypt the password of proxy '{host}': {e}");
+                    None
+                }
+            });
+            self.proxies.push(ProxyRule {
+                protocol: value("protocol").unwrap_or_else(|| "http".into()).to_ascii_lowercase(),
+                server: ProxyServer { host, port: value("port").and_then(|p| p.parse().ok()).unwrap_or(8080), credentials },
+                except: value("nonProxyHosts").unwrap_or_default().split('|').map(str::trim).filter(|p| !p.is_empty())
+                    .filter_map(|p| regex::Regex::new(&format!("(?i)^{}$", regex::escape(p).replace(r"\*", ".*"))).ok())
+                    .collect(),
+            });
         }
         let active: Vec<String> = root.children().filter(|n| n.has_tag_name("activeProfiles"))
             .flat_map(|n| n.children().filter(|c| c.has_tag_name("activeProfile")))
@@ -394,9 +454,25 @@ impl Settings {
                 }
             }
             remote.authorization = self.servers.get(&remote.repository.id).cloned();
+            remote.route = self.route(&remote.repository.url);
             out.push(remote);
         }
         out
+    }
+}
+
+impl Settings {
+    /// `DefaultProxySelector.getProxy`: a proxy for `http` also serves `https`.
+    fn route(&self, url: &str) -> Route {
+        if self.proxies.is_empty() {
+            return Route::Environment;
+        }
+        let Ok(url) = url::Url::parse(url) else { return Route::Environment };
+        let host = url.host_str().unwrap_or("");
+        let find = |protocol: &str| self.proxies.iter()
+            .find(|p| p.protocol == protocol && !p.except.iter().any(|e| e.is_match(host)));
+        find(url.scheme()).or_else(|| (url.scheme() == "https").then(|| find("http")).flatten())
+            .map_or(Route::Direct, |p| Route::Proxy(p.server.clone()))
     }
 }
 
@@ -467,6 +543,26 @@ mod tests {
         let effective = settings.effective(remotes);
         assert_eq!(vec![("https://own", None), ("https://corp/all", Some("Basic dTpwdw=="))],
             effective.iter().map(|r| (r.repository.url.as_str(), r.authorization.as_deref())).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn proxies_serve_their_protocol_except_for_excluded_hosts() {
+        let mut settings = Settings::default();
+        settings.add("<settings><proxies>
+            <proxy><active>false</active><host>off</host></proxy>
+            <proxy><host>first</host><port>3128</port><username>u</username><password>p@:w</password><nonProxyHosts>*.corp|localhost</nonProxyHosts></proxy>
+            <proxy><protocol>https</protocol><host>second</host><nonProxyHosts>plain.org</nonProxyHosts></proxy>
+            </proxies></settings>", Path::new(""), None);
+        let route = |url: &str| match settings.route(url) {
+            Route::Proxy(p) => format!("{}:{}", p.host, p.port),
+            other => format!("{other:?}"),
+        };
+        assert_eq!("first:3128", route("http://repo.org/m2"));
+        assert_eq!("second:8080", route("https://repo.org/m2"));
+        assert_eq!("first:3128", route("https://plain.org/m2"));
+        assert_eq!("Direct", route("http://a.CORP/m2"));
+        assert_eq!(Some("Basic dTpwQDp3".to_owned()), settings.proxies[0].server.authorization());
+        assert_eq!(Route::Environment, Settings::default().route("http://repo.org"));
     }
 
     #[test]

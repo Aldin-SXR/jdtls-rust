@@ -133,7 +133,13 @@ fn contains_kind(kinds: &[String], base: &str) -> bool {
 pub async fn code_actions(env: &Env<'_>, params: &CodeActionParams) -> Vec<CodeActionOrCommand> {
     let uri = params.text_document.uri.clone();
     crate::features::configuration::apply_client_formatting_options(env.format.client, &uri).await;
-    let Ok(ast) = crate::semantic_ast::fetch(env.dispatcher, &uri).await else { return Vec::new() };
+    let ast = match crate::semantic_ast::fetch(env.dispatcher, &uri).await {
+        Ok(ast) => ast,
+        Err(e) => {
+            tracing::error!("no code actions for {uri}: {e:#}");
+            return Vec::new();
+        }
+    };
     *ACTIVE_UNIT.lock().unwrap_or_else(|e| e.into_inner()) = Some(uri.clone());
     let doc = Doc16::new(ast.text());
     let start = doc.to_offset(params.range.start.line, params.range.start.character);

@@ -503,7 +503,7 @@ impl Resolver<'_> {
 
 /// The names of the enclosing types of `node`, outermost first (`None` for
 /// local and anonymous types, which have no handle here).
-fn enclosing_type_chain(node: Node<'_>) -> Option<Vec<String>> {
+pub fn enclosing_type_chain(node: Node<'_>) -> Option<Vec<String>> {
     let mut chain = Vec::new();
     for a in node.ancestors() {
         if a.kind().is_abstract_type_declaration() {
@@ -516,7 +516,7 @@ fn enclosing_type_chain(node: Node<'_>) -> Option<Vec<String>> {
     Some(chain)
 }
 
-fn package_name(ast: &Ast) -> String {
+pub fn package_name(ast: &Ast) -> String {
     ast.root().child("package").and_then(|p| p.child("name")).map(|n| n.identifier()).unwrap_or_default()
 }
 

@@ -543,6 +543,8 @@ fn test_type_in_sealed_type_declaration() {
     options17.insert("org.eclipse.jdt.core.compiler.problem.assertIdentifier".into(), "error".into());
     options17.insert("org.eclipse.jdt.core.compiler.problem.enumIdentifier".into(), "error".into());
     options17.insert("org.eclipse.jdt.core.compiler.codegen.inlineJsrBytecode".into(), "enabled".into());
+    // The default of the JavaCore options upstream's tests run with; a server uses the client's.
+    options17.insert("org.eclipse.jdt.core.formatter.tabulation.char".into(), "tab".into());
     t.ws.set_project_options(&root, &options17);
     let cu = t.ws.create_cu(&root, "src", "test1", "E.java", &lines(&["package test1;\n", "public sealed interface E permits F {\n", "void methodE();\n", "}"]));
     let e1 = Expected::new(

@@ -37,6 +37,9 @@ ureq = { version = "2", default-features = false, features = ["tls"] } # Maven a
 rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] } # extra CA roots (SSL_CERT_FILE)
 rustls-pki-types = { version = "1", features = ["std"] }
 webpki-roots = "0.26"
+ring = "0.17" # SHA-256 for the passwords of settings.xml
+aes = "0.8" # decryption of the passwords of settings.xml
+cbc = { version = "0.1", features = ["alloc"] }
 
 [build-dependencies]
 # nothing needed unless we add JAR embedding later

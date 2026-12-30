@@ -88,13 +88,14 @@ impl LspClient {
     }
 
     pub fn spawn_in(data_dir: Option<&Path>) -> Self {
-        Self::spawn_in_with_java_options(data_dir, &[], None)
+        Self::spawn_in_with_java_options(data_dir, &[], None, &[])
     }
 
     fn spawn_in_with_java_options(
         data_dir: Option<&Path>,
         java_options: &[String],
         oracle_home: Option<&Path>,
+        env: &[(String, String)],
     ) -> Self {
         let mut cmd = if is_oracle() {
             let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scripts/oracle-jdtls.sh");
@@ -128,6 +129,7 @@ impl LspClient {
             );
         }
         let mut child = cmd
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(if std::env::var("JDTLS_TEST_STDERR").is_ok() {
@@ -302,6 +304,8 @@ pub struct Workspace {
     /// JVM properties set directly by the upstream test; the server under
     /// test receives the `-D` ones as arguments.
     pub oracle_java_options: Vec<String>,
+    /// Environment variables of the server under test.
+    pub server_env: Vec<(String, String)>,
     /// Isolated oracle product with test-only extensions, when needed.
     pub oracle_home: Option<PathBuf>,
     /// The `initialize` result, once the server has started.
@@ -328,6 +332,7 @@ impl Workspace {
             init_options: json!({ "extendedClientCapabilities": { "classFileContentsSupport": true } }),
             capabilities: default_client_capabilities(),
             oracle_java_options: Vec::new(),
+            server_env: Vec::new(),
             oracle_home: None,
             initialize_result: Value::Null,
             versions: BTreeMap::new(),
@@ -626,6 +631,7 @@ impl Workspace {
                 Some(&self.dir.parent().unwrap().join("oracle-data")),
                 &self.oracle_java_options,
                 self.oracle_home.as_deref(),
+                &self.server_env,
             );
             let folders: Vec<Value> = self
                 .roots

@@ -56,6 +56,8 @@ async fn main() {
         .custom_method("java/getChangeSignatureInfo", JavaLanguageServer::get_change_signature_info)
         .custom_method("java/inferSelection", JavaLanguageServer::infer_selection)
         .custom_method("java/getMoveDestinations", JavaLanguageServer::get_move_destinations)
+        .custom_method("java/extendedDocumentSymbol", JavaLanguageServer::extended_document_symbol)
+        .custom_method("java/checkExtractInterfaceStatus", JavaLanguageServer::check_extract_interface_status)
         .custom_method("java/move", JavaLanguageServer::move_refactoring)
         .custom_method(
             "java/classFileContents",

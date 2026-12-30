@@ -11,6 +11,7 @@ pub mod change_util;
 pub mod code_lens;
 pub mod completion;
 pub mod document_symbol;
+pub mod extended_symbols;
 pub mod dom;
 pub mod client_connection;
 pub mod configuration;

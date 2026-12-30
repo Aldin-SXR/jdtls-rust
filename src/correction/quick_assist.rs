@@ -110,6 +110,9 @@ pub async fn refactor_proposals(env: &Env<'_>, req: &Request<'_>) -> Vec<Proposa
         static_import::add_static_import_proposals(&req.context, &options, covering, &mut proposals);
     }
     proposals.extend(super::local_corrections::assignment_refactors(env, req).await);
+    if no_errors_at_location(req, covering) && advanced && crate::features::preferences::extended_capability("extractInterfaceSupport") {
+        proposals.extend(crate::refactoring::extract_interface::extract_interface_proposal(&req.context, req.params));
+    }
     if no_errors_at_location(req, covering) {
         super::local_corrections::surround_refactor(env, &req.context, &mut proposals).await;
     }

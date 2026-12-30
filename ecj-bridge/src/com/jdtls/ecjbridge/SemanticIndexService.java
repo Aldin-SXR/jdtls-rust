@@ -401,6 +401,8 @@ final class SemanticIndexService {
                 }
             case "listTypes":
                 return listTypes(query);
+            case "libraryTypes":
+                return LibraryOutlineService.types(classpath, query);
             case "binaryReferences":
                 return binaryReferences(files, classpath, sourceLevel, query);
             case "binaryDeclarations":
@@ -449,6 +451,7 @@ final class SemanticIndexService {
                     .toList());
             case "callees" -> callees(idx, str(query, "key"));
             case "implementations" -> implementations(idx, str(query, "key"));
+            case "fileTypes" -> fileTypes(idx, str(query, "uri"));
             case "element" -> elementResult(idx, str(query, "key"));
             case "supertypes" -> supertypes(idx, str(query, "key"), str(query, "methodKey"), classpath);
             case "subtypes" -> subtypes(idx, str(query, "key"), str(query, "methodKey"), classpath,
@@ -596,6 +599,24 @@ final class SemanticIndexService {
             }
         }
         return out;
+    }
+
+    /** The types a file declares, local ones included, and the types they extend. */
+    private Map<String, Object> fileTypes(Index idx, String uri) {
+        List<Elem> types = new ArrayList<>();
+        Map<String, Elem> supertypes = new LinkedHashMap<>();
+        FileIndex f = idx.files.get(uri);
+        if (f != null) for (Elem d : f.decls) {
+            if (!"type".equals(d.kind)) continue;
+            types.add(d);
+            List<String> keys = new ArrayList<>(d.interfaceKeys == null ? List.of() : d.interfaceKeys);
+            if (d.superclassKey != null) keys.add(d.superclassKey);
+            for (String key : keys) {
+                Elem e = idx.elements.get(key);
+                if (e != null) supertypes.put(key, e);
+            }
+        }
+        return Map.of("types", types, "supertypes", supertypes);
     }
 
     private Map<String, Object> elementResult(Index idx, String key) {

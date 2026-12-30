@@ -725,12 +725,20 @@ pub(crate) fn import_references<'a>(root: Node<'a>) -> (Vec<Node<'a>>, Vec<Node<
     (refs.types, refs.statics)
 }
 
+/// `ImportReferencesCollector.collect(…, skipMethodBodies = true, …)`.
+pub(crate) fn declaration_import_references<'a>(root: Node<'a>) -> (Vec<Node<'a>>, Vec<Node<'a>>) {
+    let mut refs = References { skip_bodies: true, ..Default::default() };
+    refs.visit(root);
+    (refs.types, refs.statics)
+}
+
 /// Port of ImportReferencesCollector's ASTVisitor (whole compilation unit,
 /// including method bodies and Javadoc; no range restriction).
 #[derive(Default)]
 struct References<'a> {
     types: Vec<Node<'a>>,
     statics: Vec<Node<'a>>,
+    skip_bodies: bool,
 }
 impl<'a> References<'a> {
     fn type_ref(&mut self, name: Option<Node<'a>>, possible: bool) {
@@ -886,7 +894,9 @@ impl<'a> References<'a> {
                 self.list(node, "parameters");
                 self.list(node, "extraDimensions");
                 self.list(node, "thrownExceptionTypes");
-                self.child(node, "body");
+                if !self.skip_bodies {
+                    self.child(node, "body");
+                }
             }
             NodeKind::TagElement => {
                 let fragments = node.list("fragments");

@@ -24,6 +24,7 @@ pub mod checks;
 pub mod convert_to_record;
 pub mod extract_constant;
 pub mod extract_field;
+pub mod extract_interface;
 pub mod promote_temp;
 pub mod extract_method;
 pub mod extract_method_analyzer;

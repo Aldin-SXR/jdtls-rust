@@ -408,6 +408,11 @@ impl Lifecycle {
             .unwrap_or(st.global_syntax_only.unwrap_or(true))
     }
 
+    /// `JavaClientConnection.showMessage` with an error.
+    pub async fn show_error(&self, message: String) {
+        self.client.show_message(tower_lsp::lsp_types::MessageType::ERROR, message).await;
+    }
+
     /// Reconcile `uri` (its open buffer, or its saved content when closed)
     /// and publish the problems (`DiagnosticsHandler.endReporting`).
     pub async fn publish_unit(&self, uri: &Url) {

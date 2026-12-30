@@ -166,3 +166,101 @@ fn the_client_can_turn_lombok_support_off() {
     let (mut ws, uri) = bean(json!({"java": {"jdt": {"ls": {"lombokSupport": {"enabled": false}}}}}));
     assert!(ws.diagnostics(&uri).iter().any(|d| d["message"] == "The method getTitle() is undefined for the type Bean"));
 }
+
+#[test]
+fn a_final_field_gets_no_setter() {
+    if is_oracle() {
+        return; // jdt.ls fails here: "Overlapping text edits".
+    }
+    let (mut ws, _) = bean(json!({}));
+    let source = "package a;\n@lombok.Value\npublic class Fixed {\n    String name;\n    @lombok.experimental.NonFinal int count;\n}\n";
+    write(&ws, "src/main/java/a/Fixed.java", source);
+    let uri = ws.path_uri("src/main/java/a/Fixed.java");
+    ws.notify_file_changed(&ws.dir.join("src/main/java/a/Fixed.java"), 1);
+    ws.open(&uri);
+    ws.wait_projects_built();
+    let mut titles = |field: &str| -> Vec<String> {
+        let position = at(source, field, 0);
+        let actions = ws.request("textDocument/codeAction", json!({"textDocument": {"uri": uri}, "range": {"start": position, "end": position}, "context": {"diagnostics": []}}));
+        actions.as_array().unwrap().iter().filter_map(|a| a["title"].as_str()).map(str::to_owned).collect()
+    };
+    let name = titles("name;");
+    assert!(!name.is_empty() && !name.iter().any(|t| t.contains("Setter for 'name'")), "{name:?}");
+    let count = titles("count;");
+    assert!(count.iter().any(|t| t.contains("Setter")), "{count:?}");
+}
+
+/// A proxy that asks for a password and serves one repository, which asks for another.
+fn repository_proxy(jar: Vec<u8>, proxy: &'static str, server: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let served = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = served.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (jar, log) = (jar.clone(), log.clone());
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream);
+                let mut head: Vec<String> = Vec::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                    head.push(line.trim().to_owned());
+                }
+                let header = |name: &str| head.iter().filter_map(|l| l.split_once(": ")).find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_owned());
+                let path = head.first().and_then(|l| l.strip_prefix("GET http://repository.invalid/m2/")).and_then(|l| l.split(' ').next()).map(str::to_owned);
+                let (status, body): (&str, Vec<u8>) = if header("Proxy-Authorization").as_deref() != Some(proxy) {
+                    ("407 Proxy Authentication Required", Vec::new())
+                } else if path.is_some() && header("Authorization").as_deref() != Some(server) {
+                    ("401 Unauthorized", Vec::new())
+                } else {
+                    match path.as_deref() {
+                        Some("t/lib/1/lib-1.pom") => ("200 OK", b"<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>lib</artifactId><version>1</version></project>".to_vec()),
+                        Some("t/lib/1/lib-1.jar") => ("200 OK", jar),
+                        _ => ("404 Not Found", Vec::new()),
+                    }
+                };
+                if let (true, Some(path)) = (status == "200 OK", path) {
+                    log.lock().unwrap().push(path);
+                }
+                let mut stream = reader.into_inner();
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(&body);
+            });
+        }
+    });
+    (port, served)
+}
+
+#[test]
+fn encrypted_passwords_open_a_proxy_and_a_repository() {
+    if is_oracle() {
+        return; // The proxy does not reach the plugins m2e needs.
+    }
+    // Both encrypted by Maven 3.9.16.
+    const MASTER: &str = "{pfaRRt2BRJMH774ODGH6TQXsX8zaCeR3vJUz9n2O11s=}";
+    const PASSWORD: &str = "{jW6BEqJTnuwHyK4KDPHbOL5hIXRgMJv4jjOIon1CUZM=}";
+    let jar = std::fs::read(fixtures_dir().join("testresources/dependency_0.0.2.201911081538.jar")).unwrap();
+    let (port, served) = repository_proxy(jar, "Basic Z2F0ZTpww6RzcyB3QHJkOjE=", "Basic cmVhZGVyOnDDpHNzIHdAcmQ6MQ==");
+    let mut ws = Workspace::new();
+    let home = ws.dir.parent().unwrap().join("home");
+    std::fs::create_dir_all(home.join(".m2")).unwrap();
+    std::fs::write(home.join(".m2/settings-security.xml"), format!("<settingsSecurity><master>{MASTER}</master></settingsSecurity>")).unwrap();
+    std::fs::write(home.join(".m2/settings.xml"), format!("<settings><proxies><proxy><id>p</id><active>true</active><protocol>http</protocol><host>127.0.0.1</host><port>{port}</port>\
+        <username>gate</username><password>{PASSWORD}</password></proxy></proxies>\
+        <servers><server><id>private</id><username>reader</username><password>{PASSWORD}</password></server></servers></settings>")).unwrap();
+    ws.server_env.push(("HOME".into(), home.display().to_string()));
+    write(&ws, "pom.xml", &pom("app", "<repositories><repository><id>private</id><url>http://repository.invalid/m2</url></repository></repositories>\
+        <dependencies><dependency><groupId>t</groupId><artifactId>lib</artifactId><version>1</version></dependency></dependencies>"));
+    write(&ws, "src/main/java/a/Main.java", "package a;\nclass Main {\n    dependency.libs.Lib lib;\n    Missing missing;\n}\n");
+    ws.add_root(ws.dir.clone());
+    let uri = ws.path_uri("src/main/java/a/Main.java");
+    ws.open(&uri);
+    ws.wait_projects_built();
+    let messages: Vec<Value> = ws.diagnostics(&uri).iter().map(|d| d["message"].clone()).collect();
+    assert_eq!(vec![json!("Missing cannot be resolved to a type")], messages, "served: {:?}", served.lock().unwrap());
+    assert!(served.lock().unwrap().contains(&"t/lib/1/lib-1.jar".to_owned()));
+}

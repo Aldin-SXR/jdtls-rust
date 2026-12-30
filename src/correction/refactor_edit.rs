@@ -105,6 +105,7 @@ pub async fn get_refactor_edit(env: &Env<'_>, params: Value) -> Option<Value> {
             refactor_workspace_edit(env, &ast, vec![CuChange::rewrite(rewrite)], Some(tracked)).await
         }
         "changeSignature" => crate::refactoring::change_signature::get_refactor_edit(env, &ast, &arguments).await,
+        "extractInterface" => crate::refactoring::extract_interface::get_refactor_edit(env, &ast, &arguments).await,
         "introduceParameter" => crate::refactoring::introduce_parameter::get_refactor_edit(env, &ast, ctx.selection_offset, ctx.selection_length).await,
         _ => None,
     }

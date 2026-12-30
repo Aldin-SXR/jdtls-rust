@@ -550,6 +550,29 @@ impl JavaLanguageServer {
         Ok(crate::refactoring::change_signature::get_change_signature_info(&env, params).await)
     }
 
+    pub async fn extended_document_symbol(&self, params: DocumentSymbolParams) -> LspResult<Vec<Value>> {
+        let uri = &params.text_document.uri;
+        if !crate::features::lifecycle::is_java_like(uri) {
+            return Ok(Vec::new());
+        }
+        if uri.scheme() == "file" {
+            self.ensure_default_project_for(uri).await;
+        }
+        let generated = self.config.read().await.setting("java.symbols.includeGeneratedCode")
+            .and_then(Value::as_bool).unwrap_or(false);
+        Ok(crate::features::extended_symbols::extended_document_symbols(&self.dispatcher, uri, generated).await)
+    }
+
+    pub async fn check_extract_interface_status(&self, params: CodeActionParams) -> LspResult<Option<Value>> {
+        let format = self.format_env().await;
+        let env = crate::correction::edit::Env {
+            dispatcher: &self.dispatcher,
+            format: &format,
+            lifecycle: &self.lifecycle,
+        };
+        Ok(crate::refactoring::extract_interface::check_status(&env, &params).await)
+    }
+
     pub async fn get_move_destinations(&self, params: Value) -> LspResult<Option<Value>> {
         let format = self.format_env().await;
         let env = crate::correction::edit::Env {

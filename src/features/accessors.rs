@@ -76,6 +76,9 @@ pub(crate) struct Selection {
     /// Name and parameter types of the methods the compiler knows, which
     /// include those Lombok generated.
     pub methods: Vec<(String, Vec<String>)>,
+    /// Fields the compiler sees as final, which include those Lombok's
+    /// `@Value` and `@FieldDefaults` make final.
+    pub final_fields: Vec<String>,
 }
 
 /// SourceAssistProcessor.getSelectionType, falling back to findPrimaryType.
@@ -108,6 +111,7 @@ pub(crate) fn selection(context: &Context, uri: &Url) -> Option<Selection> {
                     declaration: n.id,
                     model: model.clone(),
                     methods: declared_methods(n),
+                    final_fields: final_fields(n),
                 });
             }
         }
@@ -129,6 +133,7 @@ pub(crate) fn selection(context: &Context, uri: &Url) -> Option<Selection> {
         declaration: declaration.id,
         model: primary.clone(),
         methods: declared_methods(declaration),
+        final_fields: final_fields(declaration),
     })
 }
 
@@ -139,6 +144,17 @@ fn declared_methods(declaration: Node<'_>) -> Vec<(String, Vec<String>)> {
     }
     declaration.binding().and_then(|t| t.declared_methods()).unwrap_or_default().into_iter()
         .map(|m| (m.name().to_owned(), m.parameter_types().iter().map(|p| naming::method_type(p.name())).collect()))
+        .collect()
+}
+
+fn final_fields(declaration: Node<'_>) -> Vec<String> {
+    // jdt.ls offers setters for record components, which are always final.
+    if declaration.is(NodeKind::RecordDeclaration) {
+        return Vec::new();
+    }
+    declaration.binding().and_then(|t| t.declared_fields()).unwrap_or_default().into_iter()
+        .filter(|f| f.modifiers() & crate::semantic_ast::modifier::FINAL != 0)
+        .map(|f| f.name().to_owned())
         .collect()
 }
 
@@ -232,7 +248,8 @@ pub(crate) fn unimplemented(
             }
             let generate_getter = !has_getter(selected, f, options);
             let generate_setter =
-                f.flags & flags::FINAL == 0 && !has_setter(selected, f, options, profile);
+                f.flags & flags::FINAL == 0 && !selected.final_fields.contains(&f.name)
+                    && !has_setter(selected, f, options, profile);
             let (generate_getter, generate_setter) = match kind {
                 AccessorKind::GETTER => (generate_getter, false),
                 AccessorKind::SETTER => (false, generate_setter),
