@@ -115,6 +115,11 @@ pub struct Access<'a> {
     /// Guards `getInheritedTypeParamDescription` re-entrancy (upstream caches
     /// an empty buffer before computing it).
     type_param_in_progress: Vec<usize>,
+    /// `JdtLsMarkdownAccessImpl`: the comment is a Markdown (`///`) one.
+    markdown: bool,
+    /// `CoreMarkdownAccessImpl.fBlockDepth`
+    block_depth: i32,
+    trim_after_code_or_literal: bool,
 }
 
 fn is_java_whitespace(c: char) -> bool {
@@ -171,6 +176,46 @@ impl<'a> Access<'a> {
             pre_counter: 0,
             in_pre_code_counter: -1,
             type_param_in_progress: Vec::new(),
+            markdown: el.doc.raw.starts_with("///"),
+            block_depth: 0,
+            trim_after_code_or_literal: false,
+        }
+    }
+
+    /// `removeDocLineIntros`
+    fn line_intros(&self, text: &str) -> String {
+        if self.markdown {
+            super::markdown_comment::remove_slash_intros(text)
+        } else {
+            remove_doc_line_intros(text)
+        }
+    }
+
+    // The block tag markup: jdt.ls renders nested lists for classic comments,
+    // Markdown comments keep the definition lists of `CoreJavadocAccessImpl`.
+
+    fn entry_start(&self) -> &'static str {
+        if self.markdown { "<dd>" } else { "<li>" }
+    }
+
+    fn entry_end(&self) -> &'static str {
+        if self.markdown { "</dd>" } else { "</li>" }
+    }
+
+    /// Opens the entries of a titled section (classic comments only).
+    fn open_entries(&mut self) {
+        if !self.markdown {
+            self.buf.push_str("<ul>");
+        }
+    }
+
+    /// Closes the entries, and the section itself unless `keep_section`.
+    fn close_entries(&mut self, close_section: bool) {
+        if !self.markdown {
+            self.buf.push_str("</ul>");
+            if close_section {
+                self.buf.push_str("</li>");
+            }
         }
     }
 
@@ -215,7 +260,12 @@ impl<'a> Access<'a> {
         self.buf.clear();
         self.literal_content = 0;
         self.element_to_html();
-        std::mem::take(&mut self.buf)
+        let html = std::mem::take(&mut self.buf);
+        if self.markdown {
+            super::markdown_comment::render(&html, false)
+        } else {
+            html
+        }
     }
 
     fn element_to_html(&mut self) {
@@ -361,7 +411,12 @@ impl<'a> Access<'a> {
             || (!self.buf.is_empty() && (!parameter_descriptions.is_empty() || !exception_descriptions.is_empty()))
         {
             self.handle_super_method_references();
-            self.buf.push_str("<ul>");
+            if self.markdown {
+                self.block_depth += 1;
+                self.buf.push_str("\n<dl>");
+            } else {
+                self.buf.push_str("<ul>");
+            }
             self.handle_parameter_tags(&type_parameters, &type_parameter_names, &type_parameter_descriptions, true);
             self.handle_parameter_tags(&parameters, &parameter_names, &parameter_descriptions, false);
             self.handle_return_tag(return_tag, return_description.as_deref());
@@ -379,7 +434,12 @@ impl<'a> Access<'a> {
                 self.handle_block_tags_hidden();
             }
             self.handle_block_tags_rest(&rest);
-            self.buf.push_str("</ul>");
+            if self.markdown {
+                self.block_depth -= 1;
+                self.buf.push_str("</dl>");
+            } else {
+                self.buf.push_str("</ul>");
+            }
         } else if !self.buf.is_empty() {
             self.handle_super_method_references();
         }
@@ -411,9 +471,9 @@ impl<'a> Access<'a> {
     }
 
     fn handle_block_tags_hidden(&mut self) {
-        let s = self.buf.replace("<ul>", "<dl hidden>");
+        let s = self.buf.replace(if self.markdown { "\n<dl>" } else { "<ul>" }, "<dl hidden>");
         let s = s.replace(BLOCK_TAG_TITLE_START, "<dt hidden>");
-        let s = s.replace("<li>", "<dd hidden>");
+        let s = s.replace(self.entry_start(), "<dd hidden>");
         let s = s.replace(PARAM_NAME_START, "<b hidden>");
         self.buf = s;
     }
@@ -624,6 +684,17 @@ impl<'a> Access<'a> {
     // ─── content ─────────────────────────────────────────────────────────────
 
     fn handle_content_elements(&mut self, nodes: &[usize], skip_leading_whitespace: bool, tag_element: Option<usize>) {
+        let start = self.buf.len();
+        self.content_elements(nodes, skip_leading_whitespace, tag_element);
+        if self.markdown && self.block_depth > 0 {
+            // inside an HTML block the Markdown content must be rendered now
+            let start = start.min(self.buf.len());
+            let rendered = super::markdown_comment::render(&self.buf[start..], true);
+            self.buf.replace_range(start.., &rendered);
+        }
+    }
+
+    fn content_elements(&mut self, nodes: &[usize], skip_leading_whitespace: bool, tag_element: Option<usize>) {
         let mut previous: Option<usize> = None;
         for &child in nodes {
             let c = self.node(child);
@@ -634,7 +705,7 @@ impl<'a> Access<'a> {
                 if previous_end > child_start {
                     // should never happen (logged upstream)
                 } else if previous_end != child_start {
-                    let text = remove_doc_line_intros(&self.src.substring(previous_end, child_start));
+                    let text = self.line_intros(&self.src.substring(previous_end, child_start));
                     self.buf.push_str(&text);
                 }
             } else if let Some(te) = tag_element {
@@ -642,7 +713,7 @@ impl<'a> Access<'a> {
                     let t = self.node(te);
                     let child_start = c.s;
                     let previous_end = t.s + t.tag_name().map(|n| n.encode_utf16().count()).unwrap_or(0) as i64 + 1;
-                    let text = remove_doc_line_intros(&self.src.substring(previous_end, child_start));
+                    let text = self.line_intros(&self.src.substring(previous_end, child_start));
                     self.buf.push_str(&text);
                 }
             }
@@ -653,7 +724,7 @@ impl<'a> Access<'a> {
                 self.handle_inline_tag_element(child);
             } else {
                 let text = self.src.substring(c.s, c.end());
-                self.buf.push_str(&remove_doc_line_intros(&text));
+                self.buf.push_str(&self.line_intros(&text));
             }
         }
     }
@@ -673,7 +744,21 @@ impl<'a> Access<'a> {
                 text = path_handler::validated_html_src_attribute(&text, dir.as_deref());
             }
         }
-        if skip_leading_whitespace {
+        let in_code_or_literal =
+            tag_element.is_some_and(|t| matches!(self.node(t).tag_name(), Some(TAG_CODE) | Some(TAG_LITERAL)));
+        if self.markdown && in_code_or_literal {
+            text = text.trim_matches(is_java_whitespace).to_owned();
+        } else if self.markdown && self.trim_after_code_or_literal {
+            text = text.trim_start_matches(is_java_whitespace).to_owned();
+            let kept = self.buf.trim_end_matches(is_java_whitespace).len();
+            if self.buf[kept..].matches('\n').count() <= 1 {
+                self.buf.truncate(kept);
+                if !text.is_empty() && !self.buf.is_empty() {
+                    self.buf.push(' ');
+                }
+            }
+            self.trim_after_code_or_literal = false;
+        } else if skip_leading_whitespace {
             if let Some(c) = text.chars().next() {
                 if is_java_whitespace(c) {
                     text = text[c.len_utf8()..].to_owned();
@@ -723,8 +808,19 @@ impl<'a> Access<'a> {
         }
     }
 
-    /// jdt.ls `handleInlineTagElement`
     fn handle_inline_tag_element(&mut self, id: usize) {
+        self.inline_tag_element(id);
+        self.trim_after_code_or_literal =
+            self.markdown && matches!(self.node(id).tag_name(), Some(TAG_CODE) | Some(TAG_LITERAL));
+    }
+
+    /// Whether a node follows `id` in its parent (`getNextSiblingElement`).
+    fn has_next_sibling(&self, id: usize) -> bool {
+        self.node(id).p.is_some_and(|p| self.node(p).fragments.last() != Some(&id))
+    }
+
+    /// `CoreJavadocAccessImpl.handleInlineTagElement` with the jdt.ls overrides
+    fn inline_tag_element(&mut self, id: usize) {
         let node = self.node(id);
         let name = node.tag_name().unwrap_or("");
         if name == TAG_VALUE && self.handle_value_tag(id) {
@@ -768,18 +864,26 @@ impl<'a> Access<'a> {
             // handled
         } else {
             let text = self.src.substring(node.s, node.end());
-            self.buf.push_str(&remove_doc_line_intros(&text));
+            self.buf.push_str(&self.line_intros(&text));
         }
         if is_return {
             self.buf.push_str(RETURNS_POST);
         }
         if is_code {
+            // multi-line `<pre>{@code ...}</pre>` workaround
+            if self.pre_counter > 0 && self.has_next_sibling(id) {
+                self.buf.push_str("\n ");
+            }
             self.buf.push_str("</code>");
         }
         if is_snippet {
             self.buf.push_str("</code></pre>");
         }
         if is_literal || is_code || is_summary || is_index {
+            self.literal_content -= 1;
+        }
+        if is_index && self.markdown {
+            // jdt.ls decrements once more than jdt.core.manipulation expects
             self.literal_content -= 1;
         }
     }
@@ -903,23 +1007,22 @@ impl<'a> Access<'a> {
             return;
         }
         self.handle_block_tag_title(title);
-        self.buf.push_str("<ul>");
+        self.open_entries();
         for &tag in tags {
             self.handle_single_tag(tag);
         }
-        self.buf.push_str("</ul>");
-        self.buf.push_str("</li>");
+        self.close_entries(true);
     }
 
     fn handle_single_tag(&mut self, tag: usize) {
-        self.buf.push_str("<li>");
+        self.buf.push_str(self.entry_start());
         let fr = self.node(tag).fragments.clone();
         if self.node(tag).tag_name() == Some(TAG_SEE) {
             self.handle_link(&fr);
         } else {
             self.handle_content_elements(&fr, false, None);
         }
-        self.buf.push_str("</li>");
+        self.buf.push_str(self.entry_end());
     }
 
     fn handle_return_tag(&mut self, tag: Option<usize>, description: Option<&str>) {
@@ -928,14 +1031,20 @@ impl<'a> Access<'a> {
         }
         self.handle_block_tag_title(RETURNS_SECTION);
         // jdt.ls handleReturnTagBody
-        let Some(tag) = tag else { return };
-        self.buf.push_str("<ul>");
-        self.buf.push_str("<li>");
+        let Some(tag) = tag else {
+            if self.markdown {
+                self.buf.push_str(self.entry_start());
+                self.buf.push_str(description.unwrap_or_default());
+                self.buf.push_str(self.entry_end());
+            }
+            return;
+        };
+        self.open_entries();
+        self.buf.push_str(self.entry_start());
         let fr = self.node(tag).fragments.clone();
         self.handle_content_elements(&fr, false, None);
-        self.buf.push_str("</li>");
-        self.buf.push_str("</ul>");
-        self.buf.push_str("</li>");
+        self.buf.push_str(self.entry_end());
+        self.close_entries(true);
     }
 
     fn handle_block_tags_rest(&mut self, tags: &[usize]) {
@@ -944,20 +1053,20 @@ impl<'a> Access<'a> {
             self.handle_block_tag_title(&name);
             // jdt.ls handleBlockTagBody
             let fr = self.node(tag).fragments.clone();
-            if !fr.is_empty() {
-                self.buf.push_str("<ul>");
-                self.buf.push_str("<li>");
+            if self.markdown || !fr.is_empty() {
+                self.open_entries();
+                self.buf.push_str(self.entry_start());
                 self.handle_content_elements(&fr, false, None);
-                self.buf.push_str("</li>");
-                self.buf.push_str("</ul>");
+                self.buf.push_str(self.entry_end());
+                self.close_entries(false);
             }
         }
     }
 
     fn handle_block_tag_title(&mut self, title: &str) {
-        self.buf.push_str("<li><b>");
+        self.buf.push_str(if self.markdown { BLOCK_TAG_TITLE_START } else { "<li><b>" });
         self.buf.push_str(title);
-        self.buf.push_str("</b>");
+        self.buf.push_str(if self.markdown { BLOCK_TAG_TITLE_END } else { "</b>" });
     }
 
     fn handle_exception_tags(&mut self, tags: &[usize], names: &[Option<String>], descriptions: &[Option<String>]) {
@@ -969,23 +1078,22 @@ impl<'a> Access<'a> {
         if tags.is_empty() && names.is_empty() {
             return;
         }
-        self.buf.push_str("<ul>");
+        self.open_entries();
         for &tag in tags {
-            self.buf.push_str("<li>");
+            self.buf.push_str(self.entry_start());
             self.handle_throws_tag(tag);
-            self.buf.push_str("</li>");
+            self.buf.push_str(self.entry_end());
         }
         for (i, d) in descriptions.iter().enumerate() {
             if let Some(name) = &names[i] {
                 self.handle_single_exception(name, d.as_deref());
             }
         }
-        self.buf.push_str("</ul>");
-        self.buf.push_str("</li>");
+        self.close_entries(true);
     }
 
     fn handle_single_exception(&mut self, name: &str, description: Option<&str>) {
-        self.buf.push_str("<li>");
+        self.buf.push_str(self.entry_start());
         // handleLink(newSimpleName(name))
         let uri = self.el.ctx.exception_links.get(name).map(|l| (self.env.link)(l)).unwrap_or_default();
         self.buf.push_str(&format!("<a href='{uri}'>{name}</a>"));
@@ -993,7 +1101,7 @@ impl<'a> Access<'a> {
             self.buf.push_str(CONCAT_STRING);
             self.buf.push_str(d);
         }
-        self.buf.push_str("</li>");
+        self.buf.push_str(self.entry_end());
     }
 
     fn handle_throws_tag(&mut self, tag: usize) {
@@ -1013,18 +1121,18 @@ impl<'a> Access<'a> {
         }
         self.handle_block_tag_title(if type_params { TYPE_PARAMETERS_SECTION } else { PARAMETERS_SECTION });
         if !tags.is_empty() {
-            self.buf.push_str("<ul>");
+            self.open_entries();
             for &tag in tags {
-                self.buf.push_str("<li>");
+                self.buf.push_str(self.entry_start());
                 self.handle_param_tag(tag);
-                self.buf.push_str("</li>");
+                self.buf.push_str(self.entry_end());
             }
-            self.buf.push_str("</ul>");
+            self.close_entries(false);
         }
         for (i, d) in descriptions.iter().enumerate() {
             if let Some(name) = &names[i] {
-                self.buf.push_str("<ul>");
-                self.buf.push_str("<li>");
+                self.open_entries();
+                self.buf.push_str(self.entry_start());
                 self.buf.push_str(PARAM_NAME_START);
                 if type_params {
                     self.buf.push_str("&lt;");
@@ -1037,8 +1145,8 @@ impl<'a> Access<'a> {
                 if let Some(d) = d {
                     self.buf.push_str(d);
                 }
-                self.buf.push_str("</li>");
-                self.buf.push_str("</ul>");
+                self.buf.push_str(self.entry_end());
+                self.close_entries(false);
             }
         }
     }
@@ -1096,7 +1204,13 @@ impl<'a> Access<'a> {
                     Some(sid) if !sid.trim().is_empty() => self.buf.push_str(&format!("<code id={sid}>")),
                     _ => self.buf.push_str("<code>"),
                 }
+                if self.markdown {
+                    self.buf.push_str("<dd>");
+                }
                 SnippetEvaluator::new(self.el.doc).add_tag_element_string(id, &mut self.buf);
+                if self.markdown {
+                    self.buf.push_str("</dd>");
+                }
             }
         } else {
             self.buf.push_str("<pre><code>\n");
@@ -1121,8 +1235,19 @@ impl<'a> Access<'a> {
         if fragments.is_empty() {
             return;
         }
+        // Markdown puts the optional label before the reference
+        let swapped = [fragments[fragments.len() - 1], fragments[0]];
+        let fragments = if self.markdown
+            && fragments.len() == 2
+            && self.node(fragments[0]).is_text()
+            && !self.node(fragments[1]).is_text()
+        {
+            &swapped[..]
+        } else {
+            fragments
+        };
         let first = self.node(fragments[0]);
-        if first.is_text() && first.text().contains("##") {
+        if !self.markdown && first.is_text() && first.text().contains("##") {
             let interesting = replace_first_anchor(first.text());
             self.handle_text(&interesting);
             return;
@@ -1153,7 +1278,11 @@ impl<'a> Access<'a> {
             self.handle_content_elements(fragments, false, None);
             return;
         };
-        let uri = first.link.as_ref().map(|l| (self.env.link)(l)).unwrap_or_default();
+        let uri = if ref_type_name.starts_with("http://") || ref_type_name.starts_with("https://") {
+            ref_type_name.clone()
+        } else {
+            first.link.as_ref().map(|l| (self.env.link)(l)).unwrap_or_default()
+        };
         self.buf.push_str("<a href='");
         self.buf.push_str(&uri);
         self.buf.push_str("'>");

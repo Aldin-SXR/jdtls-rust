@@ -509,6 +509,7 @@ pub async fn completion(env: &Env, uri: &Url, position: Position, trigger_char: 
         collapsed: HashMap::new(),
         completion_kinds: Default::default(),
         is_complete: true,
+        annotation_value: false,
     };
     for p in result.proposals.clone() {
         collector.accept(p);
@@ -526,6 +527,8 @@ pub async fn completion(env: &Env, uri: &Url, position: Position, trigger_char: 
     }
     let kept = collector.sorted_limited(uri.as_str());
     let is_complete = collector.is_complete;
+    let boolean_annotation_value = collector.annotation_value && context.completes_single_name()
+        && context.annotation_attribute_signature.as_deref() == Some("Z");
     let collapsed = collector.collapsed.clone();
     let completion_kinds: Vec<i32> = result.completion_kinds.clone();
 
@@ -582,6 +585,23 @@ pub async fn completion(env: &Env, uri: &Url, position: Position, trigger_char: 
             items.push(item);
         }
     }
+    if boolean_annotation_value {
+        // `injectBooleanLiterals`: the engine doesn't propose them here.
+        let has = |items: &[Item], label: &str| items.iter().any(|item| item.label == label);
+        let literal = |label: &str, sort: &str| Item {
+            label: label.to_owned(),
+            kind: Some(super::item::item_kind::KEYWORD),
+            insert_text: Some(label.to_owned()),
+            sort_text: Some(sort.to_owned()),
+            ..Default::default()
+        };
+        if !has(&items, "false") {
+            items.insert(usize::from(!items.is_empty() && has(&items, "true")), literal("false", "00001"));
+        }
+        if !has(&items, "true") {
+            items.insert(0, literal("true", "00000"));
+        }
+    }
     // see https://github.com/eclipse/eclipse.jdt.ls/issues/2669
     if let Some(er) = &defaults.edit_range {
         let r = match er {
@@ -621,8 +641,11 @@ pub async fn completion(env: &Env, uri: &Url, position: Position, trigger_char: 
             None
         };
         let snippet_id = next_id();
+        // `COMPILER_COMPLIANCE` as a number (0 when it is not one).
+        let source_level = unit.options.get("org.eclipse.jdt.core.compiler.compliance").unwrap_or(&unit.source_level)
+            .parse::<f32>().map_or(0, |level| level as i32);
         let (snippet_items, snippet_props) =
-            super::snippets::generic_snippets(&unit.doc, &context, &client, &defaults, prefs.lazy_resolve_text_edit, snippet_id, scope.as_ref());
+            super::snippets::generic_snippets(&unit.doc, &context, &client, &defaults, prefs.lazy_resolve_text_edit, snippet_id, scope.as_ref(), source_level);
         store(Response {
             id: snippet_id,
             uri: uri.to_string(),
@@ -875,7 +898,7 @@ mod signature_help_handler_test {
         let client = Client::load();
         let completion_context = result.context.unwrap_or_default();
         let filter = TypeFilter::default();
-        let mut collector = Collector { prefs: &prefs, client: &client, context: &completion_context, filter: &filter,
+        let mut collector = Collector { prefs: &prefs, client: &client, context: &completion_context, filter: &filter, annotation_value: false,
             package_name: "test1", proposals: Vec::new(), collapsed: HashMap::new(), completion_kinds: Default::default(), is_complete: true };
         for proposal in result.proposals { collector.accept(proposal); }
         let selected = collector.proposals.first().expect("raw completion proposal").clone();

@@ -5,9 +5,9 @@ and the upstream test suite (`eclipse.jdt.ls/org.eclipse.jdt.ls.tests`) is repli
 exactly: same fixtures, same inputs, same expected outputs.
 
 The upstream sources are checked out (gitignored) at `eclipse.jdt.ls/` in the main
-checkout (check out the `v1.58.0` tag). The jdt.core.manipulation sources, where most
+checkout (check out the `v1.64.0` tag). The jdt.core.manipulation sources, where most
 quick-fix, assist and refactoring processors live, can be checked out from
-`eclipse-jdt/eclipse.jdt.ui` into `.oracle/src/jdt.ui` (use the commit just before 2026-04-10). Read the upstream
+`eclipse-jdt/eclipse.jdt.ui` into `.oracle/src/jdt.ui` (use the commit just before 2026-12-04). Read the upstream
 handler and its test before you implement anything.
 
 ## Architecture rules
@@ -39,10 +39,10 @@ handler and its test before you implement anything.
 Get exact text, wording and behaviour from the real Java server and replicate it
 byte for byte. Don't guess messages, labels, titles, sort order or edit shapes.
 
-* The reference server is jdt.ls 1.58.0, the same version as the `eclipse.jdt.ls/`
+* The reference server is jdt.ls 1.64.0, the same version as the `eclipse.jdt.ls/`
   checkout. It's unpacked at
-  `.oracle/jdtls-1.58.0` (gitignored), from
-  `https://download.eclipse.org/jdtls/milestones/1.58.0/jdt-language-server-1.58.0-202604151538.tar.gz`.
+  `.oracle/jdtls-1.64.0` (gitignored), from
+  `https://download.eclipse.org/jdtls/milestones/1.64.0/jdt-language-server-1.64.0-202612071418.tar.gz`.
   `scripts/oracle-jdtls.sh <data-dir>` launches it over stdio.
 * `JDTLS_ORACLE=1 cargo test --test <file>` runs any harness-based test against the
   real jdt.ls instead of ours. Use it to:
@@ -50,11 +50,11 @@ byte for byte. Don't guess messages, labels, titles, sort order or edit shapes.
   * capture the exact responses. Write a scratch test that prints the oracle's result,
     then replicate it.
   In a worktree, the script resolves `.oracle/` relative to the repo. Set
-  `JDTLS_ORACLE_HOME=<main checkout>/.oracle/jdtls-1.58.0`
+  `JDTLS_ORACLE_HOME=<main checkout>/.oracle/jdtls-1.64.0`
   if it isn't there.
 * The message strings in JDT, LTK and jdt.ls (refactoring errors, quick-fix labels)
   live in `*.properties` files inside the oracle's plugin jars, for example
-  `unzip -p .oracle/jdtls-1.58.0/plugins/org.eclipse.jdt.core.manipulation_*.jar '*RefactoringCoreMessages.properties'`.
+  `unzip -p .oracle/jdtls-1.64.0/plugins/org.eclipse.jdt.core.manipulation_*.jar '*RefactoringCoreMessages.properties'`.
   Copy them verbatim.
 
 * Delegate commands (`workspace/executeCommand`): jdt.ls reads most arguments with

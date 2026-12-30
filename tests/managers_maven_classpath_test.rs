@@ -16,7 +16,7 @@ fn count_errors(problems: &[serde_json::Value]) -> usize {
 fn test_main() {
     let mut ws = workspace();
     import_maven_project(&mut ws, "classpathtest");
-    let uri = ws.class_uri("classpathtest", "main.App");
+    let uri = ws.class_uri("test-classpathtest", "main.App");
     let source = std::fs::read_to_string(url::Url::parse(&uri).unwrap().to_file_path().unwrap()).unwrap();
     ws.open_with(&uri, &source);
     let problems = ws.diagnostics(&uri);
@@ -27,7 +27,7 @@ fn test_main() {
 fn test_test() {
     let mut ws = workspace();
     import_maven_project(&mut ws, "classpathtest");
-    let uri = ws.class_uri("classpathtest", "test.AppTest");
+    let uri = ws.class_uri("test-classpathtest", "test.AppTest");
     let source = std::fs::read_to_string(url::Url::parse(&uri).unwrap().to_file_path().unwrap()).unwrap();
     ws.open_with(&uri, &source);
     let problems = ws.diagnostics(&uri);
@@ -38,7 +38,7 @@ fn test_test() {
 fn typemismatch_test() {
     let mut ws = workspace();
     import_maven_project(&mut ws, "typemismatch");
-    let uri = ws.class_uri("typemismatch", "test.Test");
+    let uri = ws.class_uri("org.sample-typemismatch", "test.Test");
     let mut source = std::fs::read_to_string(url::Url::parse(&uri).unwrap().to_file_path().unwrap()).unwrap();
     ws.open_with(&uri, &source);
     let problems = ws.diagnostics(&uri);

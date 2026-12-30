@@ -117,7 +117,7 @@ fn test_multiple_projects() {
     let projects = collected_projects("multimodule");
     assert_eq!(projects.len(), 4);
     for p in &projects {
-        if "module3" == p {
+        if "foo.bar-module3" == p {
             panic!("module3 exists");
         }
     }
@@ -201,7 +201,7 @@ fn test_download_sources() {
     import_maven_project(&mut ws, "salut");
     ws.wait_for_background_jobs();
     assert!(!file.exists());
-    let uri = ws.class_file_uri("salut", "org.apache.commons.lang3.StringUtils");
+    let uri = ws.class_file_uri("foo.bar-salut", "org.apache.commons.lang3.StringUtils");
     let source = class_file_source(&mut ws, &uri);
     assert!(
         source.is_some(),
@@ -222,7 +222,7 @@ fn test_download_sources_when_sha1_search_fails() {
     ws.wait_for_background_jobs();
     assert!(!sources.exists());
     let uri = ws
-        .try_class_file_uri("spring", "org.springframework.util.StringUtils")
+        .try_class_file_uri("foo.bar-spring", "org.springframework.util.StringUtils")
         .expect("Couldn't find type org.springframework.util.StringUtils");
     let source = class_file_source(&mut ws, &uri)
         .expect("Couldn't find source for org.springframework.util.StringUtils");
@@ -239,7 +239,7 @@ fn test_update_snapshots() {
     let project = import_maven_project(&mut ws, "salut3");
     ws.wait_for_background_jobs();
     assert!(ws
-        .try_class_file_uri("salut3", "org.apache.commons.lang3.StringUtils")
+        .try_class_file_uri("foo.bar-salut3", "org.apache.commons.lang3.StringUtils")
         .is_none());
     ws.update_settings(json!({ "java": {
         "maven": { "downloadSources": true, "updateSnapshots": false },
@@ -261,7 +261,7 @@ fn test_update_snapshots() {
     ws.files_changed(&[(&pom, 2)]);
     ws.wait_for_background_jobs();
     assert!(ws
-        .try_class_file_uri("salut3", "org.apache.commons.lang3.StringUtils")
+        .try_class_file_uri("foo.bar-salut3", "org.apache.commons.lang3.StringUtils")
         .is_some());
 }
 
@@ -273,6 +273,6 @@ fn test_batch_import() {
     ws.wait_for_background_jobs();
     ws.assert_is_maven_project(&project);
     assert_eq!(ws.all_projects(true).len(), 13);
-    let child = ws.project_root("batchchild");
+    let child = ws.project_root("foo.bar-batchchild");
     ws.assert_is_maven_project(&child);
 }

@@ -125,9 +125,9 @@ fn test_preview_features16() {
 
 #[test]
 fn test_preview_features_disabled_by_default() {
-    let name = "java26";
+    let name = "java27";
     let mut ws = workspace();
-    ws.use_default_runtime("26");
+    ws.use_default_runtime("27");
     ws.import_projects(&[&format!("eclipse/{name}")]);
     let project = ws.dir.join("eclipse").join(name);
     ws.assert_is_java_project(&project);

@@ -28,6 +28,10 @@ pub enum TokenType {
     Modifier,
     Keyword,
     Annotation,
+    Comment,
+    String,
+    Number,
+    Operator,
     AnnotationMember,
     Record,
     RecordComponent,
@@ -47,7 +51,11 @@ pub const TOKEN_TYPES: &[&str] = &[
     "parameter",
     "modifier",
     "keyword",
-    "annotation",
+    "decorator",
+    "comment",
+    "string",
+    "number",
+    "operator",
     "annotationMember",
     "record",
     "recordComponent",
@@ -142,6 +150,28 @@ struct Binding {
     deprecated: bool,
     flags: i64,
     declaring_class: Option<usize>,
+}
+
+impl TokenType {
+    /// The types the bridge assigns to code inside a text block.
+    fn from_name(name: &str) -> Option<TokenType> {
+        Some(match name {
+            "modifier" => TokenType::Modifier,
+            "keyword" => TokenType::Keyword,
+            "string" => TokenType::String,
+            "comment" => TokenType::Comment,
+            "decorator" => TokenType::Annotation,
+            "class" => TokenType::Class,
+            "method" => TokenType::Method,
+            "parameter" => TokenType::Parameter,
+            "variable" => TokenType::Variable,
+            "number" => TokenType::Number,
+            "typeParameter" => TokenType::TypeParameter,
+            "property" => TokenType::Property,
+            "enum" => TokenType::Enum,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -448,6 +478,12 @@ impl Visitor<'_> {
                 }
                 false
             }
+            "TextBlockToken" => {
+                if let Some(t) = n.tag_name.as_deref().and_then(TokenType::from_name) {
+                    self.tokens.push((n.start, n.length, t, 0));
+                }
+                false
+            }
             "Javadoc" => {
                 self.static_modifiers |= modifier::DOCUMENTATION;
                 true
@@ -603,6 +639,10 @@ impl Visitor<'_> {
             }
             let offset = self.text.utf16(t.start);
             let length = self.text.utf16(t.end) - offset;
+            // already covered, e.g. the `extends` of a type parameter's bound
+            if self.tokens.last().is_some_and(|(o, l, ..)| offset < o + l) {
+                continue;
+            }
             match t.text(self.text.src) {
                 "class" | "interface" => {
                     self.add(offset, length, TokenType::Modifier, 0);

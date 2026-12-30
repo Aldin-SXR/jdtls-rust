@@ -181,9 +181,27 @@ fn inner_loop(
         kinds.push(TypeKind::Annotation);
     }
     for k in kinds {
-        if let Some(p) = new_cu_proposal(ctx, node, k, dir, pack, rel + 3) {
+        let components = if k == TypeKind::Record { record_components(node) } else { Vec::new() };
+        if let Some(p) = new_cu_proposal(ctx, node, k, dir, pack, rel + 3, &components) {
             proposals.push(p);
         }
+    }
+}
+
+/// The arguments of the instance creation that refers to the new record.
+fn record_components(node: Node<'_>) -> Vec<Node<'_>> {
+    let parent = node.parent().map(|p| if p.is(NodeKind::SimpleType) { p.parent().unwrap_or(p) } else { p });
+    match parent {
+        Some(p) if p.is(NodeKind::VariableDeclarationStatement) => p
+            .list("fragments")
+            .iter()
+            .filter_map(|f| f.child("initializer"))
+            .filter(|i| i.is(NodeKind::ClassInstanceCreation))
+            .last()
+            .map(|c| c.list("arguments"))
+            .unwrap_or_default(),
+        Some(p) if p.is(NodeKind::ClassInstanceCreation) => p.list("arguments"),
+        _ => Vec::new(),
     }
 }
 
@@ -206,7 +224,7 @@ fn type_name_with_parameters(kind: TypeKind, node: Node<'_>) -> String {
 
 /// `NewCUProposal` for a type in a source package (`createChange` with a
 /// `CreateFileChange` and the new unit's content).
-fn new_cu_proposal(ctx: &Context, node: Node<'_>, kind: TypeKind, dir: &Path, pack: &str, relevance: i32) -> Option<Proposal> {
+fn new_cu_proposal(ctx: &Context, node: Node<'_>, kind: TypeKind, dir: &Path, pack: &str, relevance: i32, components: &[Node<'_>]) -> Option<Proposal> {
     let type_name = type_name_with_parameters(kind, node);
     // setDisplayName: the qualifier written in the reference.
     let container = if node.is(NodeKind::QualifiedName) { node.child("qualifier").map(full_name).unwrap_or_default() } else { String::new() };
@@ -226,7 +244,7 @@ fn new_cu_proposal(ctx: &Context, node: Node<'_>, kind: TypeKind, dir: &Path, pa
     let path = dir.join(format!("{simple}.java"));
     let uri = Url::from_file_path(&path).ok()?;
     let d = "\n";
-    let stub = type_stub(ctx, kind, &type_name, d);
+    let stub = type_stub(ctx, kind, &type_name, components, d);
     let content = cu_content(pack, &simple, &stub, d);
     // `constructNewCUChange`: a permitted class/record/enum is created with its unimplemented methods.
     let change = if is_permitted(ctx, &type_name) && kind != TypeKind::Interface {
@@ -309,7 +327,7 @@ impl NewUnitWithUnimplementedMethods {
 }
 
 /// `NewCUProposal.constructTypeStub(parentCU, name, AccPublic, lineDelimiter)`.
-fn type_stub(ctx: &Context, kind: TypeKind, name: &str, d: &str) -> String {
+fn type_stub(ctx: &Context, kind: TypeKind, name: &str, components: &[Node<'_>], d: &str) -> String {
     let mut buf = String::from("public ");
     // fCompilationUnit.findPrimaryType()
     let unit_name = ctx.ast.uri.rsplit('/').next().unwrap_or("").trim_end_matches(".java").to_owned();
@@ -330,7 +348,15 @@ fn type_stub(ctx: &Context, kind: TypeKind, name: &str, d: &str) -> String {
     buf.push_str(typ);
     buf.push_str(name);
     if kind == TypeKind::Record {
-        buf.push_str("()");
+        let components: Vec<String> = components
+            .iter()
+            .enumerate()
+            .map(|(i, argument)| {
+                let typ = argument.type_binding().filter(|t| !t.is_recovered());
+                format!("{} arg{}", typ.map_or("Object", |t| t.name()), i + 1)
+            })
+            .collect();
+        buf.push_str(&format!("({})", components.join(", ")));
     }
     if is_permitted {
         buf.push(' ');
@@ -350,10 +376,10 @@ fn type_stub(ctx: &Context, kind: TypeKind, name: &str, d: &str) -> String {
 /// / `typeComment`), evaluated for the new unit; empty `${tags}` lines are
 /// dropped (`StubUtility.getTypeComment`).
 fn code_template(key: &str, pack: &str, type_name: &str) -> String {
-    let Some(serde_json::Value::Array(lines)) = crate::features::preferences::get(key) else { return String::new() };
+    let lines = crate::features::preferences::comment_template_lines(key);
     let file_name = format!("{type_name}.java");
     let mut evaluated = Vec::new();
-    for line in lines.iter().filter_map(serde_json::Value::as_str) {
+    for line in lines.iter().map(String::as_str) {
         if line.contains("${tags}") && line.replace("${tags}", "").trim().trim_matches('*').trim().is_empty() {
             continue;
         }

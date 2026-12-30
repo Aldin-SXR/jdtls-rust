@@ -1194,3 +1194,335 @@ fn test_duplicate_method() {
     let e1 = Expected::new("Rename method 'foo'", &after);
     t.assert_code_action_exists_expected(&cu, &e1);
 }
+
+#[test]
+fn test_missing_hash_code1() {
+    let (mut t, root) = setup();
+    // `fJProject1.setOptions(JavaCore.getOptions())`: the default is tabs.
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.formatter.tabulation.char", "tab");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingHashCodeMethod", "error");
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "public class E {\n",
+        "\tString x;\n",
+        "\n",
+        "\tpublic boolean equals(Object obj) {\n",
+        "    \treturn super.equals(obj);\n",
+        "\t}\n",
+        "\n",
+        "\tpublic void foo(Integer a) {\n",
+        "\t\tSystem.out.println(a);\n",
+        "\t}\n",
+        "}\n",
+    ));
+    let e2 = Expected::new("Override hashCode()", concat!(
+        "package test1;\n",
+        "public class E {\n",
+        "\tString x;\n",
+        "\n",
+        "\tpublic boolean equals(Object obj) {\n",
+        "    \treturn super.equals(obj);\n",
+        "\t}\n",
+        "\n",
+        "\tpublic void foo(Integer a) {\n",
+        "\t\tSystem.out.println(a);\n",
+        "\t}\n",
+        "\n",
+        "\t@Override\n",
+        "\tpublic int hashCode() {\n",
+        "\t\t// TODO Auto-generated method stub\n",
+        "\t\tthrow new UnsupportedOperationException(\"Unimplemented method 'hashCode'\");\n",
+        "\t}\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e2]);
+    t.assert_code_action_not_exists(&cu, "Regenerate hashCode() and equals()");
+}
+
+#[test]
+fn test_missing_hash_code2() {
+    let (mut t, root) = setup();
+    // `fJProject1.setOptions(JavaCore.getOptions())`: the default is tabs.
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.formatter.tabulation.char", "tab");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingHashCodeMethod", "error");
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "public class E {\n",
+        "\tString x;\n",
+        "\tint y;\n",
+        "\n",
+        "\tpublic boolean equals(Object obj) {\n",
+        "\t\tif (obj instanceof E) {\n",
+        "\t\t\treturn ((E)obj).x.equals(this.x);\n",
+        "    \t}\n",
+        "\t}\n",
+        "\n",
+        "\tpublic void foo(Integer a) {\n",
+        "\t\tSystem.out.println(a);\n",
+        "\t}\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Regenerate hashCode() and equals()", concat!(
+        "package test1;\n",
+        "\n",
+        "import java.util.Objects;\n",
+        "\n",
+        "public class E {\n",
+        "\tString x;\n",
+        "\tint y;\n",
+        "\n",
+        "\t/** (non-Javadoc)\n",
+        "\t * @see java.lang.Object#hashCode()\n",
+        "\t */\n",
+        "\t@Override\n",
+        "\tpublic int hashCode() {\n",
+        "\t\treturn Objects.hash(x);\n",
+        "\t}\n",
+        "\n",
+        "\t/** (non-Javadoc)\n",
+        "\t * @see java.lang.Object#equals(java.lang.Object)\n",
+        "\t */\n",
+        "\t@Override\n",
+        "\tpublic boolean equals(Object obj) {\n",
+        "\t\tif (this == obj) {\n",
+        "\t\t\treturn true;\n",
+        "\t\t}\n",
+        "\t\tif (!(obj instanceof E)) {\n",
+        "\t\t\treturn false;\n",
+        "\t\t}\n",
+        "\t\tE other = (E) obj;\n",
+        "\t\treturn Objects.equals(x, other.x);\n",
+        "\t}\n",
+        "\n",
+        "\tpublic void foo(Integer a) {\n",
+        "\t\tSystem.out.println(a);\n",
+        "\t}\n",
+        "}\n",
+    ));
+    let e2 = Expected::new("Override hashCode()", concat!(
+        "package test1;\n",
+        "public class E {\n",
+        "\tString x;\n",
+        "\tint y;\n",
+        "\n",
+        "\tpublic boolean equals(Object obj) {\n",
+        "\t\tif (obj instanceof E) {\n",
+        "\t\t\treturn ((E)obj).x.equals(this.x);\n",
+        "    \t}\n",
+        "\t}\n",
+        "\n",
+        "\tpublic void foo(Integer a) {\n",
+        "\t\tSystem.out.println(a);\n",
+        "\t}\n",
+        "\n",
+        "\t@Override\n",
+        "\tpublic int hashCode() {\n",
+        "\t\t// TODO Auto-generated method stub\n",
+        "\t\tthrow new UnsupportedOperationException(\"Unimplemented method 'hashCode'\");\n",
+        "\t}\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1, e2]);
+}
+
+#[test]
+fn test_missing_hash_code3() {
+    let (mut t, root) = setup();
+    // `fJProject1.setOptions(JavaCore.getOptions())`: the default is tabs.
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.formatter.tabulation.char", "tab");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingHashCodeMethod", "error");
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "public class E {\n",
+        "\tString x;\n",
+        "\tint y;\n",
+        "\n",
+        "\tpublic boolean equals(Object obj) {\n",
+        "\t\tif (obj instanceof E) {\n",
+        "\t\t\treturn ((E)obj).x.equals(this.x) && ((E)obj).y == this.y;\n",
+        "    \t}\n",
+        "\t}\n",
+        "\n",
+        "\tpublic void foo(Integer a) {\n",
+        "\t\tSystem.out.println(a);\n",
+        "\t}\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Regenerate hashCode() and equals()", concat!(
+        "package test1;\n",
+        "\n",
+        "import java.util.Objects;\n",
+        "\n",
+        "public class E {\n",
+        "\tString x;\n",
+        "\tint y;\n",
+        "\n",
+        "\t/** (non-Javadoc)\n",
+        "\t * @see java.lang.Object#hashCode()\n",
+        "\t */\n",
+        "\t@Override\n",
+        "\tpublic int hashCode() {\n",
+        "\t\treturn Objects.hash(x, Integer.valueOf(y));\n",
+        "\t}\n",
+        "\n",
+        "\t/** (non-Javadoc)\n",
+        "\t * @see java.lang.Object#equals(java.lang.Object)\n",
+        "\t */\n",
+        "\t@Override\n",
+        "\tpublic boolean equals(Object obj) {\n",
+        "\t\tif (this == obj) {\n",
+        "\t\t\treturn true;\n",
+        "\t\t}\n",
+        "\t\tif (!(obj instanceof E)) {\n",
+        "\t\t\treturn false;\n",
+        "\t\t}\n",
+        "\t\tE other = (E) obj;\n",
+        "\t\treturn Objects.equals(x, other.x) && y == other.y;\n",
+        "\t}\n",
+        "\n",
+        "\tpublic void foo(Integer a) {\n",
+        "\t\tSystem.out.println(a);\n",
+        "\t}\n",
+        "}\n",
+    ));
+    let e2 = Expected::new("Override hashCode()", concat!(
+        "package test1;\n",
+        "public class E {\n",
+        "\tString x;\n",
+        "\tint y;\n",
+        "\n",
+        "\tpublic boolean equals(Object obj) {\n",
+        "\t\tif (obj instanceof E) {\n",
+        "\t\t\treturn ((E)obj).x.equals(this.x) && ((E)obj).y == this.y;\n",
+        "    \t}\n",
+        "\t}\n",
+        "\n",
+        "\tpublic void foo(Integer a) {\n",
+        "\t\tSystem.out.println(a);\n",
+        "\t}\n",
+        "\n",
+        "\t@Override\n",
+        "\tpublic int hashCode() {\n",
+        "\t\t// TODO Auto-generated method stub\n",
+        "\t\tthrow new UnsupportedOperationException(\"Unimplemented method 'hashCode'\");\n",
+        "\t}\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1, e2]);
+}
+
+#[test]
+fn test_lambda_redeclares1() {
+    let (mut t, root) = setup();
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.localVariableHiding", "error");
+    let cu = t.ws.create_cu(&root, "src", "test1", "E1.java", concat!(
+        "package test1;\n",
+        "import java.util.function.Consumer;\n",
+        "\n",
+        "public class E {\n",
+        "    public void foo() {\n",
+        "        int count = 0;\n",
+        "        Consumer<Integer> consumer = count -> {\n",
+        "            System.out.println(count);\n",
+        "        };\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Rename 'count'", concat!(
+        "package test1;\n",
+        "import java.util.function.Consumer;\n",
+        "\n",
+        "public class E {\n",
+        "    public void foo() {\n",
+        "        int count = 0;\n",
+        "        Consumer<Integer> consumer = count1 -> {\n",
+        "            System.out.println(count1);\n",
+        "        };\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1]);
+}
+
+#[test]
+fn test_lambda_redeclares2() {
+    let (mut t, root) = setup();
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.localVariableHiding", "error");
+    let cu = t.ws.create_cu(&root, "src", "test1", "E1.java", concat!(
+        "package test1;\n",
+        "class HidingExample {\n",
+        "    public void process() {\n",
+        "        int offset = 10;\n",
+        "        Runnable task = () -> {\n",
+        "            int offset = 20;\n",
+        "        };\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Rename 'offset'", concat!(
+        "package test1;\n",
+        "class HidingExample {\n",
+        "    public void process() {\n",
+        "        int offset = 10;\n",
+        "        Runnable task = () -> {\n",
+        "            int offset1 = 20;\n",
+        "        };\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1]);
+}
+
+#[test]
+fn test_uncaught_exception_on_this() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "import java.io.IOException;\n",
+        "public class E {\n",
+        "    public E() {\n",
+        "        this(null);\n",
+        "    }\n",
+        "    public E(Object x) throws IOException {\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add throws declaration", concat!(
+        "package test1;\n",
+        "import java.io.IOException;\n",
+        "public class E {\n",
+        "    public E() throws IOException {\n",
+        "        this(null);\n",
+        "    }\n",
+        "    public E(Object x) throws IOException {\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1]);
+}
+
+#[test]
+fn test_unchecked_conversion_variable_declaration() {
+    let (mut t, root) = setup();
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.uncheckedTypeOperation", "warning");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.rawTypeReference", "warning");
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "import java.util.*;\n",
+        "public class E {\n",
+        "    public void foo() {\n",
+        "        Map<String, String> map = new HashMap();\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add type arguments to 'HashMap'", concat!(
+        "package test1;\n",
+        "import java.util.*;\n",
+        "public class E {\n",
+        "    public void foo() {\n",
+        "        Map<String, String> map = new HashMap<>();\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}

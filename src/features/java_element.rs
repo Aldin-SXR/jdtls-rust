@@ -114,6 +114,12 @@ fn location(e: &Elem, project: &str, name: bool) -> Option<Location> {
         let r = if name { e.name_range.or(e.range) } else { e.range }?;
         return Some(Location { uri, range: r.to_lsp() });
     }
+    if let (Some(root), Some(class_file)) = (&e.archive, &e.class_file) {
+        let package = e.package_name.as_deref().unwrap_or_default();
+        if let Some(source) = crate::features::on_demand_source::source_location(root, package, class_file, true) {
+            return Some(source);
+        }
+    }
     let uri = Url::parse(&class_file_uri(e, project)?).ok()?;
     Some(Location { uri, range: zero_range() })
 }

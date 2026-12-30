@@ -51,7 +51,7 @@ fn get_outgoings(ws: &mut Workspace, item: &Value) -> Value {
 }
 
 fn get_uri_from_jar_project(ws: &Workspace, class_name: &str) -> String {
-    ws.class_uri("salut", class_name)
+    ws.class_uri("foo.bar-salut", class_name)
 }
 
 fn get_uri_from_src_project(ws: &Workspace, class_name: &str) -> String {
@@ -126,13 +126,11 @@ fn test_selection_range() {
     assert_item(&items[0], &format!("someMethod(){DECL_STRING}void"), METHOD, "org.sample.Foo", false, 8);
 
     let calls = items_of(&get_incoming_calls(&mut ws, &items[0]));
-    assert_eq!(calls.len(), 4);
+    assert_eq!(calls.len(), 3);
     assert_item(&calls[2]["from"], "main(String[]) : void", METHOD, "org.sample.Call", false, 7);
-    assert_item(&calls[3]["from"], "main(String[]) : void", METHOD, "org.sample.Call", false, 10);
     let selection_range = &calls[2]["from"]["selectionRange"];
     assert_eq!(*selection_range, json!({ "start": { "line": 7, "character": 18 }, "end": { "line": 7, "character": 30 } }));
-    let selection_range = &calls[3]["from"]["selectionRange"];
-    assert_eq!(*selection_range, json!({ "start": { "line": 10, "character": 18 }, "end": { "line": 10, "character": 30 } }));
+    assert_eq!(items_of(&calls[2]["fromRanges"]).len(), 2);
 }
 
 #[test]
@@ -152,9 +150,10 @@ fn outgoing_calls_src() {
     assert_item(&calls[1]["to"], &format!("bar(){DECL_STRING}void"), METHOD, "org.sample.CallHierarchy$Base", false, 26);
 
     let call1_calls = items_of(&get_outgoings(&mut ws, &calls[1]["to"]));
-    assert_eq!(call1_calls.len(), 4);
+    assert_eq!(call1_calls.len(), 2);
+    assert_eq!(items_of(&call1_calls[0]["fromRanges"]).len(), 2);
     assert_item(&call1_calls[0]["to"], "Child()", CONSTRUCTOR, "org.sample.CallHierarchy$Child", false, 42);
-    assert_item(&call1_calls[2]["to"], &format!("currentThread(){DECL_STRING}Thread"), METHOD, "java.lang.Thread", false, 0);
+    assert_item(&call1_calls[1]["to"], &format!("currentThread(){DECL_STRING}Thread"), METHOD, "java.lang.Thread", false, 0);
 }
 
 #[test]
@@ -172,7 +171,8 @@ fn incoming_calls_maven() {
     assert_item(&calls[0]["from"], "FooBuilder()", CONSTRUCTOR, "org.sample.CallHierarchy$FooBuilder", false, 10);
 
     let call0_calls = items_of(&get_incoming_calls(&mut ws, &calls[0]["from"]));
-    assert_eq!(call0_calls.len(), 3);
+    assert_eq!(call0_calls.len(), 1);
+    assert_eq!(items_of(&call0_calls[0]["fromRanges"]).len(), 3);
     assert_item(&call0_calls[0]["from"], "{...}", CONSTRUCTOR, "org.sample.CallHierarchyOther", false, 5);
 }
 
@@ -187,7 +187,8 @@ fn outgoing_jar() {
     assert_item(&items[0], &format!("build(){DECL_STRING}Object"), METHOD, "org.sample.CallHierarchy$FooBuilder", false, 14);
 
     let calls = items_of(&get_outgoings(&mut ws, &items[0]));
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(items_of(&calls[0]["fromRanges"]).len(), 2);
     assert_item(&calls[0]["to"], &format!("capitalize(String){DECL_STRING}String"), METHOD, "org.apache.commons.lang3.text.WordUtils", false, 61);
 
     let call0_calls = items_of(&get_outgoings(&mut ws, &calls[0]["to"]));
@@ -226,4 +227,54 @@ fn incoming_calls_on_interface_method_return_type() {
 
     let calls = items_of(&get_incoming_calls(&mut ws, &items[0]));
     assert_eq!(calls.len(), 1);
+}
+
+/// `WordUtils.capitalize("a")` in `CallHierarchy`: the item and the
+/// `capitalize(String, char...)` it calls.
+fn capitalize_items(ws: &mut Workspace) -> (Value, Value) {
+    // Line 16 from `CallHierarchy`
+    //      WordUtils.<|>capitalize("a");
+    let uri = get_uri_from_jar_project(ws, "org.sample.CallHierarchy");
+    let items = items(&prepare(ws, &uri, 15, 18));
+    assert_eq!(items.len(), 1);
+    assert_item(&items[0], &format!("capitalize(String){DECL_STRING}String"), METHOD, "org.apache.commons.lang3.text.WordUtils", false, 61);
+    let with_delimiters = items_of(&get_outgoings(ws, &items[0]))[0]["to"].clone();
+    (items[0].clone(), with_delimiters)
+}
+
+fn from_library(call: &Value) -> bool {
+    call["from"]["uri"].as_str().unwrap().starts_with("jdt://")
+}
+
+#[test]
+fn incoming_calls_project_only() {
+    let mut ws = setup();
+    let (capitalize, with_delimiters) = capitalize_items(&mut ws);
+
+    // The library's sources are attached, so the default scope finds its own callers too
+    assert!(items_of(&get_incoming_calls(&mut ws, &with_delimiters)).iter().any(from_library));
+
+    ws.update_settings(json!({ "java": { "search": { "scope": "projectOnly" } } }));
+    assert_eq!(items_of(&get_incoming_calls(&mut ws, &with_delimiters)).len(), 0);
+    let calls = items_of(&get_incoming_calls(&mut ws, &capitalize));
+    assert_eq!(calls.len(), 1);
+    assert_item(&calls[0]["from"], &format!("build(){DECL_STRING}Object"), METHOD, "org.sample.CallHierarchy$FooBuilder", false, 15);
+    assert!(calls[0]["from"]["uri"].as_str().unwrap().starts_with("file:"));
+}
+
+#[test]
+fn incoming_calls_search_scope_changed() {
+    let mut ws = setup();
+    let (_, with_delimiters) = capitalize_items(&mut ws);
+    let is_delimiter = items_of(&get_outgoings(&mut ws, &with_delimiters)).into_iter().map(|call| call["to"].clone())
+        .find(|item| item["name"].as_str().unwrap().starts_with("isDelimiter(")).expect("isDelimiter");
+
+    // capitalize(String, char...) is now one of the callers already found, and so are its own callers
+    assert!(items_of(&get_incoming_calls(&mut ws, &is_delimiter)).iter().any(|call| call["from"]["name"] == with_delimiters["name"]));
+    assert!(items_of(&get_incoming_calls(&mut ws, &with_delimiters)).iter().any(from_library));
+
+    ws.update_settings(json!({ "java": { "search": { "scope": "projectOnly" } } }));
+    assert_eq!(items_of(&get_incoming_calls(&mut ws, &with_delimiters)).len(), 0);
+    ws.update_settings(json!({ "java": { "search": { "scope": "main" } } }));
+    assert!(items_of(&get_incoming_calls(&mut ws, &with_delimiters)).iter().any(from_library));
 }

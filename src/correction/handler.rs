@@ -10,10 +10,9 @@ use tower_lsp::lsp_types::{CodeAction, CodeActionOrCommand, CodeActionParams, Co
 
 use super::edit::{self, Env};
 use super::{compare_proposals, java_sort, kind, Change, Context, ProblemLocation, Proposal, ProposalType};
-use crate::analysis::semantic::diagnostics::{Doc16, DIAG_ARGUMENTS, SERVER_SOURCE_ID};
+use crate::analysis::semantic::diagnostics::{Doc16, SERVER_SOURCE_ID};
 
 /// `BaseDiagnosticsHandler.DIAG_ECJ_PROBLEM_ID`.
-const DIAG_ECJ_PROBLEM_ID: &str = "ecjProblemId";
 /// `CodeActionResolveHandler.DATA_FIELD_REQUEST_ID` / `DATA_FIELD_PROPOSAL_ID`.
 const DATA_FIELD_REQUEST_ID: &str = "rid";
 const DATA_FIELD_PROPOSAL_ID: &str = "pid";
@@ -93,17 +92,10 @@ pub fn problem_locations(doc: &Doc16, diagnostics: &[Diagnostic]) -> Vec<Problem
         .map(|d| {
             let start = doc.to_offset(d.range.start.line, d.range.start.character);
             let end = doc.to_offset(d.range.end.line, d.range.end.character);
-            let mut problem_id = problem_id(d);
+            let problem_id = problem_id(d);
             let mut arguments = Vec::new();
-            if let Some(Value::Object(data)) = &d.data {
-                if let Some(Value::Array(args)) = data.get(DIAG_ARGUMENTS) {
-                    arguments = args.iter().map(|a| a.as_str().map(str::to_owned).unwrap_or_else(|| a.to_string())).collect();
-                }
-                if let Some(Value::String(id)) = data.get(DIAG_ECJ_PROBLEM_ID) {
-                    if let Ok(id) = id.parse() {
-                        problem_id = id;
-                    }
-                }
+            if let Some(Value::Array(data)) = &d.data {
+                arguments = data.iter().map(|a| a.as_str().map(str::to_owned).unwrap_or_else(|| a.to_string())).collect();
             }
             ProblemLocation {
                 offset: start.max(0) as usize,
@@ -339,7 +331,9 @@ fn ignore_compiler_problems_proposal(diagnostics: &[Diagnostic]) -> Option<Propo
         return None;
     }
     let label = super::messages::ls_correction("CodeActionHandler_ignore_compiler_problems");
-    let settings = crate::features::preferences::get_string("java.settings.url");
+    let prefs = crate::features::preferences::current();
+    let settings = prefs.get_settings_url()
+        .map(|url| crate::features::formatting::options::expand_workspace_path(url, prefs.get_root_paths().unwrap_or_default()));
     let settings_file = settings.as_deref().and_then(|s| Url::parse(s).ok()).and_then(|u| u.to_file_path().ok()).filter(|p| p.exists());
     match settings_file {
         Some(path) => {

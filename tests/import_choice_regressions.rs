@@ -251,7 +251,7 @@ fn no_ambiguity_does_not_require_client_command_support() {
     assert!(calls(&mut ws).is_empty());
     let source = "package p;\npublic class B {}\n";
     ws.change(&uri, source);
-    assert!(request(&mut ws, &uri).is_null());
+    assert_eq!(json!({ "changes": {} }), request(&mut ws, &uri));
 }
 #[test]
 fn add_missing_imports_is_offered_only_for_undefined_types() {

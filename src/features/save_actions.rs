@@ -62,11 +62,14 @@ pub async fn will_save(env: &FormatEnv<'_>, uri: &Url) -> Vec<TextEdit> {
             && enabled(&prefs, "sp_cleanup.organize_imports"))
     {
         match operation::organize(env.dispatcher, uri, &options).await {
-            Ok(Some(change)) => edits.extend(crate::correction::edit::tree_to_text_edits(
-                &change.ast.source,
-                change.edits.as_ref().expect("import edits"),
-            )),
-            Ok(None) => {}
+            Ok(organized) => {
+                if let Some(change) = organized.and_then(|o| o.change) {
+                    edits.extend(crate::correction::edit::tree_to_text_edits(
+                        &change.ast.source,
+                        change.edits.as_ref().expect("import edits"),
+                    ));
+                }
+            }
             Err(error) => tracing::warn!(%uri, %error, "Save action organize imports failed"),
         }
     }
@@ -78,9 +81,5 @@ pub async fn will_save(env: &FormatEnv<'_>, uri: &Url) -> Vec<TextEdit> {
 
 pub async fn manual_cleanup(env: &FormatEnv<'_>, uri: &Url) -> WorkspaceEdit {
     let prefs = project_preferences(env, uri);
-    let edits = cleanup::edits(env, uri, &cleanup_ids(&prefs, false)).await;
-    WorkspaceEdit {
-        changes: Some([(uri.clone(), edits)].into()),
-        ..Default::default()
-    }
+    cleanup::workspace_edit(env, uri, &cleanup_ids(&prefs, false)).await
 }

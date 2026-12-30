@@ -14,7 +14,7 @@ use std::path::PathBuf;
 fn setup() -> (Workspace, PathBuf) {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/quickstart"]);
-    let root = ws.project_root("quickstart");
+    let root = ws.project_root("test-quickstart");
     let mut options = test_default_options();
     options.insert(
         "org.eclipse.jdt.core.formatter.number_of_empty_lines_to_preserve".into(),

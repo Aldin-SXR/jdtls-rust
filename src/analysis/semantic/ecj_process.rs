@@ -49,6 +49,18 @@ fn full_files() -> bool {
     *FULL.get_or_init(|| std::env::var_os("JDTLS_BRIDGE_FULL_FILES").is_some())
 }
 
+/// The release the bundled Eclipse compiler libraries are built for.
+const REQUIRED_JAVA: u32 = 25;
+
+/// The feature release `java -version` reports.
+async fn java_release(java: &str) -> Option<u32> {
+    let output = Command::new(java).arg("-version").output().ok()?;
+    let text = String::from_utf8_lossy(&output.stderr);
+    let version = text.split("version \"").nth(1)?;
+    let version = version.strip_prefix("1.").unwrap_or(version);
+    version.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
 impl EcjProcess {
     /// Connect to an already-running bridge, or start one if the socket does
     /// not exist yet.  Safe to call from multiple Rust instances concurrently:
@@ -128,6 +140,10 @@ impl EcjProcess {
             if exited.load(std::sync::atomic::Ordering::SeqCst)
                 && exited_at.get_or_insert_with(std::time::Instant::now).elapsed() > Duration::from_secs(3)
             {
+                if let Some(version) = java_release(java_binary).await.filter(|version| *version < REQUIRED_JAVA) {
+                    return Err(anyhow!("the server needs Java {REQUIRED_JAVA} or newer to run, but '{java_binary}' is Java {version}. \
+                        Set JAVA_HOME to a JDK {REQUIRED_JAVA}; projects can keep using older JDKs through java.configuration.runtimes"));
+                }
                 return Err(anyhow!("ecj-bridge exited before it created its socket"));
             }
         }
@@ -290,7 +306,16 @@ async fn reader_loop(
                 match super::protocol::NavDataAnswer::read(trimmed)
                     .unwrap_or_else(|| serde_json::from_str::<BridgeResponse>(trimmed))
                 {
-                    Err(e) => warn!("Failed to parse ecj-bridge response: {e}\n{trimmed}"),
+                    Err(e) => {
+                        warn!("Failed to parse ecj-bridge response: {e}\n{trimmed}");
+                        // Fail the request, or its caller waits forever.
+                        let id = serde_json::from_str::<serde_json::Value>(trimmed).ok().and_then(|v| v["id"].as_u64());
+                        if let Some(id) = id {
+                            if let Some(tx) = pending.lock().await.remove(&id) {
+                                let _ = tx.send(BridgeResponse::Error { id, message: format!("unreadable ecj-bridge response: {e}") });
+                            }
+                        }
+                    }
                     Ok(resp) => {
                         let id = resp.id();
                         if let Some(received) = received {

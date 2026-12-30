@@ -88,7 +88,7 @@ fn binding_text(ast: &Arc<Ast>, options: &BTreeMap<String, String>, binding: Bin
 }
 
 /// `ModifierCorrectionSubProcessorCore.installLinkedVisibilityProposals`.
-pub(super) fn install_linked_visibility_proposals(rw: &mut ASTRewrite, modifiers: &[RNode], in_interface: bool) {
+pub(crate) fn install_linked_visibility_proposals(rw: &mut ASTRewrite, modifiers: &[RNode], in_interface: bool) {
     let keyword = |rw: &ASTRewrite, n: RNode| rw.new_value(n, "keyword").simple().map(str::to_owned);
     let Some((node, selected)) = modifiers
         .iter()

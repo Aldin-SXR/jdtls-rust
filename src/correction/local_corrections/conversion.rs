@@ -7,6 +7,9 @@ fn assign(a: BindingRef<'_>, b: BindingRef<'_>) -> bool {
 /// `a` is a subtype of `b` through the declared supertypes, for types whose
 /// assignment relations were not exported with the AST.
 fn hierarchy_assignable(a: BindingRef<'_>, b: BindingRef<'_>) -> bool {
+    if a.is_null_type() {
+        return !b.is_primitive();
+    }
     if a.is_primitive() || b.is_primitive() || a.is_array() || b.is_array() || a.is_type_variable() || b.is_type_variable() || a.is_wildcard_type() || b.is_wildcard_type() {
         return false;
     }

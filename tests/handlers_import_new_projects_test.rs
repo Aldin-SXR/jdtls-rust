@@ -68,7 +68,7 @@ fn test_import_new_maven_projects() {
     assert_eq!(5, project_count(&mut ws));
 
     // Add new sub-module
-    let project_base_path = ws.project_root("multimodule");
+    let project_base_path = ws.project_root("foo.bar-multimodule");
     add_module4(&project_base_path);
 
     // Verify no projects imported
@@ -99,7 +99,7 @@ fn test_manual_import_new_maven_projects() {
     assert_eq!(5, project_count(&mut ws));
 
     // Add new sub-module
-    let project_base_path = ws.project_root("multimodule");
+    let project_base_path = ws.project_root("foo.bar-multimodule");
     add_module4(&project_base_path);
     let parent_pom = project_base_path.join("pom.xml");
     let new_module_pom = project_base_path.join("module4/pom.xml");

@@ -186,8 +186,10 @@ fn test_scan_nested_build_files_depth2() {
         .include_nested(false)
         .max_depth(2)
         .scan();
-    assert_eq!(1, dirs.len(), "Found {dirs:?}");
-    assert_eq!(p("buildfiles/parent/1_1"), dirs[0].to_string_lossy());
+    assert_eq!(3, dirs.len(), "Found {dirs:?}");
+    for dir in ["buildfiles/parent/1_1", "buildfiles/parent/1_0/0_2_0", "buildfiles/parent/1_0/0_2_1"] {
+        assert!(dirs.iter().any(|d| d.to_string_lossy() == p(dir)), "{dir} was not detected: {dirs:?}");
+    }
 }
 
 fn random() -> u32 {
@@ -274,4 +276,11 @@ fn test_scan_not_found_directory() {
     let not_found_directory = std::env::temp_dir().join(format!("foo_bar_not_found_{}", random()));
     let dirs = detector(&not_found_directory.to_string_lossy()).scan();
     assert_eq!(0, dirs.len(), "Found {dirs:?}"); // No uncaught exception occurs
+}
+
+#[test]
+fn test_scan_build_file_at_max_depth_boundary() {
+    let dirs = detector(&p("buildfiles/parent")).include_nested(false).max_depth(1).scan();
+    assert_eq!(1, dirs.len(), "Found {dirs:?}");
+    assert_eq!(p("buildfiles/parent/1_1"), dirs[0].to_string_lossy());
 }

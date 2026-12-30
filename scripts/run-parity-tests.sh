@@ -6,15 +6,13 @@
 #  * env "jdk25":    the bridge and the tests run on a JDK 25 WITHOUT lib/src.zip (Debian's
 #                    openjdk-25-jdk). Expected outputs such as variable names derived from JDK
 #                    parameter names depend on the bridge JVM and on JDK sources being absent.
-#  * env "jdk21":    Gradle 8.5 cannot run on JDK 25, so the Gradle-backed tests need JAVA_HOME at a
-#                    JDK 21. Fewer test threads keep parallel Gradle imports from starving each other.
 #  * env "jdk25src": a JDK 25 WITH lib/src.zip, for runtime-source attachments and the
 #                    extra language-feature recording made with attached JDK sources.
 #
 # Prerequisites (see docs/PARITY_STATUS.md, "Test environment"):
-#   JDK25_NOSRC (default /usr/lib/jvm/java-25-openjdk-amd64), $JDKS/jdk21, $JDKS/jdk25 (Temurin 25)
-#   ~/.gradle/wrapper/dists/gradle-8.5-bin/<any>/gradle-8.5   (the importer reads it, it does not download)
-#   ~/.gradle/gradle.properties with org.gradle.java.installations.paths for the toolchain tests
+#   JDK25_NOSRC (default /usr/lib/jvm/java-25-openjdk-amd64), $JDKS/jdk25 (Temurin 25)
+#   JDK 17 where Gradle finds it, for the toolchain tests (for example
+#   ~/.gradle/gradle.properties with org.gradle.java.installations.paths)
 #   ~/.m2 populated: `mvn dependency:get` for commons-primitives:1.0:jar:javadoc and
 #   com.aspose:aspose-words:15.12.0 (jdk16, javadoc)
 set -u
@@ -27,7 +25,7 @@ cd "$(dirname "$0")/.."
 python3 scripts/parity-results.py snapshot "$OUT" || exit 1
 cleanup() {
   python3 scripts/parity-results.py restore "$OUT"
-  for name in jdk25 jdk21 jdk25src; do
+  for name in jdk25 jdk25src; do
     if [[ -f "$OUT/$name.tmpdir" ]]; then
       python3 scripts/parity-results.py stop-bridge "$(cat "$OUT/$name.tmpdir")"
     fi
@@ -61,7 +59,6 @@ run_env() {
 # This recording includes attached JDK source ranges and Java 22 constructs.
 # Run it only in jdk25src; skipping its exact name leaves all other tests enabled.
 run_env jdk25 "$JDK25_NOSRC" 4 -- --skip test_extra_language_features_match_oracle_recording
-run_env jdk21 "$JDKS/jdk21" 3 -- --skip test_extra_language_features_match_oracle_recording
 run_env jdk25src "$JDKS/jdk25" 4 --test jvm_configuration_regressions --test extra_language_features
 
 echo "== failing in every environment that ran them:"

@@ -131,6 +131,8 @@ impl<'a> Collector<'a> {
                     self.collect_type(member);
                 } else if is_method(member) {
                     self.member(member, Some(ty));
+                } else if preferences::references_code_lens_enabled() && preferences::references_code_lens_include_fields() {
+                    self.fields(member);
                 }
             }
         }
@@ -173,6 +175,22 @@ impl<'a> Collector<'a> {
         let imp = preferences::implementations_code_lens();
         if imp == "all" || imp == "methods" {
             self.push(IMPLEMENTATION_TYPE, range);
+        }
+    }
+
+    /// The fields (and enum constants) a member declares.
+    fn fields(&mut self, m: Node) {
+        let names: Vec<Node> = match m.kind() {
+            "field_declaration" | "constant_declaration" => {
+                let mut cursor = m.walk();
+                m.children_by_field_name("declarator", &mut cursor).filter_map(|d| d.child_by_field_name("name")).collect()
+            }
+            "enum_constant" => m.child_by_field_name("name").into_iter().collect(),
+            _ => return,
+        };
+        for name in names {
+            let range = self.range(name);
+            self.push(REFERENCES_TYPE, range);
         }
     }
 

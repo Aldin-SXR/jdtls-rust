@@ -33,6 +33,9 @@ pub const IMPORTS_ONDEMANDTHRESHOLD: &str = "java.sources.organizeImports.starTh
 pub const IMPORTS_STATIC_ONDEMANDTHRESHOLD: &str = "java.sources.organizeImports.staticStarThreshold";
 pub const JAVA_TEMPLATES_FILEHEADER: &str = "java.templates.fileHeader";
 pub const JAVA_TEMPLATES_TYPECOMMENT: &str = "java.templates.typeComment";
+pub const JAVA_TEMPLATES_METHODBODY: &str = "java.templates.methodBody";
+pub const JAVA_TEMPLATES_METHODBODY_SUPER: &str = "java.templates.methodBodySuper";
+pub const JAVA_TEMPLATES_CATCHBODY: &str = "java.templates.catchBody";
 pub const JAVA_TELEMETRY_ENABLED_KEY: &str = "java.telemetry.enabled";
 pub const JAVA_COMPILE_NULLANALYSIS_NONNULL: &str = "java.compile.nullAnalysis.nonnull";
 pub const JAVA_COMPILE_NULLANALYSIS_NULLABLE: &str = "java.compile.nullAnalysis.nullable";
@@ -199,6 +202,9 @@ pub struct Preferences {
     static_import_on_demand_threshold: i32,
     file_header_template: Option<Vec<String>>,
     type_comment_template: Option<Vec<String>>,
+    method_body_template: Option<Vec<String>>,
+    method_body_super_template: Option<Vec<String>>,
+    catch_body_template: Option<Vec<String>>,
     telemetry_enabled: bool,
     root_paths: Option<Vec<PathBuf>>,
     nonnull_types: Vec<String>,
@@ -246,6 +252,9 @@ impl Preferences {
             static_import_on_demand_threshold: IMPORTS_STATIC_ONDEMANDTHRESHOLD_DEFAULT,
             file_header_template: None,
             type_comment_template: None,
+            method_body_template: None,
+            method_body_super_template: None,
+            catch_body_template: None,
             telemetry_enabled: false,
             root_paths: None,
             nonnull_types: Vec::new(),
@@ -403,6 +412,15 @@ impl Preferences {
         }
         if contains_key(c, JAVA_TEMPLATES_TYPECOMMENT) {
             prefs.set_type_comment_template(get_list(c, JAVA_TEMPLATES_TYPECOMMENT, None));
+        }
+        if contains_key(c, JAVA_TEMPLATES_METHODBODY) {
+            prefs.set_method_body_template(get_list(c, JAVA_TEMPLATES_METHODBODY, None));
+        }
+        if contains_key(c, JAVA_TEMPLATES_METHODBODY_SUPER) {
+            prefs.set_method_body_super_template(get_list(c, JAVA_TEMPLATES_METHODBODY_SUPER, None));
+        }
+        if contains_key(c, JAVA_TEMPLATES_CATCHBODY) {
+            prefs.set_catch_body_template(get_list(c, JAVA_TEMPLATES_CATCHBODY, None));
         }
         if contains_key(c, JAVA_COMPILE_NULLANALYSIS_NONNULL) {
             prefs.nonnull_types =
@@ -599,7 +617,7 @@ impl Preferences {
     }
 
     pub fn set_settings_url(&mut self, url: Option<String>) -> &mut Self {
-        self.settings_url = url.map(|u| expand_path(&u));
+        self.settings_url = url.filter(|u| !u.is_empty()).map(|u| expand_path(&u));
         self
     }
     pub fn get_settings_url(&self) -> Option<&str> {
@@ -640,6 +658,30 @@ impl Preferences {
     }
     pub fn get_type_comment_template(&self) -> Option<&[String]> {
         self.type_comment_template.as_deref()
+    }
+
+    pub fn set_method_body_template(&mut self, template: Option<Vec<String>>) -> &mut Self {
+        self.method_body_template = template;
+        self
+    }
+    pub fn get_method_body_template(&self) -> Option<&[String]> {
+        self.method_body_template.as_deref()
+    }
+
+    pub fn set_method_body_super_template(&mut self, template: Option<Vec<String>>) -> &mut Self {
+        self.method_body_super_template = template;
+        self
+    }
+    pub fn get_method_body_super_template(&self) -> Option<&[String]> {
+        self.method_body_super_template.as_deref()
+    }
+
+    pub fn set_catch_body_template(&mut self, template: Option<Vec<String>>) -> &mut Self {
+        self.catch_body_template = template;
+        self
+    }
+    pub fn get_catch_body_template(&self) -> Option<&[String]> {
+        self.catch_body_template.as_deref()
     }
 
     pub fn set_telemetry_enabled(&mut self, enabled: bool) -> &mut Self {
@@ -712,6 +754,14 @@ mod preferences_test {
     /// `new HashMap<>()`.
     fn config() -> Value {
         Value::Object(Map::new())
+    }
+
+    #[test]
+    fn test_project_only_search_scope() {
+        use crate::features::preferences::SearchScope;
+        assert_eq!(SearchScope::ProjectOnly, SearchScope::from_string(Some("projectOnly")));
+        assert_eq!(SearchScope::ProjectOnly, SearchScope::from_string(Some("PROJECTONLY")));
+        assert_eq!(SearchScope::All, SearchScope::from_string(Some("invalid")));
     }
 
     #[test]

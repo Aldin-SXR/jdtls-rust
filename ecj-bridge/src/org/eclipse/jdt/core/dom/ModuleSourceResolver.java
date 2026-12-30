@@ -166,9 +166,11 @@ public final class ModuleSourceResolver extends CompilationUnitResolver {
             List<FileSystem.Classpath> classpath, int flags, IProgressMonitor monitor,
             Map<String, String> modules, Map<String, Map<String, Supplier<ICompilationUnit>>> sources) {
         SubMonitor progress = SubMonitor.convert(monitor, (paths.length + keys.length) * 2);
-        String compliance = options.get(CompilerOptions.OPTION_Compliance);
+        // JavaSearchNameEnvironment: the API of an older release only with --release.
+        String release = CompilerOptions.ENABLED.equals(options.get(CompilerOptions.OPTION_Release))
+                ? options.get(CompilerOptions.OPTION_Compliance) : null;
         classpath = classpath.stream().map(entry -> entry.getPath().endsWith("jrt-fs.jar")
-                ? (FileSystem.Classpath) new SearchRuntimeClasspath(entry, compliance) : entry).toList();
+                ? (FileSystem.Classpath) new SearchRuntimeClasspath(entry, release) : entry).toList();
         NameEnvironmentWithProgress environment = new SearchEnvironment(
                 classpath.toArray(new FileSystem.Classpath[0]), progress, sources);
         CancelableProblemFactory problems = new CancelableProblemFactory(progress);

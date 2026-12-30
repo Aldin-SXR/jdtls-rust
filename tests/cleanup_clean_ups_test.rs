@@ -93,8 +93,8 @@ fn setup(source: &str, ids: &[&str]) -> (Workspace, String) {
 fn setup_named(file: &str, source: &str, ids: &[&str]) -> (Workspace, String) {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/quickstart"]);
-    ws.use_upstream_maven_test_jdk("quickstart", "22");
-    let root = ws.project_root("quickstart");
+    ws.use_upstream_maven_test_jdk("test-quickstart", "22");
+    let root = ws.project_root("test-quickstart");
     ws.set_project_options(&root, &compliance_options());
     ws.settings["java"]["cleanup"] = json!({"actions": ids});
     ws.init_options["extendedClientCapabilities"]["canUseInternalSettings"] = json!(false);
@@ -108,12 +108,12 @@ fn edits(ws: &mut Workspace, uri: &str) -> Value {
     // The Maven importer resets the compiler level to the pom's 1.8 once the
     // server runs; upstream calls setOptions after the import.
     if modern() {
-        let root = ws.project_root("quickstart");
+        let root = ws.project_root("test-quickstart");
         ws.set_project_options(&root, &compliance_options());
         ws.wait_for_background_jobs();
     }
     ws.open(uri);
-    ws.request("java/cleanup", json!({"uri": uri}))["changes"][uri].clone()
+    ws.request("java/cleanup", json!({"uri": uri}))["changes"].get(uri).cloned().unwrap_or(json!([]))
 }
 
 #[test]
@@ -307,4 +307,31 @@ fn test_redundant_modifiers_cleanup() {
         expected,
         apply_edits(source, edits(&mut ws, &uri).as_array().unwrap())
     );
+}
+
+#[test]
+fn test_organize_imports_cleanup_adds_module_requirement() {
+    let mut ws = Workspace::new();
+    let options = common::modules::java9(test_default_options());
+    let root = ws.new_empty_project(&options);
+    let descriptor = "module demo {\n}\n";
+    let module = common::modules::setup_modular_project(&mut ws, &root, &options, false, descriptor);
+    ws.settings["java"]["cleanup"] = json!({"actions": ["organizeImports"]});
+    ws.init_options["extendedClientCapabilities"]["canUseInternalSettings"] = json!(false);
+    let source_text = "package demo;\nclass A { One one; }\n";
+    let source = ws.create_cu(&root, "src", "demo", "A.java", source_text);
+
+    let edits = ws.request("java/cleanup", json!({"uri": source}));
+    let changes = edits["changes"].as_object().unwrap();
+    assert_eq!(2, changes.len(), "{edits:#}");
+    assert!(apply_edits(source_text, changes[&source].as_array().unwrap()).contains("import dep.One;"));
+    assert!(apply_edits(descriptor, changes[&module].as_array().unwrap()).contains("requires dependency;"));
+
+    let descriptor = "module demo { uses One; }\n";
+    let module = ws.create_cu(&root, "src", "", "module-info.java", descriptor);
+    ws.wait_for_background_jobs();
+    let edits = ws.request("java/cleanup", json!({"uri": module}));
+    let result = apply_edits(descriptor, edits["changes"][&module].as_array().unwrap());
+    assert!(result.contains("import dep.One;"), "{result}");
+    assert!(result.contains("requires dependency;"), "{result}");
 }

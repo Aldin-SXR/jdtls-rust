@@ -191,7 +191,7 @@ fn test_empty_names() {
     let mut ws = setup();
     ws.import_projects(&["maven/reactor"]);
     let query = "Mono";
-    let results = search_with(&mut ws, Some(query), 0, Some("reactor"), false);
+    let results = search_with(&mut ws, Some(query), 0, Some("test-reactor"), false);
     assert_eq!(results.len(), 119, "Found ");
     let has_empty_name = results.iter().any(|s| name(s).is_empty());
     assert!(!has_empty_name, "Found empty name");
@@ -318,4 +318,15 @@ fn test_workspace_search_with_class_content_support() {
     assert!(!results[0]["location"].is_null(), "Location is null");
     assert!(!results[0]["location"]["uri"].is_null(), "Location URI is null");
     assert!(results[0]["location"]["uri"].as_str().unwrap().contains("rtstubs.jar/"), "Wrong location URI");
+}
+
+#[test]
+fn test_project_only_search_scope() {
+    let mut ws = setup();
+    ws.settings["java"]["search"]["scope"] = json!("projectOnly");
+    let results = search(&mut ws, Some("Array"));
+    assert_eq!(0, results.len(), "Types from libraries should be excluded: {results:#?}");
+    let results = search(&mut ws, Some("Baz"));
+    assert_eq!(2, results.len(), "Workspace types should remain searchable: {results:#?}");
+    assert!(results.iter().all(|s| s["location"]["uri"].as_str().unwrap().starts_with("file:")));
 }

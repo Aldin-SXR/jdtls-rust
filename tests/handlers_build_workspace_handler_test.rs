@@ -37,7 +37,7 @@ fn test_failed_case() {
     let mut ws = setup();
     ws.client();
     let code_with_error = "package foo;\n\tpublic class Single2 {\n\tpublic static void main(String[] args){\n\t\tint ss = 1;;\n\t}\n}";
-    let file = ws.project_root("salut2").join("src/main/java/foo/Bar.java");
+    let file = ws.project_root("foo.bar-salut2").join("src/main/java/foo/Bar.java");
     std::fs::write(&file, code_with_error).unwrap();
     ws.notify_file_changed(&file, 2);
     let result = build_workspace(&mut ws, false);

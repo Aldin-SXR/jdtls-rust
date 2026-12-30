@@ -184,7 +184,10 @@ public class BridgeProtocol {
         public List<String> parameterNames;
         public List<String> matchTypes;
         public List<String> declaredTypes;
-        public String javadoc;
+        /** Main description of the declaration's Javadoc, when requested. */
+        public String documentation;
+        /** {@code @param} descriptions by parameter name. */
+        public Map<String, String> parameterDocs;
     }
 
     public static class WorkspaceEditResponse extends Response {

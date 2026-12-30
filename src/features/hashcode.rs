@@ -128,6 +128,7 @@ pub async fn generate(
         &fields,
         before,
         params.regenerate,
+        operation::Settings::from_preferences(),
     )
     .await
     .ok()?;
@@ -144,4 +145,35 @@ pub async fn generate(
         ),
         ..Default::default()
     })
+}
+
+/// `constructCodeActionParams(cu, "}")`: the unit's last closing brace.
+fn last_brace(ast: &Arc<crate::semantic_ast::Ast>) -> Option<(Context, Selection)> {
+    let offset = ast.source.iter().rposition(|c| *c == u16::from(b'}'))?;
+    let context = Context::new(ast.clone(), offset, 1);
+    let uri = tower_lsp::lsp_types::Url::parse(&ast.uri).ok()?;
+    let selected = accessors::selection(&context, &uri)?;
+    Some((context, selected))
+}
+/// Whether `regenerate` has any of the fields `keys` to generate from.
+pub(crate) fn regenerated_fields(context: &Context, keys: &HashSet<String>) -> bool {
+    last_brace(&context.ast)
+        .and_then(|(context, selected)| Some(!selected_fields(context.ast.node(selected.declaration).binding()?, keys).is_empty()))
+        .unwrap_or(false)
+}
+fn selected_fields<'a>(binding: BindingRef<'a>, keys: &HashSet<String>) -> Vec<BindingRef<'a>> {
+    fields(binding).into_iter().filter(|f| keys.contains(f.key())).collect()
+}
+/// The "Regenerate hashCode() and equals()" quick fix, which always uses
+/// `Objects`, `instanceof`, blocks and comments.
+pub(crate) async fn regenerate(
+    env: &Env<'_>,
+    ast: &Arc<crate::semantic_ast::Ast>,
+    keys: &HashSet<String>,
+) -> anyhow::Result<Option<crate::correction::CuChange>> {
+    let Some((_, selected)) = last_brace(ast) else { return Ok(None) };
+    let Some(binding) = ast.node(selected.declaration).binding() else { return Ok(None) };
+    let fields = selected_fields(binding, keys);
+    let settings = operation::Settings { objects: true, instanceof: true, blocks: true, comments: true };
+    operation::create(env, ast.clone(), &selected, &fields, None, true, settings).await.map(Some)
 }

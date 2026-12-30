@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 use tower_lsp::lsp_types::{Hover, HoverContents, LanguageString, MarkedString};
 
 use crate::javadoc::access::{self, DocElement, Env};
-use crate::javadoc::converter::javadoc_to_markdown;
+use crate::javadoc::converter::html_to_markdown;
 use crate::classfile::ClassFileDesc;
 use crate::javadoc::doc_ast::{Constant, DocContext, DocSource, InheritData, Location};
 use crate::javadoc::labels::{self, FieldLabel, MemberLabel, MethodFlags, MethodLabel, TypeLabel, TypeRef};
-use crate::javadoc::markdown_comment::MarkdownComment;
+use crate::javadoc::markdown_comment;
 
 const LANGUAGE_ID: &str = "java";
 /// `CompletionResolveHandler.DEFAULT`
@@ -211,7 +211,7 @@ enum MemberDoc {
 fn member_markdown(e: &Element, env: &HoverEnv) -> Option<String> {
     match member_doc(e, env) {
         MemberDoc::Markdown(md) => Some(md),
-        MemberDoc::Html(html) => javadoc_to_markdown(html.as_deref()),
+        MemberDoc::Html(html) => html.as_deref().map(html_to_markdown),
     }
 }
 
@@ -250,8 +250,11 @@ fn member_doc(e: &Element, env: &HoverEnv) -> MemberDoc {
     let ctx = e.doc_context.clone().unwrap_or_default();
     let link = |l: &Location| link_target(env, l);
     if let Some(doc) = &e.javadoc {
-        if doc.raw.starts_with("///") {
-            return MemberDoc::Markdown(MarkdownComment::new(doc, &link).render());
+        let overrides = || {
+            e.inherit.iter().any(|i| i.types.iter().any(|t| t.key != i.start && t.overridden.is_some()))
+        };
+        if doc.raw.starts_with("///") && markdown_comment::is_plain(doc) && !overrides() {
+            return MemberDoc::Markdown(markdown_comment::render_plain(doc));
         }
     }
     if !e.has_source {
@@ -297,9 +300,6 @@ fn member_doc(e: &Element, env: &HoverEnv) -> MemberDoc {
 fn package_markdown(e: &Element, env: &HoverEnv) -> Option<String> {
     let link = |l: &Location| link_target(env, l);
     let html: Option<String> = if let Some(doc) = &e.javadoc {
-        if doc.raw.starts_with("///") {
-            return Some(MarkdownComment::new(doc, &link).render());
-        }
         let ctx = DocContext { kind: "package".to_owned(), ..Default::default() };
         let access_env = Env { inherit: None, doc_root: None, link: &link, images: &env.images };
         access::html_content(&access_env, DocElement { doc, ctx: &ctx, type_key: None }, false)
@@ -316,7 +316,7 @@ fn package_markdown(e: &Element, env: &HoverEnv) -> Option<String> {
     } else {
         None
     };
-    javadoc_to_markdown(html.map(|h| sanitize_package_javadoc(&h)).as_deref())
+    html.map(|h| html_to_markdown(&sanitize_package_javadoc(&h)))
 }
 
 /// jdt.ls `sanitizePackageJavadoc`

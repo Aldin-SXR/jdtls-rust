@@ -89,7 +89,7 @@ public final class BridgeDomResolver {
             java.util.List<IMethodBinding> constructors = new java.util.ArrayList<>();
             for (org.eclipse.jdt.internal.compiler.lookup.MethodBinding method
                     : reference.getMethods(org.eclipse.jdt.internal.compiler.lookup.TypeConstants.INIT)) {
-                if (method.isDefaultAbstract() || method.isSynthetic()) continue;
+                if (method.isSynthetic()) continue;
                 IMethodBinding constructor = dom.resolver.getMethodBinding(method);
                 if (constructor != null) constructors.add(constructor);
             }

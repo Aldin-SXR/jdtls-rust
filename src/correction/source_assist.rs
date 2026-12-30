@@ -132,17 +132,20 @@ impl LazyChange for OrganizeImports {
                 .map(|path| crate::project::java_file_uri(&path, false))
                 .unwrap_or_else(|| self.uri.to_string())
         });
-        Ok(
-            crate::features::organize_imports::operation::organize_action(
-                env.format,
-                &self.uri,
-                &options,
-                self.restore,
-                chooser_uri,
-            )
-            .await?
-            .into_iter()
-            .collect(),
-        )
+        use crate::features::organize_imports::{modules, operation};
+        let organized = operation::organize_action(env.format, &self.uri, &options, self.restore, chooser_uri).await?;
+        let Some(organized) = organized else { return Ok(Vec::new()) };
+        let mut changes: Vec<CuChange> = organized.change.into_iter().collect();
+        let mut required = modules::RequiredModules::new();
+        modules::collect(env.dispatcher, &self.uri, &organized.types, &mut required).await;
+        for (descriptor, names) in required {
+            let Some(change) = modules::requires_change(env.dispatcher, &descriptor, &names).await else { continue };
+            // The descriptor itself was organized: one change with both edits.
+            match changes.iter_mut().find(|c| c.ast.uri == change.ast.uri) {
+                Some(own) => own.rewrite = change.rewrite,
+                None => changes.push(change),
+            }
+        }
+        Ok(changes)
     }
 }

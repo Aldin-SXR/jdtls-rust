@@ -42,6 +42,7 @@ pub mod navigation;
 pub mod paste;
 pub mod preferences;
 pub mod progress;
+pub mod qualified_name;
 pub mod bundles;
 pub mod project_commands;
 pub mod protobuf;
@@ -95,4 +96,6 @@ pub async fn document_text(
 }
 
 pub mod bundle_host;
+pub mod jshell;
 pub mod json_utility;
+pub mod on_demand_source;

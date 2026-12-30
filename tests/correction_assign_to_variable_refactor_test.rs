@@ -28,6 +28,7 @@ fn check(field: bool) {
         "Generate Constructors...",
         "Generate Constructors",
         "Add Javadoc comment",
+        "Rename...",
     ]);
     let root = t.ws.new_empty_project(&test_default_options());
     let source = "package test1;\npublic class E {\n    public static void main(String[] args) {\n        E test = new E();\n        test.foo();\n    }\n    public int foo() {\n        return 1;\n    }\n}\n";

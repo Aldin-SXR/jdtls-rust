@@ -18,7 +18,7 @@ use std::sync::Arc;
 use tower_lsp::lsp_types::Url;
 
 use super::extract_temp::{import_context, is_declaration, CuRewrite};
-use super::move_handler::{cu_ops, selected_node, status_string, MoveResult, Selection};
+use super::move_handler::{cu_ops, has_binary_references, selected_node, MoveResult, Moved, Selection};
 use super::move_visibility::{Adjustments, Referencing};
 use super::{msg, Status};
 use crate::correction::edit::Env;
@@ -204,7 +204,116 @@ pub(crate) async fn find_type(env: &Env<'_>, ast: &Arc<Ast>, name: &str) -> Opti
 }
 
 fn fatal(status: Status) -> String {
-    format!("Failed to move static member. Reason: {}", status_string(&status))
+    format!("Failed to move static member. Reason:\n{}", super::confirmation::messages(&status, true))
+}
+
+/// The non-fatal problems of `MoveStaticMembersProcessor.checkFinalConditions`.
+fn final_conditions(members: &[Node<'_>], source: BindingRef<'_>, target: Node<'_>, target_binding: BindingRef<'_>) -> Status {
+    let format = crate::correction::messages::format;
+    let mut status = Status::ok();
+    // checkMoveToInterface
+    let is_interface = |b: BindingRef<'_>| b.is_interface() || b.is_annotation();
+    if is_interface(target_binding) && !is_interface(source) {
+        for member in members.iter().filter(|m| m.is(NodeKind::FieldDeclaration)) {
+            let initialized = member.list("fragments").iter().all(|f| f.child("initializer").is_some());
+            if member.modifiers() & modifier::FINAL == 0 || !initialized {
+                status.add_error(msg("MoveMembersRefactoring_only_public_static_18"));
+            }
+        }
+    }
+    if declaring_type(target).is_some() && !is_static_declaration(target) {
+        status.add_error(msg("MoveMembersRefactoring_static_declaration"));
+    }
+    // MemberCheckUtil.checkMembersInDestinationType
+    let qualified = target_binding.qualified_name();
+    for member in members {
+        for binding in member_bindings(*member) {
+            let name = binding.name();
+            if member.is(NodeKind::MethodDeclaration) {
+                let methods: Vec<BindingRef<'_>> = target_binding.declared_methods().unwrap_or_default().into_iter().filter(|m| m.name() == name && !m.is_constructor()).collect();
+                if methods.iter().any(|m| super::make_static::is_similar(*m, binding)) {
+                    status.add_error(format(msg("MemberCheckUtil_signature_exists"), &[name, qualified]));
+                } else if methods.iter().any(|m| m.parameter_types().len() == binding.parameter_types().len()) {
+                    status.add_warning(format(msg("MemberCheckUtil_same_param_count"), &[name, qualified]));
+                }
+            } else if member.is(NodeKind::FieldDeclaration) {
+                if target_binding.declared_fields().unwrap_or_default().iter().any(|f| f.name() == name) {
+                    status.add_error(format(msg("MemberCheckUtil_field_exists"), &[name, qualified]));
+                }
+            } else {
+                type_conflicts(&mut status, *member, binding, target, target_binding);
+            }
+        }
+    }
+    // checkNativeMovedMethods
+    for member in members.iter().filter(|m| m.is(NodeKind::MethodDeclaration) && m.modifiers() & modifier::NATIVE != 0) {
+        if let Some(method) = member.binding() {
+            let parameters: Vec<&str> = method.parameter_types().iter().map(|p| p.name()).collect();
+            status.add_warning(format(msg("MoveMembersRefactoring_native"), &[&format!("{}({})", method.name(), parameters.join(", "))]));
+        }
+    }
+    status.merge(member_override(members, source, target, target_binding));
+    status
+}
+
+/// `MemberCheckUtil.checkTypeInType(destinationType, result, type)`.
+fn type_conflicts(status: &mut Status, member: Node<'_>, binding: BindingRef<'_>, target: Node<'_>, target_binding: BindingRef<'_>) {
+    let format = crate::correction::messages::format;
+    let type_name = |n: Node<'_>| n.child("name").map(|n| n.identifier()).unwrap_or_default();
+    let name = binding.name();
+    let nested = target.list("bodyDeclarations").iter().any(|d| d.kind().is_abstract_type_declaration() && type_name(*d) == name);
+    if nested {
+        status.add_error(format(msg("MemberCheckUtil_type_name_conflict0"), &[name, target_binding.qualified_name()]));
+        return;
+    }
+    let enclosing: Vec<String> = target.ancestors().filter(|a| a.kind().is_abstract_type_declaration()).map(type_name).collect();
+    let target_name = type_name(target);
+    if target_name == name {
+        status.add_error(format(msg("MemberCheckUtil_type_name_conflict1"), &[binding.qualified_name()]));
+    }
+    if enclosing.iter().any(|e| e == name) {
+        status.add_error(format(msg("MemberCheckUtil_type_name_conflict2"), &[binding.qualified_name()]));
+    }
+    fn member_types<'a>(n: Node<'a>, out: &mut Vec<Node<'a>>) {
+        let types: Vec<Node<'a>> = n.list("bodyDeclarations").into_iter().filter(|d| d.kind().is_abstract_type_declaration()).collect();
+        out.extend(types.iter().copied());
+        types.into_iter().for_each(|t| member_types(t, out));
+    }
+    let mut enclosed = Vec::new();
+    member_types(member, &mut enclosed);
+    for inner in enclosed.into_iter().filter_map(|n| n.binding()) {
+        if inner.name() == target_name {
+            status.add_error(format(msg("MemberCheckUtil_type_name_conflict3"), &[inner.qualified_name(), binding.qualified_name()]));
+        }
+        if enclosing.iter().any(|e| e == inner.name()) {
+            status.add_error(format(msg("MemberCheckUtil_type_name_conflict4"), &[inner.qualified_name(), binding.qualified_name()]));
+        }
+    }
+}
+
+/// `checkMemberOverride()`: a name in the destination that refers to an inherited or outer member
+/// would refer to the moved one.
+fn member_override(members: &[Node<'_>], source: BindingRef<'_>, target: Node<'_>, target_binding: BindingRef<'_>) -> Option<Status> {
+    let moved: Vec<BindingRef<'_>> = members.iter().filter(|m| !m.kind().is_abstract_type_declaration()).flat_map(|m| member_bindings(*m)).collect();
+    for name in target.descendants().filter(|n| n.is(NodeKind::SimpleName)) {
+        let parent = name.parent();
+        let qualified = name.location_is("name") && parent.is_some_and(|p| matches!(p.kind(), NodeKind::QualifiedName | NodeKind::FieldAccess | NodeKind::SuperFieldAccess));
+        if qualified {
+            continue;
+        }
+        let Some(binding) = name.binding().filter(|b| b.is_method() || b.is_field()) else { continue };
+        let Some(declaring) = binding.declaring_class() else { continue };
+        if declaring.qualified_name() == source.qualified_name() || declaring.qualified_name() == target_binding.qualified_name() {
+            continue;
+        }
+        let overridden = moved.iter().any(|m| {
+            m.is_method() == binding.is_method() && m.name() == binding.name() && (!binding.is_method() || super::make_static::is_similar(*m, binding))
+        });
+        if overridden {
+            return Some(Status::error(crate::correction::messages::format(msg("MoveMembersRefactoring_override_ref"), &[target_binding.name(), binding.name(), declaring.name()])));
+        }
+    }
+    None
 }
 
 async fn run(env: &Env<'_>, ast: Arc<Ast>, declaration_ids: Vec<NodeId>, destination: &str) -> MoveResult {
@@ -257,6 +366,8 @@ async fn run(env: &Env<'_>, ast: Arc<Ast>, declaration_ids: Vec<NodeId>, destina
         }
     }
 
+    let mut status = final_conditions(&decls, source_binding, target_node, target_binding);
+
     let mut units = Units { map: BTreeMap::new() };
     units.get(env, &ast).await;
     units.get(env, &target_ast).await;
@@ -265,11 +376,18 @@ async fn run(env: &Env<'_>, ast: Arc<Ast>, declaration_ids: Vec<NodeId>, destina
     let mut member_locations: Vec<Vec<tower_lsp::lsp_types::Location>> = Vec::new();
     for d in &decls {
         let mut locations = Vec::new();
+        let mut binary = false;
         for name in member_name_nodes(*d) {
             let Ok(uri) = Url::parse(&ast.uri) else { continue };
             if let Some(found) = crate::features::navigation::references(env.dispatcher, &uri, ast.position(name.start()), true).await {
                 locations.extend(found);
             }
+            if let Some(declared) = name.binding().filter(|_| !binary) {
+                binary = has_binary_references(env, &uri, declared).await;
+            }
+        }
+        if binary {
+            status.add_error(msg("ReferencesInBinaryContext_binaryRefsNotUpdated"));
         }
         member_locations.push(locations);
     }
@@ -459,7 +577,7 @@ async fn run(env: &Env<'_>, ast: Arc<Ast>, declaration_ids: Vec<NodeId>, destina
             changes.push(unit.cu.into_change());
         }
     }
-    cu_ops(env, changes).await
+    Ok(Moved { ops: cu_ops(env, changes).await?, status })
 }
 
 fn file_name(ast: &Ast) -> String {

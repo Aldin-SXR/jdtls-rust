@@ -259,3 +259,17 @@ fn test_assign_param_to_field5() {
     let selection = get_range_len(&t.ws.read(&cu), "int p2", 0);
     t.assert_code_actions_range(&cu, selection, &[e1, e2, e3]);
 }
+
+#[test]
+fn test_no_assign_param_to_field_for_records() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "public record E((int p) {\n",
+        "    public  E(int p) {\n",
+        "    this.p = p;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_not_exists(&cu, "Assign parameter to new field");
+}

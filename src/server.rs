@@ -382,6 +382,11 @@ impl JavaLanguageServer {
         Ok(navigation::class_file_contents(&self.dispatcher, uri).await)
     }
 
+    /// `workspace/textDocumentContent`: the contents of a `jdt:` document.
+    pub async fn text_document_content(&self, params: Value) -> LspResult<Value> {
+        Ok(json!({ "text": self.class_file_contents(params).await? }))
+    }
+
     /// `java/validateDocument` (`JDTLanguageServer.validateDocument`): validate a document and
     /// publish its diagnostics now, without waiting for the debounce of an edit.
     pub async fn validate_document(&self, params: Value) {
@@ -453,6 +458,14 @@ impl JavaLanguageServer {
                 p.root.display()
             );
         }
+        // `MavenProjectImporter.logFailedImports`
+        for pom in &ws.failed_poms {
+            tracing::error!("Failed to import Maven project at {} - a project with the same name already exists (check for duplicate groupId/artifactId)", pom.display());
+        }
+        if !ws.failed_poms.is_empty() {
+            let message = format!("{} Maven project(s) could not be imported due to duplicate groupId/artifactId. See the language server log for details.", ws.failed_poms.len());
+            self.client.show_message(MessageType::ERROR, message).await;
+        }
         let files: Vec<Url> = ws
             .java_files()
             .into_keys()
@@ -502,17 +515,8 @@ impl JavaLanguageServer {
     pub async fn organize_imports(&self, params: CodeActionParams) -> LspResult<Option<WorkspaceEdit>> {
         let env = self.format_env().await;
         let uri = params.text_document.uri;
-        let options = env.jdt_options(Some(&uri)).await;
-        match crate::features::organize_imports::operation::organize_action(
-            &env, &uri, &options, false, Some(uri.to_string()),
-        ).await {
-            Ok(Some(change)) => Ok(Some(WorkspaceEdit {
-                changes: Some([(uri, crate::correction::edit::tree_to_text_edits(
-                    &change.ast.source, change.edits.as_ref().expect("import edits"),
-                ))].into()),
-                ..Default::default()
-            })),
-            Ok(None) => Ok(None),
+        match crate::features::organize_imports::workspace_edit(&env, &uri, false, Some(uri.to_string())).await {
+            Ok(edit) => Ok(edit),
             Err(error) => {
                 warn!(%error, "Failed to resolve organize imports source action");
                 Ok(None)
@@ -801,6 +805,416 @@ impl JavaLanguageServer {
                 ))
             })
             .collect()
+    }
+}
+
+impl JavaLanguageServer {
+    /// `WorkspaceExecuteCommandHandler.executeCommand`.
+    async fn run_command(&self, params: ExecuteCommandParams) -> LspResult<Option<Value>> {
+        if let Some(result) = self.project_command(&params).await {
+            return result;
+        }
+        match params.command.as_str() {
+            "java.edit.organizeImports" => {
+                let env = self.format_env().await;
+                let edit = crate::features::organize_imports::command(&env, &params.arguments)
+                    .await.map_err(|error| internal_error(error.to_string()))?;
+                if self.client_prefs().is_workspace_apply_edit_supported() {
+                    let _ = self.client.apply_edit(edit).await;
+                    Ok(Some(serde_json::json!({})))
+                } else {
+                    Ok(Some(serde_json::to_value(edit).expect("serializable import edits")))
+                }
+            }
+            "java.edit.smartSemicolonDetection" => {
+                if !crate::features::preferences::get_bool("java.edit.smartSemicolonDetection.enabled")
+                    .unwrap_or(false)
+                {
+                    return Ok(None);
+                }
+                let request = params
+                    .arguments
+                    .first()
+                    .and_then(json_model)
+                    .and_then(|v| serde_json::from_value(v).ok());
+                let Some(request) = request else {
+                    return Ok(None);
+                };
+                Ok(crate::features::smart_detection::handle(&self.dispatcher, request)
+                    .await
+                    .map(|location| serde_json::to_value(location).expect("serializable smart location")))
+            }
+            "java.edit.handlePasteEvent" => {
+                let request = params
+                    .arguments
+                    .first()
+                    .and_then(json_model)
+                    .and_then(|v| serde_json::from_value(v).ok());
+                let Some(request) = request else {
+                    return Err(tower_lsp::jsonrpc::Error::invalid_params("Invalid paste event"));
+                };
+                Ok(crate::features::paste::handle(&self.dispatcher, request)
+                    .await
+                    .map(|edit| serde_json::to_value(edit).expect("serializable paste edit")))
+            }
+            "java.project.resolveText" => {
+                let path = params
+                    .arguments
+                    .first()
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let content = params
+                    .arguments
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let ws = self
+                    .dispatcher
+                    .workspace
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                Ok(crate::features::paste::file_paste(&ws, path, content).map(Value::String))
+            }
+            "java.completion.onDidSelect" => {
+                let request_id = params
+                    .arguments
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        crate::features::completion::protocol_error(
+                            "Cannot get completion responses.",
+                        )
+                    })?;
+                let proposal_id =
+                    params
+                        .arguments
+                        .get(1)
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| {
+                            crate::features::completion::protocol_error(
+                                "Cannot get completion responses.",
+                            )
+                        })?;
+                if let Some(env) = crate::features::completion::env() {
+                    crate::features::completion::handler::on_did_select(
+                        &env,
+                        request_id,
+                        proposal_id,
+                    )
+                    .await?;
+                }
+                Ok(Some(json!({})))
+            }
+            "java.project.refreshDiagnostics" if !self.legacy_diagnostics().await => {
+                // (uri, scope, syntaxOnly), each possibly JSON-encoded.
+                let arg = |i: usize| -> Option<Value> {
+                    let v = params.arguments.get(i)?;
+                    match v {
+                        Value::String(s) => {
+                            Some(serde_json::from_str(s).unwrap_or_else(|_| v.clone()))
+                        }
+                        other => Some(other.clone()),
+                    }
+                };
+                let uri = arg(0).and_then(|v| v.as_str().map(str::to_owned));
+                let scope = arg(1).and_then(|v| v.as_str().map(str::to_owned));
+                let syntax_only = arg(2).and_then(|v| v.as_bool()).unwrap_or(false);
+                self.lifecycle
+                    .refresh_diagnostics(uri.as_deref(), scope.as_deref(), syntax_only)
+                    .await;
+                Ok(None)
+            }
+            "jdtls-rust.refreshDiagnostics" | "java.project.rebuild"
+                if !self.legacy_diagnostics().await =>
+            {
+                self.lifecycle.build(None).await;
+                Ok(None)
+            }
+            "jdtls-rust.refreshDiagnostics"
+            | "java.project.refreshDiagnostics"
+            | "java.project.rebuild" => {
+                if self.dispatcher.is_ecj_ready().await {
+                    self.publish_diagnostics_for_all().await;
+                } else {
+                    let next = (*self.compile_tx.borrow()).wrapping_add(1);
+                    let _ = self.compile_tx.send(next);
+                }
+                Ok(None)
+            }
+            "jdtls-rust.classFileUri" => {
+                // Test support: `ClassFileUtil.getURI(project, fqn)`.
+                let arg = |i: usize| {
+                    params
+                        .arguments
+                        .get(i)
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned()
+                };
+                let uri = navigation::type_uri(&self.dispatcher, &arg(0), &arg(1)).await;
+                Ok(Some(uri.map(Value::String).unwrap_or(Value::Null)))
+            }
+            "java.project.createModuleInfo" => {
+                let uri = params.arguments.first().and_then(Value::as_str).unwrap_or_default();
+                Ok(self.create_module_info(uri).await.map(Value::String))
+            }
+            "java.project.resolveStackTraceLocation" => {
+                let line = params.arguments.first().and_then(Value::as_str);
+                let project_names: Option<Vec<String>> = params
+                    .arguments
+                    .get(1)
+                    .and_then(Value::as_array)
+                    .map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+                let ws = self.workspace_snapshot();
+                let uri = crate::features::resolve_source_mapping::resolve_stack_trace_location(
+                    &self.dispatcher,
+                    &ws,
+                    line,
+                    project_names.as_deref(),
+                )
+                .await;
+                Ok(uri.map(Value::String))
+            }
+            "java.project.getAll" => {
+                // jdt.ls `ProjectCommand.getAllJavaProjects` / `getAllProjects`
+                // (`{"includeNonJava": true}`): `File.toURI()` of every
+                // project's real folder, in workspace (name) order.
+                let include_non_java = params
+                    .arguments
+                    .first()
+                    .and_then(json_model)
+                    .and_then(|v| v.get("includeNonJava").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                let ws = self
+                    .dispatcher
+                    .workspace
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                Ok(Some(crate::features::project_commands::get_all(
+                    &ws,
+                    include_non_java,
+                )))
+            }
+            "java.project.getClasspaths" => {
+                let uri = params
+                    .arguments
+                    .first()
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let scope = params
+                    .arguments
+                    .get(1)
+                    .and_then(json_model)
+                    .and_then(|v| v.get("scope").and_then(Value::as_str).map(str::to_owned))
+                    .unwrap_or_else(|| "runtime".to_owned());
+                let ws = self
+                    .dispatcher
+                    .workspace
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                crate::features::project_commands::get_classpaths(&ws, &uri, &scope)
+                    .map(Some)
+                    .map_err(internal_error)
+            }
+            "java.project.changeImportedProjects" => {
+                // `ProjectCommand.changeImportedProjects(args[0], args[1], args[2])`
+                // forwards to `ProjectsManager.changeImportedProjects(toImport,
+                // toUpdate, toDelete)`.
+                let list = |i: usize| -> Vec<String> {
+                    params
+                        .arguments
+                        .get(i)
+                        .and_then(json_model)
+                        .and_then(|v| v.as_array().cloned())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                self.change_imported_projects(&list(0), &list(1), &list(2))
+                    .await;
+                Ok(None)
+            }
+            "java.project.import" => {
+                // `ProjectsManager.importProjects`: scan the root paths again.
+                self.config.write().await.project_configurations = None;
+                self.reimport_workspace().await;
+                self.report_imported_projects().await;
+                self.send_event(projects::PROJECTS_IMPORTED, self.project_uris(true)).await;
+                self.report_projects_status().await;
+                self.request_compile();
+                Ok(None)
+            }
+            "java.project.resolveSourceAttachment" => {
+                match params.arguments.first() {
+                    None => return Ok(Some(serde_json::json!({ "errorMessage": "The parameter is missing." }))),
+                    Some(arg) if json_model(arg).is_none_or(|v| !v.is_object()) => {
+                        return Ok(Some(serde_json::json!({ "errorMessage": "Invalid parameter to resolve source attachment." })))
+                    }
+                    Some(_) => {}
+                }
+                let request = params.arguments.first().and_then(json_model);
+                let class_file = request
+                    .as_ref()
+                    .and_then(|r| r.get("classFileUri"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let ws = self
+                    .dispatcher
+                    .workspace
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                Ok(Some(
+                    crate::features::project_commands::resolve_source_attachment(
+                        &ws,
+                        class_file.as_deref(),
+                    ),
+                ))
+            }
+            "java.project.isTestFile" => {
+                let uri = params
+                    .arguments
+                    .first()
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let ws = self
+                    .dispatcher
+                    .workspace
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                crate::features::project_commands::is_test_file(&ws, &uri)
+                    .map(|b| Some(Value::Bool(b)))
+                    .map_err(internal_error)
+            }
+            "java.project.addToSourcePath" | "java.project.removeFromSourcePath" => {
+                let uri = params.arguments.first().and_then(Value::as_str)
+                    .ok_or_else(|| tower_lsp::jsonrpc::Error::invalid_params("source folder URI must be a string"))?;
+                Ok(Some(self.change_source_path(uri.to_owned(), params.command == "java.project.addToSourcePath").await?))
+            }
+            "java.project.listSourcePaths" => {
+                let ws = self
+                    .dispatcher
+                    .workspace
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let cfg = self.config.read().await.clone();
+                let env = crate::features::project_commands::Env {
+                    ws: &ws,
+                    vm_home: vm_home(&cfg),
+                    root_paths: &cfg.root_paths,
+                };
+                Ok(Some(crate::features::project_commands::list_source_paths(
+                    &env,
+                )))
+            }
+            "java.project.generateFormatterSettings" => {
+                let settings = crate::features::formatting::options::combined_default_formatter_settings();
+                let profile = params.arguments.first().and_then(Value::as_str);
+                Ok(Some(json!(crate::features::formatting::template::generate_settings_template(&settings, profile))))
+            }
+            "java.getFullyQualifiedName" => {
+                let position = params.arguments.first().and_then(json_model)
+                    .and_then(|v| serde_json::from_value::<TextDocumentPositionParams>(v).ok());
+                let Some(position) = position else { return Ok(None) };
+                Ok(crate::features::qualified_name::at(&self.dispatcher, &position.text_document.uri, position.position).await.map(|n| json!(n)))
+            }
+            "java.edit.stringFormatting" => {
+                // (content, options map or null, version)
+                let args = &params.arguments;
+                let content = args.first().and_then(Value::as_str).unwrap_or_default();
+                let options = args.get(1).and_then(Value::as_object).map(|m| {
+                    m.iter()
+                        .map(|(k, v)| {
+                            (
+                                k.clone(),
+                                v.as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| v.to_string()),
+                            )
+                        })
+                        .collect()
+                });
+                let version = args.get(2).and_then(|v| {
+                    v.as_str()
+                        .and_then(|s| s.parse().ok())
+                        .or(v.as_i64().map(|n| n as i32))
+                });
+                let Some(version) = version else {
+                    return Err(tower_lsp::jsonrpc::Error::invalid_params(
+                        "version must be an int",
+                    ));
+                };
+                let env = self.format_env().await;
+                Ok(Some(Value::String(
+                    formatting::string_formatting(&env, content, options, version).await,
+                )))
+            }
+            "java.project.getSettings" => {
+                // `ProjectCommand.getProjectSettings(uri, keys)`.
+                let uri = params
+                    .arguments
+                    .first()
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let keys: Vec<String> = params
+                    .arguments
+                    .get(1)
+                    .and_then(json_model)
+                    .and_then(|v| v.as_array().cloned())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let ws = self
+                    .dispatcher
+                    .workspace
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let cfg = self.config.read().await.clone();
+                let env = crate::features::project_commands::Env {
+                    ws: &ws,
+                    vm_home: vm_home(&cfg),
+                    root_paths: &cfg.root_paths,
+                };
+                let option = self.project_option_resolver().await;
+                crate::features::project_commands::get_settings(&env, &uri, &keys, option)
+                    .map(Some)
+                    .map_err(internal_error)
+            }
+            "java.navigate.openTypeHierarchy" => {
+                Ok(crate::features::type_hierarchy::open_type_hierarchy(
+                    &self.dispatcher,
+                    &params.arguments,
+                )
+                .await)
+            }
+            "java.navigate.resolveTypeHierarchy" => {
+                Ok(crate::features::type_hierarchy::resolve_type_hierarchy(
+                    &self.dispatcher,
+                    &params.arguments,
+                )
+                .await)
+            }
+            _ => {
+                // `WorkspaceExecuteCommandHandler.executeCommand`.
+                crate::features::execute_command::WorkspaceExecuteCommandHandler::instance()
+                    .execute_command(Some(&params))
+            }
+        }
     }
 }
 
@@ -1124,6 +1538,11 @@ impl LanguageServer for JavaLanguageServer {
         // `ProjectsManager.initializeProjects`: a client that manages the projects itself
         // (`skipProjectConfiguration`) gets none imported.
         if !self.client_prefs().ext("skipProjectConfiguration") {
+            let settings = self.current_import_settings().await;
+            if settings.on_demand {
+                let roots = self.roots.read().await.clone();
+                crate::project::on_demand::initialize(&roots, settings.maven_enabled, settings.gradle_enabled);
+            }
             self.reimport_workspace().await;
             self.report_imported_projects().await;
         } else {
@@ -1283,12 +1702,14 @@ impl LanguageServer for JavaLanguageServer {
         navigation::update_settings(&params.settings);
         let old_code_lens = (
             crate::features::preferences::references_code_lens_enabled(),
+            crate::features::preferences::references_code_lens_include_fields(),
             crate::features::preferences::implementations_code_lens(),
         );
         crate::features::preferences::update(&params.settings);
         // `CodeLensPreferenceChangeListener`: ask the client to request the lenses again.
         let new_code_lens = (
             crate::features::preferences::references_code_lens_enabled(),
+            crate::features::preferences::references_code_lens_include_fields(),
             crate::features::preferences::implementations_code_lens(),
         );
         if old_code_lens != new_code_lens && crate::features::client_caps::code_lens_refresh() {
@@ -2562,399 +2983,14 @@ impl LanguageServer for JavaLanguageServer {
     }
 
     async fn execute_command(&self, params: ExecuteCommandParams) -> LspResult<Option<Value>> {
-        if let Some(result) = self.project_command(&params).await {
-            return result;
+        // Both answer while typing, without progress.
+        let quiet = matches!(params.command.as_str(), "java.edit.handlePasteEvent" | "java.edit.smartSemicolonDetection");
+        let result = self.run_command(params).await;
+        if !quiet {
+            // `computeAsyncWithClientProgress`: the monitor of a command ends, also if it fails.
+            crate::features::progress::finish_background_task(&self.client).await;
         }
-        match params.command.as_str() {
-            "java.edit.organizeImports" => {
-                let env = self.format_env().await;
-                let edit = crate::features::organize_imports::command(&env, &params.arguments)
-                    .await.map_err(|error| internal_error(error.to_string()))?;
-                if self.client_prefs().is_workspace_apply_edit_supported() {
-                    let _ = self.client.apply_edit(edit).await;
-                    Ok(Some(serde_json::json!({})))
-                } else {
-                    Ok(Some(serde_json::to_value(edit).expect("serializable import edits")))
-                }
-            }
-            "java.edit.smartSemicolonDetection" => {
-                if !crate::features::preferences::get_bool("java.edit.smartSemicolonDetection.enabled")
-                    .unwrap_or(false)
-                {
-                    return Ok(None);
-                }
-                let request = params
-                    .arguments
-                    .first()
-                    .and_then(json_model)
-                    .and_then(|v| serde_json::from_value(v).ok());
-                let Some(request) = request else {
-                    return Ok(None);
-                };
-                Ok(crate::features::smart_detection::handle(&self.dispatcher, request)
-                    .await
-                    .map(|location| serde_json::to_value(location).expect("serializable smart location")))
-            }
-            "java.edit.handlePasteEvent" => {
-                let request = params
-                    .arguments
-                    .first()
-                    .and_then(json_model)
-                    .and_then(|v| serde_json::from_value(v).ok());
-                let Some(request) = request else {
-                    return Err(tower_lsp::jsonrpc::Error::invalid_params("Invalid paste event"));
-                };
-                Ok(crate::features::paste::handle(&self.dispatcher, request)
-                    .await
-                    .map(|edit| serde_json::to_value(edit).expect("serializable paste edit")))
-            }
-            "java.project.resolveText" => {
-                let path = params
-                    .arguments
-                    .first()
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let content = params
-                    .arguments
-                    .get(1)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let ws = self
-                    .dispatcher
-                    .workspace
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                Ok(crate::features::paste::file_paste(&ws, path, content).map(Value::String))
-            }
-            "java.completion.onDidSelect" => {
-                let request_id = params
-                    .arguments
-                    .first()
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        crate::features::completion::protocol_error(
-                            "Cannot get completion responses.",
-                        )
-                    })?;
-                let proposal_id =
-                    params
-                        .arguments
-                        .get(1)
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            crate::features::completion::protocol_error(
-                                "Cannot get completion responses.",
-                            )
-                        })?;
-                if let Some(env) = crate::features::completion::env() {
-                    crate::features::completion::handler::on_did_select(
-                        &env,
-                        request_id,
-                        proposal_id,
-                    )
-                    .await?;
-                }
-                Ok(Some(json!({})))
-            }
-            "java.project.refreshDiagnostics" if !self.legacy_diagnostics().await => {
-                // (uri, scope, syntaxOnly), each possibly JSON-encoded.
-                let arg = |i: usize| -> Option<Value> {
-                    let v = params.arguments.get(i)?;
-                    match v {
-                        Value::String(s) => {
-                            Some(serde_json::from_str(s).unwrap_or_else(|_| v.clone()))
-                        }
-                        other => Some(other.clone()),
-                    }
-                };
-                let uri = arg(0).and_then(|v| v.as_str().map(str::to_owned));
-                let scope = arg(1).and_then(|v| v.as_str().map(str::to_owned));
-                let syntax_only = arg(2).and_then(|v| v.as_bool()).unwrap_or(false);
-                self.lifecycle
-                    .refresh_diagnostics(uri.as_deref(), scope.as_deref(), syntax_only)
-                    .await;
-                Ok(None)
-            }
-            "jdtls-rust.refreshDiagnostics" | "java.project.rebuild"
-                if !self.legacy_diagnostics().await =>
-            {
-                self.lifecycle.build(None).await;
-                Ok(None)
-            }
-            "jdtls-rust.refreshDiagnostics"
-            | "java.project.refreshDiagnostics"
-            | "java.project.rebuild" => {
-                if self.dispatcher.is_ecj_ready().await {
-                    self.publish_diagnostics_for_all().await;
-                } else {
-                    let next = (*self.compile_tx.borrow()).wrapping_add(1);
-                    let _ = self.compile_tx.send(next);
-                }
-                Ok(None)
-            }
-            "jdtls-rust.classFileUri" => {
-                // Test support: `ClassFileUtil.getURI(project, fqn)`.
-                let arg = |i: usize| {
-                    params
-                        .arguments
-                        .get(i)
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned()
-                };
-                let uri = navigation::type_uri(&self.dispatcher, &arg(0), &arg(1)).await;
-                Ok(Some(uri.map(Value::String).unwrap_or(Value::Null)))
-            }
-            "java.project.createModuleInfo" => {
-                let uri = params.arguments.first().and_then(Value::as_str).unwrap_or_default();
-                Ok(self.create_module_info(uri).await.map(Value::String))
-            }
-            "java.project.resolveStackTraceLocation" => {
-                let line = params.arguments.first().and_then(Value::as_str);
-                let project_names: Option<Vec<String>> = params
-                    .arguments
-                    .get(1)
-                    .and_then(Value::as_array)
-                    .map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-                let ws = self.workspace_snapshot();
-                let uri = crate::features::resolve_source_mapping::resolve_stack_trace_location(
-                    &self.dispatcher,
-                    &ws,
-                    line,
-                    project_names.as_deref(),
-                )
-                .await;
-                Ok(uri.map(Value::String))
-            }
-            "java.project.getAll" => {
-                // jdt.ls `ProjectCommand.getAllJavaProjects` / `getAllProjects`
-                // (`{"includeNonJava": true}`): `File.toURI()` of every
-                // project's real folder, in workspace (name) order.
-                let include_non_java = params
-                    .arguments
-                    .first()
-                    .and_then(json_model)
-                    .and_then(|v| v.get("includeNonJava").and_then(Value::as_bool))
-                    .unwrap_or(false);
-                let ws = self
-                    .dispatcher
-                    .workspace
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                Ok(Some(crate::features::project_commands::get_all(
-                    &ws,
-                    include_non_java,
-                )))
-            }
-            "java.project.getClasspaths" => {
-                let uri = params
-                    .arguments
-                    .first()
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let scope = params
-                    .arguments
-                    .get(1)
-                    .and_then(json_model)
-                    .and_then(|v| v.get("scope").and_then(Value::as_str).map(str::to_owned))
-                    .unwrap_or_else(|| "runtime".to_owned());
-                let ws = self
-                    .dispatcher
-                    .workspace
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                crate::features::project_commands::get_classpaths(&ws, &uri, &scope)
-                    .map(Some)
-                    .map_err(internal_error)
-            }
-            "java.project.changeImportedProjects" => {
-                // `ProjectCommand.changeImportedProjects(args[0], args[1], args[2])`
-                // forwards to `ProjectsManager.changeImportedProjects(toImport,
-                // toUpdate, toDelete)`.
-                let list = |i: usize| -> Vec<String> {
-                    params
-                        .arguments
-                        .get(i)
-                        .and_then(json_model)
-                        .and_then(|v| v.as_array().cloned())
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|v| v.as_str().map(str::to_owned))
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                };
-                self.change_imported_projects(&list(0), &list(1), &list(2))
-                    .await;
-                Ok(None)
-            }
-            "java.project.import" => {
-                // `ProjectsManager.importProjects`: scan the root paths again.
-                self.config.write().await.project_configurations = None;
-                self.reimport_workspace().await;
-                self.report_imported_projects().await;
-                self.send_event(projects::PROJECTS_IMPORTED, self.project_uris(true)).await;
-                self.report_projects_status().await;
-                self.request_compile();
-                Ok(None)
-            }
-            "java.project.resolveSourceAttachment" => {
-                match params.arguments.first() {
-                    None => return Ok(Some(serde_json::json!({ "errorMessage": "The parameter is missing." }))),
-                    Some(arg) if json_model(arg).is_none_or(|v| !v.is_object()) => {
-                        return Ok(Some(serde_json::json!({ "errorMessage": "Invalid parameter to resolve source attachment." })))
-                    }
-                    Some(_) => {}
-                }
-                let request = params.arguments.first().and_then(json_model);
-                let class_file = request
-                    .as_ref()
-                    .and_then(|r| r.get("classFileUri"))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let ws = self
-                    .dispatcher
-                    .workspace
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                Ok(Some(
-                    crate::features::project_commands::resolve_source_attachment(
-                        &ws,
-                        class_file.as_deref(),
-                    ),
-                ))
-            }
-            "java.project.isTestFile" => {
-                let uri = params
-                    .arguments
-                    .first()
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let ws = self
-                    .dispatcher
-                    .workspace
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                crate::features::project_commands::is_test_file(&ws, &uri)
-                    .map(|b| Some(Value::Bool(b)))
-                    .map_err(internal_error)
-            }
-            "java.project.addToSourcePath" | "java.project.removeFromSourcePath" => {
-                let uri = params.arguments.first().and_then(Value::as_str)
-                    .ok_or_else(|| tower_lsp::jsonrpc::Error::invalid_params("source folder URI must be a string"))?;
-                Ok(Some(self.change_source_path(uri.to_owned(), params.command == "java.project.addToSourcePath").await?))
-            }
-            "java.project.listSourcePaths" => {
-                let ws = self
-                    .dispatcher
-                    .workspace
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let cfg = self.config.read().await.clone();
-                let env = crate::features::project_commands::Env {
-                    ws: &ws,
-                    vm_home: vm_home(&cfg),
-                    root_paths: &cfg.root_paths,
-                };
-                Ok(Some(crate::features::project_commands::list_source_paths(
-                    &env,
-                )))
-            }
-            "java.edit.stringFormatting" => {
-                // (content, options map or null, version)
-                let args = &params.arguments;
-                let content = args.first().and_then(Value::as_str).unwrap_or_default();
-                let options = args.get(1).and_then(Value::as_object).map(|m| {
-                    m.iter()
-                        .map(|(k, v)| {
-                            (
-                                k.clone(),
-                                v.as_str()
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| v.to_string()),
-                            )
-                        })
-                        .collect()
-                });
-                let version = args.get(2).and_then(|v| {
-                    v.as_str()
-                        .and_then(|s| s.parse().ok())
-                        .or(v.as_i64().map(|n| n as i32))
-                });
-                let Some(version) = version else {
-                    return Err(tower_lsp::jsonrpc::Error::invalid_params(
-                        "version must be an int",
-                    ));
-                };
-                let env = self.format_env().await;
-                Ok(Some(Value::String(
-                    formatting::string_formatting(&env, content, options, version).await,
-                )))
-            }
-            "java.project.getSettings" => {
-                // `ProjectCommand.getProjectSettings(uri, keys)`.
-                let uri = params
-                    .arguments
-                    .first()
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let keys: Vec<String> = params
-                    .arguments
-                    .get(1)
-                    .and_then(json_model)
-                    .and_then(|v| v.as_array().cloned())
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let ws = self
-                    .dispatcher
-                    .workspace
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let cfg = self.config.read().await.clone();
-                let env = crate::features::project_commands::Env {
-                    ws: &ws,
-                    vm_home: vm_home(&cfg),
-                    root_paths: &cfg.root_paths,
-                };
-                let option = self.project_option_resolver().await;
-                crate::features::project_commands::get_settings(&env, &uri, &keys, option)
-                    .map(Some)
-                    .map_err(internal_error)
-            }
-            "java.navigate.openTypeHierarchy" => {
-                Ok(crate::features::type_hierarchy::open_type_hierarchy(
-                    &self.dispatcher,
-                    &params.arguments,
-                )
-                .await)
-            }
-            "java.navigate.resolveTypeHierarchy" => {
-                Ok(crate::features::type_hierarchy::resolve_type_hierarchy(
-                    &self.dispatcher,
-                    &params.arguments,
-                )
-                .await)
-            }
-            _ => {
-                // `WorkspaceExecuteCommandHandler.executeCommand`.
-                crate::features::execute_command::WorkspaceExecuteCommandHandler::instance()
-                    .execute_command(Some(&params))
-            }
-        }
+        result
     }
 }
 
@@ -4130,6 +4166,13 @@ mod json_utility_test {
         assert_eq!(Some(object.clone()), json_model(&object));
         let position2: Position = serde_json::from_value(json_model(&object).unwrap()).unwrap();
         assert_eq!(position, position2);
+    }
+
+    #[test]
+    fn test_map() {
+        let map = serde_json::json!({ "line": 5, "character": 3 });
+        let position: Position = serde_json::from_value(json_model(&map).unwrap()).unwrap();
+        assert_eq!(Position::new(5, 3), position);
     }
 
     #[test]

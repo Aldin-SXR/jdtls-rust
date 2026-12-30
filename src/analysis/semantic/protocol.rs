@@ -824,8 +824,10 @@ pub struct SigCandidate {
     pub match_types: Vec<String>,
     /// Simple names of the declared (unsubstituted) parameter types (`IMethod.getParameterTypes`).
     pub declared_types: Vec<String>,
-    /// Raw Javadoc comment of the declaration, when requested and available.
-    pub javadoc: Option<String>,
+    /// Main description of the declaration's Javadoc, when requested.
+    pub documentation: Option<String>,
+    /// `@param` descriptions by parameter name.
+    pub parameter_docs: Option<HashMap<String, String>>,
 }
 
 /// An AST node visited by the jdt.ls `InlayHintVisitor`, with its bindings

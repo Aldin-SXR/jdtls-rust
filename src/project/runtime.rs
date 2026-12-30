@@ -593,7 +593,7 @@ pub fn environment_version(name: &str) -> Option<String> {
                 "J2SE" => ["1.2", "1.3", "1.4", "1.5"].contains(&version),
                 "JavaSE" => {
                     super::compare_java_versions(version, "1.6") != std::cmp::Ordering::Less
-                        && super::compare_java_versions(version, "26")
+                        && super::compare_java_versions(version, super::LATEST_JAVA_VERSION)
                             != std::cmp::Ordering::Greater
                 }
                 _ => false,
@@ -606,7 +606,7 @@ pub fn configure_project_preview(project: &mut Project, vm: &VmInstall) {
     if project.kind == ProjectKind::Invisible && project.root.join(".settings").exists() {
         return;
     }
-    let latest = vm.major_version().as_deref() == Some("26");
+    let latest = vm.major_version().as_deref() == Some(super::LATEST_JAVA_VERSION);
     project.options.insert(
         super::ENABLE_PREVIEW.into(),
         if latest { "enabled" } else { "disabled" }.into(),

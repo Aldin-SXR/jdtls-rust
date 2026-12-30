@@ -353,6 +353,7 @@ impl InlineMethod {
         let Some(mut source) = self.source.take() else { return (Status::fatal(msg("InlineMethodRefactoring_error_noMethodDeclaration")), Vec::new()) };
         source.initialize();
         let units = self.affected_units(env, &source).await;
+        check_overridden(env, &source, &mut result).await;
         let status_severity = if self.mode == Mode::InlineSingle { severity::FATAL } else { severity::ERROR };
         let single = (self.mode == Mode::InlineSingle).then_some(self.initial_node);
         let mut changes: Vec<CuChange> = Vec::new();
@@ -410,6 +411,32 @@ impl InlineMethod {
         self.source = Some(source);
         (result, changes)
     }
+}
+
+/// `InlineMethodRefactoring.checkOverridden(status, pm)`.
+async fn check_overridden(env: &Env<'_>, source: &SourceProvider, status: &mut Status) {
+    use super::make_static::{all_subtypes, all_supertypes, is_similar};
+    use crate::semantic_ast::modifier;
+    let Some(method) = source.ast.node(source.decl).binding() else { return };
+    let Some(declaring) = method.declaring_class().filter(|_| method.modifiers() & modifier::PRIVATE == 0) else { return };
+    let mut check = |t: BindingRef<'_>, key: &str| {
+        if t.declared_methods().unwrap_or_default().iter().any(|m| !m.is_constructor() && is_similar(*m, method)) {
+            let mut label = t.name().to_owned();
+            let parameters: Vec<&str> = t.type_declaration().unwrap_or(t).type_parameters().iter().map(|p| p.name()).collect();
+            if !parameters.is_empty() && !label.contains('<') {
+                label = format!("{label}<{}>", parameters.join(", "));
+            }
+            status.add_error(crate::correction::messages::format(msg(key), &[&label]));
+        }
+    };
+    for (unit, id) in all_subtypes(env, &source.ast, declaring).await {
+        if let Some(t) = unit.node(id).binding() {
+            check(t, "InlineMethodRefactoring_checking_overridden_error");
+        }
+    }
+    let (interfaces, classes): (Vec<_>, Vec<_>) = all_supertypes(declaring).into_iter().partition(|t| t.is_interface());
+    classes.into_iter().for_each(|t| check(t, "InlineMethodRefactoring_checking_overrides_error"));
+    interfaces.into_iter().for_each(|t| check(t, "InlineMethodRefactoring_checking_implements_error"));
 }
 
 /// `SourceProvider.getDeleteEdit()`.

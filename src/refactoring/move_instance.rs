@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use tower_lsp::lsp_types::Url;
 
 use super::extract_temp::{import_context, CuRewrite};
-use super::move_handler::{cu_ops, message_of, selected_node, status_string, with_context, MoveResult, Selection};
+use super::move_handler::{cu_ops, message_of, has_binary_references, selected_node, with_context, MoveResult, Moved, Selection};
 use super::move_static::{find_type, insertion_index};
 use super::move_visibility::{Adjustments, Referencing};
 use super::naming::{suggest_variable_names, VarKind};
@@ -518,7 +518,7 @@ pub fn possible_targets(env: &Env<'_>, sel: &Selection) -> Result<Vec<Value>, St
 // ─── The change ─────────────────────────────────────────────────────────────
 
 fn fail(status: &Status) -> String {
-    format!("Failed to move instance method. Reason: {}", status_string(status))
+    format!("Failed to move instance method. Reason:\n{}", super::confirmation::messages(status, true))
 }
 
 /// `Strings.getImportedTypeNames(sourceCu, targetCu)`.
@@ -611,7 +611,7 @@ pub async fn move_instance_method(env: &Env<'_>, sel: &Selection, destination: &
         adjustments.adjust_outgoing(env, &ast, &referencing, method, &method_key).await;
     }
     // `RefactoringStatus.hasError()`: the non-fatal errors of the final conditions and of the call sites.
-    let mut has_error = conflicting_errors(method, target, target_type_declaration, &target_name, &method_name, needs_target);
+    let mut status = conflicting_errors(env, &target_ast, method, target, target_type_declaration, &target_name, needs_target).await;
     // VisibilityAdjustingArgumentFactory.adjustTypeVisibility (createMethodArguments)
     {
         let parameters = method.list("parameters");
@@ -784,6 +784,13 @@ pub async fn move_instance_method(env: &Env<'_>, sel: &Selection, destination: &
     let mut sites: Vec<Site> = Vec::new();
     if let Some(locations) = crate::features::navigation::references(env.dispatcher, &url, ast.position(name_node.start()), false).await {
         let mut known: Vec<Arc<Ast>> = Vec::new();
+        let binary = match name_node.binding() {
+            Some(declared) => has_binary_references(env, &url, declared).await,
+            None => false,
+        };
+        if binary {
+            status.add_error(msg("ReferencesInBinaryContext_binaryRefsNotUpdated"));
+        }
         for location in locations {
             let location_ast = match known.iter().find(|a| a.uri == location.uri.as_str()) {
                 Some(a) => a.clone(),
@@ -846,12 +853,14 @@ pub async fn move_instance_method(env: &Env<'_>, sel: &Selection, destination: &
             if target.is_field() && invocation.is(NodeKind::MethodInvocation) && invocation.child("expression").is_some() {
                 let call_package = site.ast.root().child("package").and_then(|p| p.child("name")).map(|n| n.identifier()).unwrap_or_default();
                 let access = adjusted_target_access(env, &ast, &mut adjustments, target, target_type, &call_package, &options).await;
-                has_error |= access.error;
+                if access.error {
+                    status.add_error(crate::correction::messages::format(msg("MoveInstanceMethodProcessor_cannot_access_or_adjust"), &[target_type.qualified_name()]));
+                }
                 getter = access.getter;
             }
             let unit = units.get_mut(&site.ast.uri).expect("call site unit");
             let inliner = Inliner { method, target, needs_target, method_name: &method_name, getter };
-            if !inliner.inline(unit, invocation, &mut has_error) {
+            if !inliner.inline(unit, invocation, &mut status) {
                 removable = false;
             }
         }
@@ -906,7 +915,7 @@ pub async fn move_instance_method(env: &Env<'_>, sel: &Selection, destination: &
             changes.push(unit.cu.into_change());
         }
     }
-    cu_ops(env, changes).await
+    Ok(Moved { ops: cu_ops(env, changes).await?, status })
 }
 
 /// A reference to the moved method.
@@ -930,29 +939,61 @@ fn package_of(b: BindingRef<'_>) -> String {
     b.type_declaration().unwrap_or(b).package_name().unwrap_or("").to_owned()
 }
 
-/// The non-fatal errors of `checkConflictingTarget`, `checkConflictingMethod` and
-/// `checkTargetNullCheck`; they make `RefactoringStatus.hasError()` true.
-fn conflicting_errors(method: Node<'_>, target: BindingRef<'_>, target_type: BindingRef<'_>, target_name: &str, method_name: &str, needs_target: bool) -> bool {
+/// The non-fatal problems `MoveInstanceMethodProcessor.checkFinalConditions` finds before the change
+/// is created.
+async fn conflicting_errors(env: &Env<'_>, target_ast: &Arc<Ast>, method: Node<'_>, target: BindingRef<'_>, target_type: BindingRef<'_>, target_name: &str, needs_target: bool) -> Status {
+    let format = crate::correction::messages::format;
+    let mut status = Status::ok();
+    let method_name = method.child("name").map(|n| n.identifier()).unwrap_or_default();
+    // checkConflictingTarget
     let parameters = method.list("parameters");
     if parameters.iter().any(|p| p.child("name").is_some_and(|n| n.identifier() == target_name)) {
-        return true;
+        status.add_error(msg("MoveInstanceMethodProcessor_target_name_already_used"));
     }
-    let mut count = parameters.len() as i32;
-    if !target.is_field() {
-        count -= 1;
+    // checkConflictingMethod
+    let count = parameters.len() as i32 - i32::from(!target.is_field()) + i32::from(needs_target);
+    for _ in target_type.declared_methods().unwrap_or_default().iter().filter(|m| m.name() == method_name && m.parameter_types().len() as i32 == count) {
+        status.add_error(format(msg("MoveInstanceMethodProcessor_method_already_exists"), &[&method_name, target_type.name()]));
     }
-    if needs_target {
-        count += 1;
+    // checkOverrideOuterMethod
+    let types: Vec<String> = parameters.iter().filter_map(|p| p.child("type")).map(|t| t.source_text()).collect();
+    let key = target_type.key().to_owned();
+    for (unit, id) in super::make_static::all_subtypes(env, target_ast, target_type).await {
+        let subtype = unit.node(id);
+        let Some(binding) = subtype.binding().filter(|b| b.is_local() || b.is_anonymous()) else { continue };
+        let direct = binding.superclass().into_iter().chain(binding.interfaces()).any(|s| s.type_declaration().unwrap_or(s).key() == key);
+        let mut inherited: Vec<String> = Vec::new();
+        let mut current = (!binding.is_anonymous()).then_some(binding);
+        while let Some(t) = current {
+            inherited.push(t.qualified_name().to_owned());
+            current = t.superclass();
+        }
+        let conflict = direct && subtype.descendants().filter(|n| n.is(NodeKind::MethodInvocation)).any(|call| {
+            let Some(called) = call.method_binding().filter(|b| b.name() == method_name) else { return false };
+            let own = called.declaring_class().is_some_and(|d| inherited.iter().any(|i| i == d.qualified_name()));
+            !own && called.parameter_types().iter().map(|p| p.qualified_name()).eq(types.iter().map(String::as_str))
+        });
+        if conflict {
+            status.add_error(format(msg("MoveInstanceMethodProcessor_method_will_override_call_in_inner_subclass"), &[binding.qualified_name()]));
+        }
     }
-    if target_type.declared_methods().unwrap_or_default().iter().any(|m| m.name() == method_name && m.parameter_types().len() as i32 == count) {
-        return true;
-    }
-    method.descendants().any(|n| {
+    // checkTargetNullCheck
+    let compared = method.descendants().any(|n| {
         n.is(NodeKind::InfixExpression)
             && matches!(n.simple("operator"), Some("==") | Some("!="))
             && n.child("rightOperand").is_some_and(|r| r.is(NodeKind::NullLiteral))
             && n.child("leftOperand").is_some_and(|l| l.kind().is_name() && l.binding().is_some_and(|b| same_key(b, target)))
-    })
+    });
+    if compared {
+        status.add_error(format(msg("MoveInstanceMethodProcessor_target_null_comparison"), &[target.name()]));
+    }
+    status
+}
+
+/// `BindingLabelProviderCore.getBindingLabel(method, ALL_FULLY_QUALIFIED)`.
+fn method_label(method: BindingRef<'_>) -> String {
+    let declaring = method.declaring_class().map(|d| d.qualified_name().to_owned()).unwrap_or_default();
+    format!("{declaring}.{}({})", method.name(), if method.parameter_types().is_empty() { "" } else { "..." })
 }
 
 /// `VisibilityAdjustingArgumentFactory.adjustTypeVisibility(binding)`.
@@ -1048,16 +1089,7 @@ async fn is_overridden_or_overriding(env: &Env<'_>, ast: &Arc<Ast>, declaring: B
             return true;
         }
     }
-    fn supertypes<'a>(t: BindingRef<'a>, out: &mut Vec<BindingRef<'a>>, seen: &mut HashSet<String>) {
-        for s in t.superclass().into_iter().chain(t.interfaces()) {
-            if seen.insert(s.key().to_owned()) {
-                out.push(s);
-                supertypes(s, out, seen);
-            }
-        }
-    }
-    let mut supers = Vec::new();
-    supertypes(declaring, &mut supers, &mut HashSet::new());
+    let supers = super::make_static::all_supertypes(declaring);
     supers.iter().any(|s| s.declared_methods().unwrap_or_default().iter().any(|m| !m.is_constructor() && is_similar(*m, method)))
 }
 
@@ -1601,9 +1633,13 @@ struct Inliner<'a, 'b> {
 }
 
 impl Inliner<'_, '_> {
+    fn message(&self, key: &str) -> String {
+        crate::correction::messages::format(msg(key), &[&self.method.binding().map(method_label).unwrap_or_default()])
+    }
+
     /// `createInlinedMethodInvocation`: `false` when the call site cannot be inlined (the status
     /// gets an error and the invocation stays as it is).
-    fn inline(&self, unit: &mut Unit, invocation: Node<'_>, has_error: &mut bool) -> bool {
+    fn inline(&self, unit: &mut Unit, invocation: Node<'_>, status: &mut Status) -> bool {
         let arguments_prop = "arguments";
         let rw = &mut unit.cu.rewrite;
         if invocation.is(NodeKind::SuperMethodInvocation) {
@@ -1625,7 +1661,7 @@ impl Inliner<'_, '_> {
                 for (i, arg) in invocation.list(arguments_prop).iter().enumerate() {
                     if parameters.get(i).and_then(|p| p.binding()).is_some_and(|b| same_key(b, self.target)) {
                         if arg.is(NodeKind::NullLiteral) {
-                            *has_error = true;
+                            status.add_error(self.message("MoveInstanceMethodProcessor_no_null_argument"));
                             return false;
                         }
                         if !arg.is(NodeKind::ThisExpression) {
@@ -1649,7 +1685,7 @@ impl Inliner<'_, '_> {
             let mut access_is_field = false;
             if let Some(e) = expression {
                 // createInlinedTargetExpression: `expression.target`, or `expression.getTarget()`
-                if *has_error {
+                if status.has_error() {
                     return false;
                 }
                 let copy = rw.create_copy_target(e.id);
@@ -1687,8 +1723,8 @@ impl Inliner<'_, '_> {
                 if index < bindings.len() && arguments.len() > index {
                     let argument = arguments[index];
                     if argument.is(NodeKind::NullLiteral) || argument.is(NodeKind::LambdaExpression) {
-                        // MoveInstanceMethodProcessor_no_null_argument / _no_lambdas
-                        *has_error = true;
+                        let key = if argument.is(NodeKind::NullLiteral) { "MoveInstanceMethodProcessor_no_null_argument" } else { "MoveInstanceMethodProcessor_no_lambdas" };
+                        status.add_error(self.message(key));
                         return false;
                     }
                     if argument.is(NodeKind::ThisExpression) {

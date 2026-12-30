@@ -70,7 +70,7 @@ fn test_resource_filters() {
     let mut ws = manager_fixture::workspace();
     ws.import_projects(&["maven/salut"]);
     let results = manager_fixture::filters(
-        &mut ws, "salut", &["/node_modules", "/.git", "/src"],
+        &mut ws, "foo.bar-salut", &["/node_modules", "/.git", "/src"],
         vec![json!({}), json!({"patterns":["node_modules", "\\.git"]}), json!({"patterns":null})],
     );
     assert_eq!(json!([false, false, false]), results[0]["filtered"]);
@@ -85,7 +85,7 @@ fn test_invalid_resource_filters() {
     let patterns = vec!["**/node_modules/**", "node_modules", "\\.git"];
     assert_eq!(3, patterns.len());
     let results = manager_fixture::filters(
-        &mut ws, "salut", &[], vec![json!({"patterns":patterns})],
+        &mut ws, "foo.bar-salut", &[], vec![json!({"patterns":patterns})],
     );
     assert_eq!(
         2, results[0]["patterns"].as_array().expect("resource filters").len(),

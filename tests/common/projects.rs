@@ -544,3 +544,19 @@ pub fn markers_to_string(markers: &[(String, Value)]) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// The names of the imported projects, without the default project.
+pub fn names_of(ws: &mut Workspace) -> Vec<String> {
+    let mut names: Vec<String> = ws
+        .project_locations(true)
+        .into_iter()
+        .map(|dir| {
+            let text = std::fs::read_to_string(dir.join(".project")).unwrap_or_default();
+            let name = text.split_once("<name>").and_then(|(_, rest)| rest.split_once("</name>")).map(|(name, _)| name.to_owned());
+            name.unwrap_or_else(|| dir.display().to_string())
+        })
+        .filter(|name| name != "jdt.ls-java-project")
+        .collect();
+    names.sort();
+    names
+}

@@ -71,6 +71,71 @@ final class LibraryReferences {
         return out;
     }
 
+    /**
+     * Whether a class file of the application libraries (archives and class folders)
+     * refers to the type with this binary name, or to its {@code member}.
+     */
+    static boolean anyReferences(List<String> classpath, String type, String member) {
+        String owner = type.replace('.', '/');
+        byte[] needle = (member == null ? owner : member).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        for (String library : classpath) {
+            if (RuntimeImage.isImage(library)) continue;
+            File file = new File(library);
+            try {
+                if (file.isFile()) {
+                    try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(file)) {
+                        for (var entries = zip.entries(); entries.hasMoreElements();) {
+                            var entry = entries.nextElement();
+                            if (!entry.getName().endsWith(".class")) continue;
+                            try (java.io.InputStream in = zip.getInputStream(entry)) {
+                                if (refersTo(in.readAllBytes(), owner, member, needle)) return true;
+                            }
+                        }
+                    }
+                } else if (file.isDirectory()) {
+                    List<java.nio.file.Path> classes;
+                    try (java.util.stream.Stream<java.nio.file.Path> paths = java.nio.file.Files.walk(file.toPath())) {
+                        classes = paths.filter(p -> p.toString().endsWith(".class")).toList();
+                    }
+                    for (java.nio.file.Path path : classes) {
+                        if (refersTo(java.nio.file.Files.readAllBytes(path), owner, member, needle)) return true;
+                    }
+                }
+            } catch (java.io.IOException | java.io.UncheckedIOException unreadable) {
+                // An unreadable library refers to nothing.
+            }
+        }
+        return false;
+    }
+
+    private static boolean refersTo(byte[] bytes, String owner, String member, byte[] needle) {
+        if (!contains(bytes, needle)) return false;
+        IClassFileReader reader;
+        try {
+            reader = new org.eclipse.jdt.internal.core.util.ClassFileReader(bytes, IClassFileReader.CONSTANT_POOL);
+        } catch (Exception malformed) {
+            return false;
+        }
+        String self = new String(reader.getClassName());
+        if (self.equals(owner) || self.startsWith(owner + "$")) return false;
+        IConstantPool pool = reader.getConstantPool();
+        for (int i = 1; i < pool.getConstantPoolCount(); i++) {
+            int kind = pool.getEntryKind(i);
+            if (member == null) {
+                if (kind == IConstantPoolConstant.CONSTANT_Class && owner.equals(new String(pool.decodeEntry(i).getClassInfoName()))
+                        || kind == IConstantPoolConstant.CONSTANT_Utf8 && new String(pool.decodeEntry(i).getUtf8Value()).contains("L" + owner + ";")) {
+                    return true;
+                }
+            } else if (kind == IConstantPoolConstant.CONSTANT_Fieldref || kind == IConstantPoolConstant.CONSTANT_Methodref
+                    || kind == IConstantPoolConstant.CONSTANT_InterfaceMethodref) {
+                IConstantPoolEntry entry = pool.decodeEntry(i);
+                char[] name = kind == IConstantPoolConstant.CONSTANT_Fieldref ? entry.getFieldName() : entry.getMethodName();
+                if (owner.equals(new String(entry.getClassName())) && member.equals(new String(name))) return true;
+            }
+        }
+        return false;
+    }
+
     /** Class files of the JDK (jrt modules in name order) referencing {@code element}. */
     static List<ClassFileDesc> jrtCandidates(String library, IBinding element, ITypeBinding owner,
             java.util.Set<String> systemModules) {

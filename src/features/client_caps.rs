@@ -337,6 +337,14 @@ pub fn set(caps: &ClientCapabilities) {
     *PREFS.write().unwrap_or_else(|e| e.into_inner()) = ClientPreferences::new(Some(caps.clone())).ok();
 }
 
+pub fn is_progress_report_supported() -> bool {
+    with(|p| p.extended_flag("progressReportProvider"))
+}
+
+pub fn is_work_done_progress_supported() -> bool {
+    with(ClientPreferences::is_work_done_progress_supported)
+}
+
 fn with(f: impl FnOnce(&ClientPreferences) -> bool) -> bool {
     PREFS.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(f)
 }

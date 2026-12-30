@@ -4,7 +4,7 @@
 # The server lives in .oracle/jdtls-<version> (see docs/PORTING.md).
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-JDTLS="${JDTLS_ORACLE_HOME:-$ROOT/.oracle/jdtls-1.58.0}"
+JDTLS="${JDTLS_ORACLE_HOME:-$ROOT/.oracle/jdtls-1.64.0}"
 DATA="${1:?usage: oracle-jdtls.sh <data-dir>}"
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) CFG=config_mac_arm ;;

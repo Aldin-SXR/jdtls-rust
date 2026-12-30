@@ -63,7 +63,11 @@ impl ProjectImporter for Builtin {
         previous: Option<&Workspace>, configurations: Option<&[PathBuf]>) {
         let projects = match self {
             Self::Gradle => super::gradle::import(root, settings, workspace, configurations),
-            Self::Maven => super::maven::import(root, settings, workspace, configurations),
+            Self::Maven => {
+                let (projects, failed) = super::maven::import_with_failures(root, settings, workspace, configurations);
+                workspace.failed_poms.extend(failed);
+                projects
+            }
             Self::Eclipse => super::eclipse::import(root, settings, workspace, configurations),
             Self::Invisible => { workspace.import_invisible(root, settings, previous, configurations); return; }
         };

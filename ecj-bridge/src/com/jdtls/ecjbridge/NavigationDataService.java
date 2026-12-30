@@ -2395,6 +2395,29 @@ final class NavigationDataService {
             }
             return out;
         }
+        try {
+            return resolveClassFiles(descs, options, sources);
+        } catch (RuntimeException crash) {
+            // jdt.ls resolves only the method bodies with a possible match; whole
+            // units also reach expressions the compiler crashes on. Such a unit must
+            // not cost the others their results: retry in halves, and the unit
+            // itself against the class files of the other candidates.
+            if (descs.size() > 1) {
+                int middle = descs.size() / 2;
+                out.addAll(parseClassFiles(descs.subList(0, middle), options, sources));
+                out.addAll(parseClassFiles(descs.subList(middle, descs.size()), options, sources));
+                return out;
+            }
+            if (!sources.isEmpty()) return parseClassFiles(descs, options, Map.of());
+            java.util.logging.Logger.getLogger(NavigationDataService.class.getName()).log(
+                    java.util.logging.Level.WARNING, "Cannot resolve " + descs.get(0).key(), crash);
+            return out;
+        }
+    }
+
+    private static List<Unit> resolveClassFiles(List<ClassFileDesc> descs, Options options,
+            Map<String, Map<String, java.util.function.Supplier<org.eclipse.jdt.internal.compiler.env.ICompilationUnit>>> sources) {
+        List<Unit> out = new ArrayList<>();
         Path tmp = null;
         try {
             tmp = Files.createTempDirectory("jdtls-cf");

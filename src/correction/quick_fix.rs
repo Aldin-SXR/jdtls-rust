@@ -9,8 +9,10 @@ use tower_lsp::lsp_types::{CodeAction, CodeActionOrCommand, Command};
 use super::edit::Env;
 use super::handler::{Entry, Request};
 use super::{kind, messages, ProblemLocation, Proposal};
+use super::annotation_fixes as annotations;
 use super::null_annotations as null;
 use crate::semantic_ast::problem as p;
+use crate::semantic_ast::NodeKind;
 
 /// `DiagnosticsHandler.NON_PROJECT_JAVA_FILE` / `NOT_ON_CLASSPATH`.
 pub const NON_PROJECT_JAVA_FILE: i32 = 0x10;
@@ -89,7 +91,18 @@ async fn process(env: &Env<'_>, req: &Request<'_>, problem: &ProblemLocation, pr
     }
     let ctx = &req.context;
     match id {
-        p::UnusedImport | p::DuplicateImport | p::CannotImportPackage | p::ConflictingImport | p::ImportNotFound => super::reorg::remove_import_statement_proposals(ctx, problem, proposals),
+        p::UnusedImport | p::DuplicateImport | p::CannotImportPackage | p::ConflictingImport => super::reorg::remove_import_statement_proposals(ctx, problem, proposals),
+        p::ImportNotFound => {
+            super::reorg::remove_import_statement_proposals(ctx, problem, proposals);
+            super::requires_module::import_not_found(env, ctx, problem, proposals).await;
+        }
+        p::NotAccessibleType => {
+            if !super::requires_module::import_not_found(env, ctx, problem, proposals).await {
+                if let Some(name) = problem.covered_node(ctx.ast()).filter(|n| n.is(NodeKind::SimpleName) || n.is(NodeKind::QualifiedName)) {
+                    super::requires_module::requires_module(env, ctx, name, super::relevance::IMPORT_NOT_FOUND_ADD_REQUIRES_MODULE, proposals, true).await;
+                }
+            }
+        }
         p::PublicClassMustMatchFileName => super::reorg::wrong_type_name_proposals(env, ctx, problem, proposals).await,
         p::PackageIsNotExpectedPackage => super::reorg::wrong_package_decl_name_proposals(env, ctx, problem, proposals).await,
         p::FeatureNotSupported => super::reorg::need_higher_compliance_proposals(env, ctx, problem, proposals, None).await,
@@ -107,7 +120,9 @@ async fn process(env: &Env<'_>, req: &Request<'_>, problem: &ProblemLocation, pr
         | p::DuplicateField
         | p::DuplicateMethod
         | p::DuplicateTypeVariable
-        | p::DuplicateNestedType => super::local_corrections::invalid_variable_names(ctx, problem, proposals),
+        | p::DuplicateNestedType
+        | p::LambdaRedeclaresLocal
+        | p::LambdaRedeclaresArgument => super::local_corrections::invalid_variable_names(ctx, problem, proposals),
         p::UnusedObjectAllocation => super::local_corrections::unused_allocation(env, ctx, problem, proposals).await,
         p::UnterminatedString => super::local_corrections::add_quote(ctx, problem, proposals),
         p::InvalidOperator => super::local_corrections::invalid_operator(ctx, problem, proposals),
@@ -329,9 +344,24 @@ async fn process(env: &Env<'_>, req: &Request<'_>, problem: &ProblemLocation, pr
             }
         }
         p::MissingNonNullByDefaultAnnotationOnPackage => null::add_missing_default_nullness_proposal(env, ctx, problem, proposals).await,
+        p::ShouldImplementHashcode => super::missing_hash_code::proposals(ctx, problem, proposals),
+        p::NonGenericType => annotations::remove_mismatched_arguments(ctx, problem, proposals),
+        p::MissingOverrideAnnotation | p::MissingOverrideAnnotationForInterfaceMethodImplementation => annotations::add_override_annotation(ctx, problem, proposals),
+        p::FieldMissingDeprecatedAnnotation | p::MethodMissingDeprecatedAnnotation | p::TypeMissingDeprecatedAnnotation | p::MemberOfDeprecatedTypeNotDeprecated => {
+            annotations::add_deprecated_annotation(ctx, problem, proposals)
+        }
+        p::PotentialHeapPollutionFromVararg => annotations::add_safe_varargs(ctx, problem, proposals),
+        p::UnsafeGenericArrayForVarargs => annotations::add_safe_varargs_to_declaration(env, ctx, problem, proposals).await,
+        p::SafeVarargsOnFixedArityMethod | p::SafeVarargsOnNonFinalInstanceMethod => annotations::remove_safe_varargs(ctx, problem, proposals),
+        p::DereferencingNullableExpression | p::NullityMismatchingTypeAnnotation => null::replace_nullable_annotation_proposal(env, ctx, problem, proposals).await,
+        p::ContradictoryNullAnnotations => null::remove_contradictory_annotation_proposals(ctx, problem, proposals),
+        p::TypeAnnotationAtQualifiedName | p::IllegalTypeAnnotationsInStaticMemberAccess | p::NullAnnotationAtQualifyingType | p::IllegalAnnotationForBaseType => {
+            annotations::move_type_annotation(ctx, problem, proposals)
+        }
         _ => {}
     }
     super::suppress_warnings::suppress_warnings_proposals(env, ctx, problem, proposals).await;
+    super::problem_severity::configure_problem_severity(env, ctx, problem, proposals);
 }
 
 /// `QuickFixProcessor.addAddAllMissingImportsProposal`: only when an

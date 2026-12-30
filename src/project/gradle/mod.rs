@@ -395,6 +395,16 @@ fn project_from_model(p: &model::ModelProject, settings: &ImportSettings) -> Pro
                     || e.is_jre_container()
                     || e.path == super::GRADLE_CONTAINER
             });
+            // `ScalaGradleSupport.addDefaultScalaOutputPaths`
+            for source_set in ["main", "test"] {
+                let output = dir.join("build/classes/scala").join(source_set);
+                let scala = dir.join("src").join(source_set).join("scala").is_dir() || output.exists();
+                if scala && !project.classpath.iter().any(|e| e.location.as_deref() == Some(&output)) {
+                    let mut entry = ClasspathEntry::new(EntryKind::Library, output.to_string_lossy().into_owned());
+                    entry.location = Some(output);
+                    project.classpath.push(entry);
+                }
+            }
         }
         project.output = Some(dir.join(default_output(p)));
     }
@@ -417,7 +427,7 @@ fn default_output(p: &model::ModelProject) -> String {
 }
 
 fn classpath_from_model(project: &Project, p: &model::ModelProject, dir: &Path) -> Vec<ClasspathEntry> {
-    let mut classpath = Vec::new();
+    let mut classpath: Vec<ClasspathEntry> = Vec::new();
     for s in &p.sources {
         let location = if s.dir.as_os_str().is_empty() {
             dir.join(&s.path)
@@ -430,7 +440,12 @@ fn classpath_from_model(project: &Project, p: &model::ModelProject, dir: &Path) 
         e.inclusions = s.includes.clone();
         e.exclusions = s.excludes.clone();
         e.location = Some(location);
-        classpath.push(e);
+        // Buildship keeps one entry per folder: the last one (the init scripts
+        // add generated folders that Gradle may already list).
+        match classpath.iter_mut().find(|known| known.path == e.path) {
+            Some(known) => *known = e,
+            None => classpath.push(e),
+        }
     }
     let jre = p
         .containers

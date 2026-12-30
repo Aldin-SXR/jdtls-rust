@@ -57,13 +57,13 @@ fn replacement(item: &Value) -> &str {
 }
 
 #[test]
-fn empty_template_preferences_produce_no_type_comment() {
+fn empty_template_preferences_use_the_default_type_comment() {
     let mut ws = workspace();
     let source = "package org.sample;\n";
     let uri = virtual_unit(&mut ws, "EmptyTemplate.java", source);
     let list = complete(&mut ws, &uri, source, source);
     assert_eq!(
-        "public class EmptyTemplate {\n\n\t${0}\n}",
+        "/**\n * EmptyTemplate\n */\npublic class EmptyTemplate {\n\n\t${0}\n}",
         replacement(&item(&list, "class"))
     );
 }

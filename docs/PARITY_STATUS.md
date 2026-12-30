@@ -3,148 +3,74 @@
 How far jdtls-rust is from eclipse.jdt.ls parity, measured against the upstream test
 suite. For how the port is done, see [PORTING.md](PORTING.md).
 
-* **Branch:** `main`, including the lifecycle/init/file-event, binary-editor,
+* **Branch:** `port/jdtls-1.64`, including the lifecycle/init/file-event, binary-editor,
   correction, completion, project-manager and performance integrations.
-* **Reference:** eclipse.jdt.ls 1.58.0. The upstream checkout is 1.58.0-SNAPSHOT
-  (2026-04-10), and the oracle in `.oracle/` is the 1.58.0 release.
-* **Last updated:** test results 2026-10-11; "Next steps" and "Known differences" were
-  checked against the code on 2026-12-29.
+* **Reference:** eclipse.jdt.ls 1.64.0 (2026-12-04). The oracle in `.oracle/` is the 1.64.0
+  release. Results further down that name 1.58.0 were recorded before the target moved.
+* **Runtime:** the server needs JDK 25 or newer, as jdt.ls 1.64.0 does. Projects can target
+  older JDKs.
+* **Last updated:** 2026-12-30.
 
 ## Summary
 
-The upstream suite at the `v1.58.0` tag has 2,117 tests (`@Test` and
-`@ParameterizedTest` methods) in 198 classes (`org.eclipse.jdt.ls.tests` and
-`org.eclipse.jdt.ls.tests.syntaxserver`). The current method-count summary comes from
-`scripts/parity-count.py`; `scripts/audit-upstream-tests.py` independently checks
-that every annotated upstream method has a Rust function name. Neither script
-establishes that the implementation is complete or that a test passes.
+The upstream suite at the `v1.64.0` tag has 2,514 tests (`@Test` and `@ParameterizedTest`
+methods) in 225 classes. The counts come from `scripts/parity-count.py`, and
+`scripts/audit-upstream-tests.py` lists the exact methods without a port. Both read the
+`eclipse.jdt.ls/` checkout, so check out the tag first. They count test names: they show
+neither that a test passes nor that the behavior is complete.
 
 | | Tests | Share of upstream |
 |---|---:|---:|
-| Method names ported | 2,117 | 100.0% |
-| Enabled (not ignored) | 2,111 | 99.7% |
-| Upstream ports marked `#[ignore]` | 6 | 0.3% |
-| Unmatched annotated methods | 0 | 0.0% |
+| Ported | 2,471 | 98.3% |
+| Enabled (not ignored) | 2,465 | 98.1% |
+| Marked `#[ignore]` | 6 | 0.2% |
+| Not ported | 43 | 1.7% |
 
-The bundle adapters use the production native Equinox host. Ten resource,
-project-manager, navigation, signature-help and generated-symbol ports have
-also been restored. This batch restores two more ignored ports:
+The last full run (2026-12-30, JDK 25, one suite at a time) had 4,099 passes, 18 failures and
+6 ignored tests, the extra regression tests included. All 18 pass now, after fixes or with the
+JDK they need. The fixes came after that run: only the suites they affect were run again (the
+last 30 suites: 595 passes, no failures), not the full set.
 
-* Module completion resolution uses actual `module-info.java` sources, native
-  JDT declaration/binding facts and the Rust Javadoc renderer. The original
-  assertions pass with a real JDK 25. Six full plain-text/Markdown snapshots
-  match jdt.ls 1.58.0, including both links in the `java.base` documentation.
-* POM diagnostic reset exercises the upstream resource and project-manager
-  APIs directly. Builds publish stale POM diagnostics once. Configuration
-  updates collect active Maven modules and preserve the configuration and
-  warning of inactive modules. The original three-warning, ordering and reset
-  assertions pass against Rust and the real oracle.
+`extra_language_features` was recorded again from jdt.ls 1.64.0: 413 of its 414 scenarios give
+the same answers here. The remaining one, `incoming_lambda`, differs in the range of one local
+class of the JDK. The other features added since 1.58.0 are covered by the ported tests, but
+were not compared with the 1.64.0 server request by request.
 
-The affected root suites passed 671 tests with zero failures
-(`/tmp/jdtls-fixes/ignored-restoration-affected-root-regressions.log`). The
-fresh complete matrix in `/tmp/jdtls-parity-20261011-ignored-restoration`
-finished with script exit 0:
+### Tests without a port
 
-| Environment | Passed | Failed | Ignored | Completed targets | Cargo exit |
-|---|---:|---:|---:|---:|---:|
-| JDK 25 without sources | 3,454 | 4 | 6 | 223 | 101 |
-| JDK 21 | 3,453 | 5 | 6 | 223 | 101 |
-| JDK 25 with sources | 6 | 0 | 0 | 2 | 0 |
-
-No test failed in every environment that ran it. The four JDK 25 failures
-require sources or the Gradle/JDK 21 environment. The five JDK 21 failures
-require Java 22–25 or the source-free parameter naming used by the original
-extract-variable assertion. Every one passes in another appropriate profile.
-The source-enabled profile matched all 414 exact language scenarios and
-passed all five runtime configuration regressions. Fixtures were restored
-and the runner stopped its own compiler daemons.
-
-The remaining six ignored original tests fail against both Rust and jdt.ls
-1.58.0. Five are disabled upstream; the sixth expects missing-nature
-messages that the current upstream diagnostic policy explicitly suppresses.
-Their exact inputs and assertions are preserved; details and reproductions
-are recorded below. Full behavioral parity is not established by method-name
-coverage or enabled counts.
-Our regression suites and non-port unit tests are excluded from the upstream
-counts. The enabled Javadoc corpus compares 15 inputs with recorded Eclipse
-Markdown and plain-text outputs; all 30 comparisons pass.
-
-The Java 26 module-environment checks passed, including the Maven importer;
-the latest navigation and importer regression run passed 143 enabled tests
-with three ignored (`/tmp/jdtls-fixes/navigation-after-final-constructor-and-subtype-order.log`).
-Four ChangeUtil ports, three Environment ports, and two StatusFactory ports
-now exercise production implementations and pass. The two completion-ranking
-provider ports pass against the in-process production completion handler and
-selection notification. Actual ECJ bytecode is written to saved projects'
-output folders, enabling the settings and watched-file build-output ports; their
-broader regression run passed 55 enabled tests with seven ignored.
-Workspace resource handles and standalone compilation-unit links enable the
-three JDTUtils file/folder/link ports. The two resource unit tests and the
-standalone link integration test passed. The broader resource regression run passed 58 enabled tests with four ignored
-(`/tmp/jdtls-fixes/standalone-links-and-resource-regressions.log`).
-The bundled Javadoc corpus is now enabled with nonempty-input and mismatch
-assertions; all 30 Javadoc tests pass, including 15 Markdown and 15 plain-text
-comparisons with native converter outputs. Binary reference searches now compile
-all indexed module candidates before applying the search scope and group
-class files using JDT's fallback source names. With complete native compiler batches, both String-reference variants and
-both JDK method-reference variants match the oracle exactly
-(`/tmp/jdtls-fixes/native-complete-batches-critical-scenarios.log`). Both incoming
-library-call checks also match after this change
-(`/tmp/jdtls-fixes/incoming-after-native-full-batches.log`). Both Runnable and
-List subtype scenarios now match exactly using enclosing-method descriptor
-dependencies and observable-root ordering
-(`/tmp/jdtls-fixes/subtypes-model-fqn-and-observable-roots.log`). Both Object
-constructor searches now match every location, duplicate and ordering position
-in the complete 414-scenario run. Source constructor declarations are reported
-once when the implicit-super visitor also encounters their declaration range.
-The standalone-compilation-unit workspace-job port runs against production
-project scheduling rules; it and both resource-handle unit tests pass
-(`/tmp/jdtls-fixes/workspace-job-after-project-isolation-fix.log`). The shared-index port passes with a real native index, a validated file
-header and a timestamp matching its runtime library
-(`/tmp/jdtls-fixes/shared-index-running-vm-fallback.log`). The same port also
-passes against jdt.ls 1.58.0
-(`/tmp/jdtls-fixes/shared-index-native-oracle-validation.log`). A direct native probe indexed all 27,054 JDK class files,
-reopened the resulting JDT disk index and found method references.
-
-Seventeen ignored ports are now enabled: the eleven BundleUtils tests,
-two quick-fix tests restored to the original stub JDK, the project-level marker
-test with its original runtime condition, Java 10 hover with TestVMType,
-nullable JSON target validation, and pre-cancelled workspace builds.
-The bundle tests passed with original Equinox jars on JDK 21 and 25. The latest
-native command-registry integration also passed. Both quick-fix tests and the
-project marker test passed against Rust and jdt.ls 1.58.0 with unchanged assertions.
-Java 10 hover passed against the native TestVMType oracle fixture and the
-in-process Rust handler. Every test target compiled, and the affected root suites passed 179 tests
-with zero failures (`/tmp/jdtls-fixes/root-integrated-ports-verification`).
-The two Lombok completion ports also passed on JDK 21 and 25 after explicit
-Java-agent forwarding and agent-specific compiler socket isolation. The invalid
-Maven project port passed on both the ignored audit's JDK 21 and the subsequent
-JDK 25 check; its ignore has been removed without changing assertions.
-The matrix in `/tmp/jdtls-parity-20261011-native-bundles-and-runtime-fixtures`
-completed before the ten resource/symbol ports and the two restorations
-summarized above. Its 18 ignores are historical; the current count is six.
+| Tests | Count | Why |
+|---|---:|---|
+| `PreviewFeatureMigrationTest` | 28 | jdt.ls saves the settings of a folder without a build file and asks before it updates outdated preview settings. This server works them out again on every import, so they can't become outdated. |
+| `OnDemandImportManagerTest` | 4 | They close the projects of an earlier session. This server keeps none. |
+| `InvisibleProjectBuildSupportTest` | 3 | Results of Eclipse's internal library-update job. |
+| `JDTUtilsTest` | 2 | Covered by `disabling_the_preference_only_affects_scripts_opened_later` in `tests/jsh_jsh_diagnostics_test.rs`. |
+| `JshSpikeTest`, `JshDocumentManagerTest` | 2 | One is ported in `tests/jsh_jsh_completion_test.rs`; the other repairs a half-configured Eclipse default project. |
+| `MoveHandlerTest.testConfirmationTokenFingerprintsInputsAndProblems` | 1 | Checks the text of an opaque token. |
+| `GradleProjectImporterTest.testScalaSupportTaskNoopsForNonScalaProject` | 1 | Runs a Gradle script that is identical here. |
+| `MavenProjectImporterTest.testFindContainerForLocationWithSymlinkAlias` | 1 | Not done yet. |
+| `ResourceUtilsTest.testUncUriPreservesAuthority` | 1 | Windows paths; this server runs on Unix only. |
 
 ## By upstream area
 
 | Area | Upstream | Ported | Enabled | Enabled % |
 |---|---:|---:|---:|---:|
-| handlers | 868 | 868 | 864 | 99% |
-| correction | 610 | 610 | 608 | 99% |
-| managers | 211 | 211 | 211 | 100% |
-| refactoring | 118 | 118 | 118 | 100% |
-| (root) | 72 | 72 | 72 | 100% |
-| commands | 60 | 60 | 60 | 100% |
-| preferences | 53 | 53 | 53 | 100% |
+| handlers | 927 | 926 | 922 | 99% |
+| correction | 716 | 716 | 714 | 99% |
+| managers | 255 | 246 | 246 | 96% |
+| refactoring | 148 | 148 | 148 | 100% |
+| (root) | 110 | 79 | 79 | 71% |
+| jsh | 100 | 98 | 98 | 98% |
+| commands | 74 | 74 | 74 | 100% |
+| preferences | 57 | 57 | 57 | 100% |
 | javadoc | 32 | 32 | 32 | 100% |
-| codemanipulation | 30 | 30 | 30 | 100% |
+| codemanipulation | 31 | 31 | 31 | 100% |
 | filesystem | 21 | 21 | 21 | 100% |
-| cleanup | 18 | 18 | 18 | 100% |
+| cleanup | 19 | 19 | 19 | 100% |
 | syntaxserver | 14 | 14 | 14 | 100% |
 | contentassist | 6 | 6 | 6 | 100% |
 | framework/protobuf | 2 | 2 | 2 | 100% |
 | corext | 1 | 1 | 1 | 100% |
 | javafx | 1 | 1 | 1 | 100% |
-
 
 ## Earlier class-by-class verification
 
@@ -690,8 +616,7 @@ jdt.ls 1.58.0.
 
 ## Next steps
 
-Every upstream test method is ported and only six are ignored (see "Ignored tests"), so
-`scripts/parity-count.py` no longer shows what is missing. Known open work:
+Known open work, besides the tests listed in the summary:
 
 * The gaps listed under "Known differences from jdt.ls", notably rename edge cases and
   incremental builds.
@@ -702,16 +627,15 @@ Every upstream test method is ported and only six are ignored (see "Ignored test
 
 ## Test environment
 
-`scripts/run-parity-tests.sh` runs three JDK environments and lists the tests that
+`scripts/run-parity-tests.sh` runs two JDK environments and lists the tests that
 fail everywhere they run. A test counts as passing when it passes in the environment
 it was written for. Results use test-file-qualified names, and the script exits with
 a failure status when persistent failures or Cargo infrastructure errors remain.
 
 | Environment | `JAVA_HOME` / first `java` | Used by |
 |---|---|---|
-| `jdk25` | complete JDK 25 **without** `lib/src.zip`, selected with `JDK25_NOSRC` | full suite; source attachments and Gradle require another environment |
+| `jdk25` | complete JDK 25 **without** `lib/src.zip`, selected with `JDK25_NOSRC` | full suite, including Gradle (the test projects use Gradle 9.8.1) |
 | `jdk25src` | Temurin 25 with `lib/src.zip` | `jvm_configuration_regressions` and `extra_language_features`; the latter recording includes attached JDK source locations |
-| `jdk21` | Temurin 21, `RUST_TEST_THREADS=3` | Gradle-backed tests (Gradle 8.5 cannot run on JDK 25); fewer threads, because parallel Gradle imports starve each other (`server never reported ServiceReady`) |
 
 Facts that cost time to find out:
 
@@ -729,7 +653,7 @@ Facts that cost time to find out:
   empty results (`index out of bounds: the len is 0`). Rerunning with the daemon warm passes. The script warms
   it up first. The cause in the server is not fixed.
 * The Gradle importer uses the Tooling API of a distribution installed below `~/.gradle/wrapper/dists`, else
-  downloads version 8.9 (the one jdt.ls bundles), which then downloads the Gradle the build asks for. Offline
+  downloads version 9.7.1 (the one jdt.ls bundles), which then downloads the Gradle the build asks for. Offline
   and without a distribution it falls back to static reading, and most Gradle tests fail.
   Toolchain tests need `org.gradle.java.installations.paths` in `~/.gradle/gradle.properties`
   (JDK 17, 21, 25) with auto-detection off.
@@ -748,11 +672,19 @@ Facts that cost time to find out:
 
 ## Known differences from jdt.ls
 
-* **JDT build.** The bridge now uses Maven JDT/ECJ 3.46.0. Its Core build is
-  `v20260520-1003`; the 1.58 oracle bundles `v20260409-1507`. Snippet-directive
-  whitespace differs between them; Rust restores whitespace from the DOM source
-  range, retaining the upstream hover assertion (both snippet cases oracle pass).
-  Other build differences may surface as more cases are ported.
+* **JDT build.** The bridge uses ECJ 3.47.0 and JDT Core 3.48.0 from Maven Central, which can
+  differ slightly from the build bundled with jdt.ls 1.64.0.
+* **JDK used for a project:** jdt.ls also finds JDKs installed by tools such as `mise` and
+  picks the one matching the project's Java level. This server uses only `java.home`,
+  `JAVA_HOME` and `java.configuration.runtimes`.
+* **Subtypes in JDK tool modules:** depending on earlier requests, jdt.ls adds implementations
+  from modules such as `jdk.jdeps`. They are never listed here.
+* **JShell scripts (`.jsh`):** requests that jdt.ls answers with positions of its hidden
+  wrapper class, such as organizing imports in a script, return nothing here.
+* **On-demand import (`java.import.mode`):** projects are not kept between sessions, so there
+  is nothing to close at start or shutdown.
+* **Code templates:** when the setting for a method or catch body template is absent, the
+  default stays. jdt.ls 1.64.0 installs an empty template.
 * **Resource filters:** the default filters, direct manager operations, saved-file
   builds, tested Java regex forms and persisted `.project` regex matchers work. Other
   `.project` matcher types match nothing and are logged as missing. Java-specific Unicode

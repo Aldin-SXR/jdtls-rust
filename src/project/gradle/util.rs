@@ -96,7 +96,9 @@ pub fn is_incompatible(gradle_version: Option<&GradleVersion>, java_version: Opt
 pub fn get_highest_supported_java(gradle_version: &GradleVersion) -> &'static str {
     let base = gradle_version.base_version();
     let at_least = |v: &str| base >= GradleVersion::version(v).unwrap();
-    const TABLE: [(&str, &str); 16] = [
+    const TABLE: [(&str, &str); 18] = [
+        ("9.8", "27"),
+        ("9.4", "26"),
         ("9.1", "25"),
         ("8.14", "24"),
         ("8.10", "23"),

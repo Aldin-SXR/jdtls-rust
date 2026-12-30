@@ -175,7 +175,7 @@ fn source_and_resource_folders_of_the_build_are_used_and_inherited() {
     f.pom("ws/pom.xml", "parent", "<packaging>pom</packaging><modules><module>kid</module></modules><build><directory>out</directory><sourceDirectory>java</sourceDirectory><resources><resource><directory>${project.basedir}/cfg</directory></resource></resources></build>");
     f.write("ws/kid/pom.xml", "<project><parent><groupId>t</groupId><artifactId>parent</artifactId><version>1</version></parent><artifactId>kid</artifactId></project>");
     let projects = f.import();
-    let kid = projects.iter().find(|p| p.name == "kid").unwrap();
+    let kid = projects.iter().find(|p| p.name == "t-kid").unwrap();
     assert_eq!(vec!["java", "cfg", "src/test/java", "src/test/resources", "out/generated-sources/annotations", "out/generated-test-sources/test-annotations"], sources(kid));
     assert_eq!(Some(f.path("ws/kid/out/classes")), kid.output);
 }
@@ -198,8 +198,8 @@ fn a_module_brings_its_dependencies_and_only_its_own_version_is_a_project() {
     f.pom("ws/app/pom.xml", "app", &format!("<dependencies>{}</dependencies>", dep("core", "1", "")));
     f.pom("ws/other/pom.xml", "other", &format!("<dependencies>{}</dependencies>", dep("core", "7", "")));
     let projects = f.import();
-    let of = |name: &str| dependencies(projects.iter().find(|p| p.name == name).unwrap());
-    assert_eq!(vec!["core", "lib-1.jar"], of("app"));
+    let of = |name: &str| dependencies(projects.iter().find(|p| p.name == format!("t-{name}")).unwrap());
+    assert_eq!(vec!["t-core", "lib-1.jar"], of("app"));
     assert_eq!(vec!["core-7.jar"], of("other"));
 }
 

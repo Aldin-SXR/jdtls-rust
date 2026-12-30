@@ -16,12 +16,12 @@ public final class SearchRuntimeClasspath implements FileSystem.Classpath {
     private final FileSystem.Classpath original;
     private final ClasspathJrt runtime;
 
-    public SearchRuntimeClasspath(FileSystem.Classpath original, String compliance) {
+    public SearchRuntimeClasspath(FileSystem.Classpath original, String release) {
         this.original = original;
         try {
-            // JavaSearchNameEnvironment supplies compliance to forJrtSystem,
-            // independently of the project's compiler.release option.
-            runtime = ClasspathLocation.forJrtSystem(original.getPath(), null, null, compliance);
+            // JavaSearchNameEnvironment supplies the compliance to forJrtSystem only
+            // when the project's compiler.release option is enabled (JDT Core 3.48).
+            runtime = ClasspathLocation.forJrtSystem(original.getPath(), null, null, release);
         } catch (org.eclipse.core.runtime.CoreException failure) {
             throw new IllegalStateException("cannot open search compiler runtime", failure);
         }
@@ -52,5 +52,7 @@ public final class SearchRuntimeClasspath implements FileSystem.Classpath {
     @Override public void initialize() throws IOException { original.initialize(); }
     @Override public boolean hasAnnotationFileFor(String name) { return original.hasAnnotationFileFor(name); }
     @Override public void acceptModule(IModule module) { runtime.setModule(module); }
+    @Override public PathKind getPathKind() { return original.getPathKind(); }
+    @Override public void setPathKind(PathKind kind) { original.setPathKind(kind); }
     @Override public String getDestinationPath() { return original.getDestinationPath(); }
 }

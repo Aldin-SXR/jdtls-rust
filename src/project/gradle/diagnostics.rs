@@ -17,7 +17,8 @@ pub struct ParseOptions {
 
 impl ParseOptions {
     pub fn for_tasks(tasks: &[String]) -> Self {
-        let has = |a: &str, b: &str| tasks.iter().any(|t| t == a || t == b);
+        // names or full paths such as `:app:compileKotlin`
+        let has = |a: &str, b: &str| tasks.iter().filter_map(|t| t.rsplit(':').next()).any(|t| t == a || t == b);
         Self {
             kotlin: has("compileKotlin", "compileTestKotlin"),
             groovy: has("compileGroovy", "compileTestGroovy"),

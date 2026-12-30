@@ -18,6 +18,7 @@
 //!   `ChangedValueChecker`.
 
 pub mod anonymous_to_nested;
+pub mod confirmation;
 pub mod make_static;
 pub mod checkers;
 pub mod checks;

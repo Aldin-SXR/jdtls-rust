@@ -3,6 +3,7 @@ mod common;
 #[path = "../src/features/organize_imports/scope.rs"]
 mod scope;
 use common::jdtls::{apply_edits, test_default_options, Workspace};
+use common::modules::java9;
 use common::projects::{dir_uri, file_uri};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -187,4 +188,71 @@ fn test_organize_imports_static_on_demand_threshold() {
     let cu = ws.create_cu(&root, "src", "test1", "E.java", source);
     let edit = organize(&mut ws, &cu);
     assert_eq!(result(source, &cu, &edit), "package test1;\n\nimport static java.lang.Math.*;\n\npublic class E {\n\n    public E() {\n        double d1 = sqrt(4);\n        double d2 = pow(2, 2);\n    }\n}\n");
+}
+
+fn setup_modular_project(with_alternative: bool, descriptor: &str) -> (Workspace, PathBuf, String) {
+    let mut ws = Workspace::new();
+    ws.capabilities["workspace"]["applyEdit"] = json!(false);
+    let options = java9(test_default_options());
+    let root = ws.new_empty_project(&options);
+    let module = common::modules::setup_modular_project(&mut ws, &root, &options, with_alternative, descriptor);
+    (ws, root, module)
+}
+
+const DEMO: &str = "module demo {\n}\n";
+const APP: &str = "package demo;\nclass App { One one; }\n";
+
+#[test]
+fn test_organize_imports_adds_module_requirement() {
+    let (mut ws, root, module) = setup_modular_project(false, DEMO);
+    let source = ws.create_cu(&root, "src", "demo", "App.java", APP);
+    let edits = organize(&mut ws, &source);
+    assert_eq!(2, edits["changes"].as_object().unwrap().len(), "{edits:#}");
+    assert!(result(APP, &source, &edits).contains("import dep.One;"));
+    assert!(result(DEMO, &module, &edits).contains("requires dependency;"));
+}
+
+#[test]
+fn test_organize_imports_existing_import_adds_module_requirement() {
+    let (mut ws, root, module) = setup_modular_project(false, DEMO);
+    let source = ws.create_cu(&root, "src", "demo", "App.java", "package demo;\nimport dep.One;\nclass App { One one; }\n");
+    let edits = organize(&mut ws, &source);
+    assert!(result(DEMO, &module, &edits).contains("requires dependency;"), "{edits:#}");
+}
+
+/// Upstream calls `organizeImportsInDirectory(package)`, which the command only
+/// reaches for a project location (see `test_organize_imports_in_package`).
+#[test]
+fn test_organize_imports_in_package_adds_module_requirement() {
+    let (mut ws, root, module) = setup_modular_project(false, DEMO);
+    ws.create_cu(&root, "src", "demo", "App.java", APP);
+    let edits = organize(&mut ws, &dir_uri(&root));
+    assert!(result(DEMO, &module, &edits).contains("requires dependency;"), "{edits:#}");
+}
+
+#[test]
+fn test_organize_imports_in_project_combines_module_requirements() {
+    let (mut ws, root, module) = setup_modular_project(true, DEMO);
+    let one = "package demo;\nclass First { One one; }\n";
+    let two = "package demo;\nclass Second { Two two; }\n";
+    let first = ws.create_cu(&root, "src", "demo", "First.java", one);
+    let second = ws.create_cu(&root, "src", "demo", "Second.java", two);
+    let edits = organize(&mut ws, &dir_uri(&root));
+    assert_eq!(3, edits["changes"].as_object().unwrap().len(), "{edits:#}");
+    assert!(result(one, &first, &edits).contains("import dep.One;"));
+    assert!(result(two, &second, &edits).contains("import alternative.Two;"));
+    let module_result = result(DEMO, &module, &edits);
+    assert!(module_result.contains("requires dependency;"));
+    assert!(module_result.contains("requires alternative;"));
+}
+
+#[test]
+fn test_organize_imports_in_project_merges_selected_module_info_edits() {
+    let descriptor = "module demo { uses One; }\n";
+    let (mut ws, root, module) = setup_modular_project(false, descriptor);
+    ws.create_cu(&root, "src", "demo", "App.java", APP);
+    let edits = organize(&mut ws, &dir_uri(&root));
+    let module_result = result(descriptor, &module, &edits);
+    assert!(module_result.contains("import dep.One;"), "{module_result}");
+    assert!(module_result.contains("requires dependency;"), "{module_result}");
 }

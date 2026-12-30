@@ -116,7 +116,7 @@ fn test_build_path_operation_in_eclipse_project() {
 fn test_build_path_operation_in_maven_project() {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/salut"]);
-    let root = ws.project_root("salut");
+    let root = ws.project_root("foo.bar-salut");
     let result = list(&mut ws);
     assert_eq!(true, result["status"]);
     assert_eq!(
@@ -159,4 +159,15 @@ fn test_build_path_operation_in_gradle_project() {
         assert_eq!(false, result["status"]);
         assert_eq!("Unsupported operation. Please use build.gradle file to manage the source directories of gradle project.",result["message"]);
     }
+}
+
+#[test]
+fn test_list_source_paths_with_maven_module_outside_root() {
+    let mut ws = Workspace::new();
+    let folder = ws.copy_files("maven/outside-modules");
+    ws.set_roots(vec![folder.join("parent")]);
+    let listed = list(&mut ws);
+    assert_eq!(true, listed["status"], "{listed:#}");
+    let names: Vec<_> = listed["data"].as_array().unwrap().iter().map(|p| p["projectName"].as_str().unwrap()).collect();
+    assert!(names.contains(&"foo.bar-module1") && names.contains(&"foo.bar-shared"), "{names:?}");
 }

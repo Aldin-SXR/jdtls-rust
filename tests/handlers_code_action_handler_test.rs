@@ -248,12 +248,14 @@ fn test_code_action_literal_remove_unused_import() {
     let (mut ws, uri) = setup(source, "src/java/Foo.java");
     let range = get_range(source, "java.sql");
     let code_actions = actions(&mut ws, &uri, range.clone(), vec![diagnostic("268435844", &range)], None);
-    assert!(code_actions.len() >= 4, "{code_actions:#?}");
+    assert!(code_actions.len() >= 5, "{code_actions:#?}");
     assert_eq!("quickfix", kind_of(&code_actions[0]));
     assert_eq!("quickfix", kind_of(&code_actions[1]));
-    assert_eq!(QUICK_ASSIST, kind_of(&code_actions[2]));
-    assert_eq!("source.generate.constructors", kind_of(&code_actions[3]));
-    assert_eq!("source.organizeImports", kind_of(&code_actions[4]));
+    // "Ignore this problem in the current project"
+    assert_eq!("quickfix", kind_of(&code_actions[2]));
+    assert_eq!(QUICK_ASSIST, kind_of(&code_actions[3]));
+    assert_eq!("source.generate.constructors", kind_of(&code_actions[4]));
+    assert_eq!("source.organizeImports", kind_of(&code_actions[5]));
     assert!(!code_actions[0]["edit"].is_null());
 }
 

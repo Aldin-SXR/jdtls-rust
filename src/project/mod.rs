@@ -26,6 +26,7 @@ pub mod maven_support;
 mod maven_password;
 pub mod maven_identifiers;
 pub mod null_analysis;
+pub mod on_demand;
 pub mod prefs;
 pub mod resource_filters;
 pub mod resources;
@@ -46,6 +47,8 @@ pub const ENABLE_PREVIEW: &str = "org.eclipse.jdt.core.compiler.problem.enablePr
 pub const REPORT_PREVIEW: &str = "org.eclipse.jdt.core.compiler.problem.reportPreviewFeatures";
 
 /// Name jdt.ls gives the project holding files outside any build project.
+/// `JavaCore.latestSupportedJavaVersion()`.
+pub const LATEST_JAVA_VERSION: &str = "27";
 pub const DEFAULT_PROJECT_NAME: &str = "jdt.ls-java-project";
 
 pub const JAVA_NATURE: &str = "org.eclipse.jdt.core.javanature";
@@ -496,6 +499,8 @@ pub struct ReferencedLibraries {
 pub struct ImportSettings {
     pub importers: importers::ImporterRegistry,
     pub exclusions: Vec<String>,
+    /// `java.import.mode` is `ondemand`.
+    pub on_demand: bool,
     pub maven_enabled: bool,
     pub gradle_enabled: bool,
     /// `java.project.sourcePaths` for invisible projects (`None`: infer).
@@ -515,6 +520,8 @@ pub struct ImportSettings {
     pub runtime_registry: Option<runtime::RuntimeRegistry>,
     pub vm_version: Option<String>,
     pub maven: maven::MavenSettings,
+    /// `java.classpath.variables`.
+    pub classpath_variables: BTreeMap<String, String>,
     /// `java.compile.nullAnalysis.*`.
     pub null_analysis: null_analysis::NullAnalysisSettings,
     pub resource_filters: resource_filters::ResourceFilters,
@@ -529,6 +536,7 @@ impl ImportSettings {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            on_demand: false,
             maven_enabled: true,
             gradle_enabled: true,
             source_paths: None,
@@ -539,6 +547,7 @@ impl ImportSettings {
             data_dir: None,
             vm_home: None,
             runtime_registry: None,
+            classpath_variables: BTreeMap::new(),
             vm_version: None,
             maven: maven::MavenSettings::default(),
             null_analysis: null_analysis::NullAnalysisSettings {
@@ -577,6 +586,8 @@ pub struct Workspace {
     /// Major version of the default VM (`"25"`).
     pub vm_version: Option<String>,
     pub runtime_registry: Option<runtime::RuntimeRegistry>,
+    /// POMs the last import skipped because their project name was taken.
+    pub failed_poms: Vec<PathBuf>,
 }
 
 impl Workspace {
@@ -642,6 +653,7 @@ impl Workspace {
         settings: &ImportSettings,
         previous: Option<&Workspace>,
     ) -> Self {
+        eclipse::set_classpath_variables(&settings.classpath_variables);
         let roots: Vec<PathBuf> = roots.iter().map(|r| canonicalize_lenient(r)).collect();
         let mut ws = Workspace {
             markers: previous.map(|workspace| workspace.markers.clone()).unwrap_or_default(),
@@ -651,15 +663,17 @@ impl Workspace {
             roots: roots.clone(),
             vm_version: settings.vm_version.clone(),
             runtime_registry: None,
+            failed_poms: Vec::new(),
         };
         if roots.is_empty() {
             ws.default_project = Some(settings.workspace_location(DEFAULT_PROJECT_NAME));
         }
+        let on_demand = settings.on_demand.then(on_demand::configurations);
         for root in &roots {
             if !root.is_dir() {
                 continue;
             }
-            let configs: Option<Vec<PathBuf>> = settings.project_configurations.as_ref().map(|c| {
+            let configs: Option<Vec<PathBuf>> = on_demand.as_ref().or(settings.project_configurations.as_ref()).map(|c| {
                 c.iter()
                     .map(|p| canonicalize_lenient(p))
                     .filter(|p| p.starts_with(root))
@@ -670,6 +684,9 @@ impl Workspace {
                     importer.import_to_workspace(root, settings, &mut ws, previous, configs.as_deref());
                 }
             }
+        }
+        if settings.on_demand {
+            ws.close_on_demand_siblings();
         }
         if let Some(registry) = &settings.runtime_registry {
             registry.apply_to_workspace(&mut ws);
@@ -1192,7 +1209,7 @@ mod fixture_tests {
             }
         }
         let ws = Workspace::import(&[fixture("maven/salut")], &s);
-        assert_eq!(ws.projects[0].name, "salut");
+        assert_eq!(ws.projects[0].name, "foo.bar-salut");
         assert_eq!(ws.projects[0].compliance(), Some("1.8"));
     }
 }
@@ -1312,6 +1329,10 @@ impl ImportSettings {
         if let Some(ex) = pref_list(c, "java.import.exclusions") {
             s.exclusions = ex;
         }
+        if let Some(variables) = pref_list(c, "java.classpath.variables") {
+            s.classpath_variables = eclipse::parse_classpath_variables(&variables);
+        }
+        s.on_demand = pref_string(c, "java.import.mode").is_some_and(|mode| on_demand::is_on_demand(&mode));
         s.resource_filters = s.resource_filters.updated_from_settings(c);
         if let Some(b) = pref_bool(c, "java.import.maven.enabled") {
             s.maven_enabled = b;
@@ -1332,6 +1353,18 @@ impl ImportSettings {
         }
         if let Some(b) = pref_bool(c, "java.import.maven.offline.enabled") {
             s.maven.offline = b;
+        }
+        s.maven.project_name_template = pref_string(c, "java.import.maven.projectNameTemplate");
+        if let Some(by_folder) =
+            pref_value(c, "java.import.maven.projectNameTemplateByFolder").and_then(|v| v.as_object())
+        {
+            s.maven.project_name_template_by_folder = by_folder
+                .iter()
+                .filter_map(|(folder, template)| {
+                    let path = tower_lsp::lsp_types::Url::parse(folder).ok()?.to_file_path().ok()?;
+                    Some((canonicalize_lenient(&path), template.as_str()?.to_owned()))
+                })
+                .collect();
         }
         if let Some(b) = pref_bool(c, "java.maven.downloadSources") {
             s.maven.download_sources = b;

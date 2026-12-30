@@ -57,7 +57,7 @@ impl FormatSettings {
             self.on_type_enabled = get_boolean(configuration, "java.format.onType.enabled", self.on_type_enabled);
         }
         if contains_key(configuration, "java.format.settings.url") {
-            self.settings_url = get_string(configuration, "java.format.settings.url").map(|s| expand_path(&s));
+            self.settings_url = get_string(configuration, "java.format.settings.url").filter(|s| !s.is_empty()).map(|s| expand_path(&s));
         }
         if contains_key(configuration, "java.format.settings.profile") {
             self.profile = get_string(configuration, "java.format.settings.profile");
@@ -220,12 +220,21 @@ pub fn jdtls_root_paths(workspace_folders: Option<&[String]>, root_uri: Option<&
     root_path.map(PathBuf::from).into_iter().collect()
 }
 
+/// `Preferences.expandWorkspacePath`: `${workspace}` is the first root folder.
+pub fn expand_workspace_path(path: &str, roots: &[PathBuf]) -> String {
+    match roots.first() {
+        Some(root) => path.replace("${workspace}", &root.to_string_lossy()),
+        None => path.to_owned(),
+    }
+}
+
 /// Resolve `java.format.settings.url` the way `Preferences.asURI` does and
 /// return the local file it designates.
 pub fn formatter_path(url: &str, roots: &[PathBuf]) -> Option<PathBuf> {
     if url.trim().is_empty() {
         return None;
     }
+    let url = &expand_workspace_path(url, roots);
     let resolved = match java_uri_scheme(url) {
         Ok(Some(_)) => absolute_uri_path(url),
         Ok(None) | Err(()) => find_file(url, roots),

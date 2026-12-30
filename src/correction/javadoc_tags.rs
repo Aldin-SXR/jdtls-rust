@@ -589,18 +589,6 @@ fn signature_simple_name(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
-/// jdt.ls' default code templates (`CodeTemplatePreferences`).
-fn default_template(key: &str) -> Option<&'static str> {
-    Some(match key {
-        "fieldcomment" => "/**\n *\n */",
-        "constructorcomment" => "/**\n * ${tags}\n */",
-        "delegatecomment" => "/**\n * ${tags}\n * ${see_to_target}\n */\n",
-        "overridecomment" => "",
-        "methodcomment" => "/**\n * ${tags}\n */\n",
-        _ => return None,
-    })
-}
-
 /// The marker standing for `${tags}` (`TagsVariableResolver` resolves to `@`).
 const TAGS_MARKER: &str = "\u{e000}tags\u{e001}";
 
@@ -614,18 +602,13 @@ struct Templates<'a> {
 impl Templates<'_> {
     /// `StubUtility.useMarkdown(project)`.
     fn use_markdown(&self) -> bool {
-        self.profile.use_markdown && self.options.get("org.eclipse.jdt.core.compiler.compliance").and_then(|s| s.parse::<f32>().ok()).is_some_and(|n| n >= 23.0)
+        self.profile.markdown(self.options)
     }
 
     /// `StubUtility.getCodeTemplate(id, project)`.
     fn template(&self, key: &str) -> Option<String> {
-        if let Some(t) = self.profile.project_template(key) {
-            return Some(t.to_owned());
-        }
-        if key == "typecomment" {
-            return crate::features::preferences::code_template(&format!("org.eclipse.jdt.ui.text.codetemplates.{key}"));
-        }
-        default_template(key).map(str::to_owned)
+        let template = self.profile.template(key, "");
+        (!template.is_empty()).then(|| template.to_owned())
     }
 
     /// Evaluates `template` with the unit variables, the given variables
@@ -658,7 +641,7 @@ impl Templates<'_> {
         let key = if constructor {
             if markdown { "markdownconstructorcomment" } else { "constructorcomment" }
         } else if overridden.is_some() {
-            "overridecomment"
+            if markdown { "markdownoverridecomment" } else { "overridecomment" }
         } else if markdown {
             "markdownmethodcomment"
         } else {
@@ -704,7 +687,8 @@ impl Templates<'_> {
             return None;
         }
         let tags = tag_lines(params, &[], None, type_params, false);
-        Some(insert_tags(text, &tags, "\n"))
+        let comment = insert_tags(text, &tags, "\n");
+        Some(if self.use_markdown() && tags.is_empty() { comment.replace("\n/// ", "") } else { comment })
     }
 
     /// `StubUtility.getFieldComment(cu, typeName, fieldName, "\n")`.

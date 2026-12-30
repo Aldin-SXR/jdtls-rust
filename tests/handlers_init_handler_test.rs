@@ -13,12 +13,13 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tower_lsp::lsp_types::Url;
 
-/// The `workspace/executeCommand` commands jdt.ls 1.58 contributes
+/// The `workspace/executeCommand` commands jdt.ls 1.64 contributes
 /// (`JDTDelegateCommandHandler`), all non-static.
 const ALL_COMMANDS: &[&str] = &[
     "java.project.import",
     "java.project.changeImportedProjects",
     "java.navigate.openTypeHierarchy",
+    "java.project.generateFormatterSettings",
     "java.project.resolveStackTraceLocation",
     "java.edit.handlePasteEvent",
     "java.edit.stringFormatting",
@@ -29,25 +30,27 @@ const ALL_COMMANDS: &[&str] = &[
     "java.vm.getAllInstalls",
     "java.edit.organizeImports",
     "java.project.refreshDiagnostics",
-    "java.project.removeFromSourcePath",
+    "java.getFullyQualifiedName",
     "java.project.listSourcePaths",
-    "java.project.updateSettings",
+    "java.project.removeFromSourcePath",
     "java.project.getAll",
+    "java.project.updateSettings",
     "java.reloadBundles",
+    "java.project.configureProblemSeverity",
     "java.project.isTestFile",
     "java.project.resolveText",
     "java.project.getClasspaths",
     "java.navigate.resolveTypeHierarchy",
     "java.getTroubleshootingInfo",
     "java.edit.smartSemicolonDetection",
-    "java.project.updateSourceAttachment",
     "java.project.updateClassPaths",
+    "java.project.updateSourceAttachment",
     "java.decompile",
     "java.protobuf.generateSources",
     "java.project.resolveSourceAttachment",
     "java.project.updateJdk",
-    "java.project.addToSourcePath",
     "java.completion.onDidSelect",
+    "java.project.addToSourcePath",
 ];
 
 /// `initialize(dynamicRegistration)`: `didChangeConfiguration` and
@@ -173,13 +176,13 @@ fn test_register_delayed_capability() {
         "workspace": { "symbol": d },
         "textDocument": {
             "documentSymbol": d, "codeAction": d, "definition": d, "hover": d, "references": d,
-            "documentHighlight": d, "foldingRange": d, "completion": d,
+            "documentHighlight": d, "foldingRange": d, "completion": d, "typeHierarchy": d,
         },
     });
     let result = initialize(&mut ws);
     assert!(result["capabilities"].get("documentSymbolProvider").is_none(), "{result}");
     let regs = registrations(&mut ws);
-    assert_eq!(9, regs.len(), "{regs:#?}");
+    assert_eq!(10, regs.len(), "{regs:#?}");
     let methods: Vec<&str> = regs.iter().map(|r| r["method"].as_str().unwrap()).collect();
     assert_eq!(
         vec![
@@ -189,14 +192,15 @@ fn test_register_delayed_capability() {
             "textDocument/hover",
             "textDocument/references",
             "textDocument/documentHighlight",
+            "textDocument/prepareTypeHierarchy",
             "textDocument/completion",
             "textDocument/codeAction",
             "textDocument/foldingRange",
         ],
         methods
     );
-    assert_eq!(json!({ "resolveProvider": true, "triggerCharacters": [".", "@", "#", "*", " "] }), regs[6]["registerOptions"]);
-    assert_eq!(json!({ "codeActionKinds": [], "resolveProvider": false }), regs[7]["registerOptions"]);
+    assert_eq!(json!({ "resolveProvider": true, "triggerCharacters": [".", "@", "#", "*", " "] }), regs[7]["registerOptions"]);
+    assert_eq!(json!({ "codeActionKinds": [], "resolveProvider": false }), regs[8]["registerOptions"]);
 }
 
 
@@ -208,18 +212,18 @@ fn test_watchers() {
     ws.import_projects(&["maven/salut", "gradle/simple-gradle"]);
     ws.new_empty_project(&Default::default());
     let watchers = watcher_patterns(&mut ws);
-    // 9 basic + 3 project roots
-    assert_eq!(12, watchers.len(), "Unexpected watchers:\n{watchers:#?}");
-    let project_watchers = &watchers[9..12];
+    // 8 basic + 3 source folders + 3 project roots
+    assert_eq!(14, watchers.len(), "Unexpected watchers:\n{watchers:#?}");
+    let project_watchers = &watchers[11..14];
     assert!(pattern_of(&project_watchers[0]).ends_with("TestProject"));
     assert_eq!(json!(4), project_watchers[0]["kind"], "WatchKind.Delete");
     assert!(pattern_of(&project_watchers[1]).ends_with("salut"));
     assert!(pattern_of(&project_watchers[2]).ends_with("simple-gradle"));
-    let base = |name: &str| format!("file:{}/", ws.project_root(name).parent().unwrap().display());
+    let base = |name: &str| format!("file:{}/", ws.project_root(if name == "salut" { "foo.bar-salut" } else { name }).parent().unwrap().display());
     assert_eq!(json!({ "baseUri": base("TestProject"), "pattern": "TestProject" }), project_watchers[0]["globPattern"]);
     assert_eq!(json!({ "baseUri": base("salut"), "pattern": "salut" }), project_watchers[1]["globPattern"]);
 
-    let mut basic: Vec<String> = watchers[0..9].iter().map(pattern_of).collect();
+    let mut basic: Vec<String> = watchers[0..8].iter().map(pattern_of).collect();
     basic.sort();
     assert_eq!("**/*.gradle", basic[0]);
     assert_eq!("**/*.gradle.kts", basic[1]);
@@ -229,10 +233,12 @@ fn test_watchers() {
     assert_eq!("**/.settings/*.prefs", basic[5]);
     assert_eq!("**/gradle.properties", basic[6]);
     assert_eq!("**/pom.xml", basic[7]);
-    assert_eq!("**/src/**", basic[8]);
+    for (watcher, project) in watchers[8..11].iter().zip(["TestProject", "maven/salut", "gradle/simple-gradle"]) {
+        assert!(pattern_of(watcher).ends_with(&format!("{project}/**/src/**")), "{watchers:#?}");
+    }
 
     // A resource change doesn't re-register the (unchanged) watchers.
-    let salut = ws.project_root("salut");
+    let salut = ws.project_root("foo.bar-salut");
     let resource = salut.join("src/main/resources/test.properties");
     std::fs::write(&resource, "test=test\n").unwrap();
     ws.notify_file_changed(&resource, 2);
@@ -270,9 +276,9 @@ fn test_settings_watchers() {
         "settings": { "url": "../../formatter/settings.prefs" },
     } });
     let watchers = watcher_patterns(&mut ws);
-    assert_eq!(10, watchers.len(), "Unexpected watchers:\n{watchers:#?}");
+    assert_eq!(9, watchers.len(), "Unexpected watchers:\n{watchers:#?}");
     let formatter = ws.dir.parent().unwrap().parent().unwrap().join("formatter");
-    assert_eq!(json!({ "baseUri": format!("file:{}", formatter.display()), "pattern": "settings.prefs" }), watchers[9]["globPattern"]);
+    assert_eq!(json!({ "baseUri": format!("file:{}", formatter.display()), "pattern": "settings.prefs" }), watchers[8]["globPattern"]);
 }
 
 

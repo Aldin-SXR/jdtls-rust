@@ -143,7 +143,7 @@ fn test_missing_unit() {
 fn test_invalid_javadoc() {
     let mut ws = setup();
     ws.import_projects(&["maven/aspose"]);
-    let uri = ws.class_uri("aspose", "org.sample.TestJavadoc");
+    let uri = ws.class_uri("aspose-aspose", "org.sample.TestJavadoc");
     ws.open(&uri);
     let hover = hover_at(&mut ws, &uri, 8, 24);
     assert!(!hover.is_null());
@@ -228,7 +228,7 @@ fn test_hover_on_package_with_javadoc() {
     let mut ws = setup();
     ws.import_projects(&["maven/salut2"]);
     // Hovers on the org.apache.commons import
-    let uri = file_uri(&ws, "salut2", "src/main/java/foo/Bar.java");
+    let uri = file_uri(&ws, "foo.bar-salut2", "src/main/java/foo/Bar.java");
     let hover = hover_at(&mut ws, &uri, 2, 22);
     assert!(!hover.is_null());
     let c = contents(&hover);
@@ -273,7 +273,7 @@ fn test_hover_unresolved_type() {
 fn test_hover_with_attached_javadoc() {
     let mut ws = setup();
     ws.import_projects(&["maven/attached-javadoc"]);
-    let uri = file_uri(&ws, "attached-javadoc", "src/main/java/org/sample/Bar.java");
+    let uri = file_uri(&ws, "foo.bar-attached-javadoc", "src/main/java/org/sample/Bar.java");
     let hover = hover_at(&mut ws, &uri, 2, 56);
     assert!(!hover.is_null(), "Hover is null");
     let c = contents(&hover);
@@ -288,7 +288,7 @@ fn test_hover_with_attached_javadoc() {
 
 fn salut(ws: &mut Workspace) -> String {
     ws.import_projects(&["maven/salut"]);
-    file_uri(ws, "salut", "src/main/java/java/Foo2.java")
+    file_uri(ws, "foo.bar-salut", "src/main/java/java/Foo2.java")
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn test_hover_on_javadoc_with_link_to_method_in_other_class() {
 
     let source = left(&c[2]);
     // Project source should link to project file
-    assert_matches(r"Source: \*\[salut\]\(file:/.*/salut/src/main/java/java/Foo2.java#30\)\*", &source);
+    assert_matches(r"Source: \*\[foo.bar-salut\]\(file:/.*/salut/src/main/java/java/Foo2.java#30\)\*", &source);
 }
 
 #[test]
@@ -399,7 +399,7 @@ fn test_hover_javadoc_snippet() {
     let c = contents(&hover);
     assert_eq!(3, c.len());
 
-    let expected_javadoc = "A simple program.\n\nclass HelloWorld {  \npublic static void main(String... args) {  \nSystem.out.**println**(\"Hello World!\");    \n}  \n}  \n  \n";
+    let expected_javadoc = "A simple program.\n\nclass HelloWorld {  \npublic static void main(String... args) {  \nSystem.out.**println**(\"Hello World!\");  \n}  \n}  \n  \n";
     let actual = dos2unix(&left(&c[1]));
     assert_eq!(expected_javadoc, actual, "Unexpected hover ");
 }
@@ -576,7 +576,7 @@ fn test_link_when_class_content_supported() {
 fn test_class_content_support(ws: &mut Workspace, expected_javadoc: &str) {
     ws.import_projects(&["maven/salut"]);
     // Hovers on name.toUpperCase()
-    let uri = file_uri(ws, "salut", "src/main/java/org/sample/TestJavadoc.java");
+    let uri = file_uri(ws, "foo.bar-salut", "src/main/java/org/sample/TestJavadoc.java");
     let hover = hover_at(ws, &uri, 17, 20);
     assert!(!hover.is_null());
     let javadoc = left(&contents(&hover)[1]);
@@ -708,4 +708,156 @@ fn test_hover_inline_link_tag_in_markdown_02() {
     let expected_javadoc = format!("[newMethodBeingLinkedToo]({uri})");
     let actual = dos2unix(&left(&c[1]));
     assert_eq!(expected_javadoc, actual.trim_end(), "Unexpected hover ");
+}
+
+#[test]
+fn test_hover_plain_markdown_method_preserves_formatting() {
+    let mut ws = setup();
+    let root = java_project(&mut ws, "java23");
+    let content = "package test;\npublic class Test {\n    /// ## calculate()\n    ///\n    /// Paragraph\n    ///\n    /// - item 1\n    /// - _item 2_\n    void calculate() {}\n}\n";
+    let cu = ws.create_cu(&root, "src/main/java", "test", "Test.java", content);
+    let hover = get_hover(&mut ws, &cu, 8, 10);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert_eq!("## calculate()  \nParagraph  \n- item 1\n- _item 2_", actual, "Unexpected hover ");
+}
+
+#[test]
+fn test_hover_inherit_doc_in_markdown_comment() {
+    let mut ws = setup();
+    let root = java_project(&mut ws, "java23");
+    let content = "package test;\npublic class Test {\n    interface Calculator {\n        /**\n         * Adds two numbers.\n         *\n         * @param a the first number\n         * @param b the second number\n         * @return the sum\n         */\n        int add(int a, int b);\n    }\n    static class SimpleCalculator implements Calculator {\n        /// {@inheritDoc}\n        @Override\n        public int add(int a, int b) {\n            return a + b;\n        }\n    }\n}\n";
+    let cu = ws.create_cu(&root, "src/main/java", "test", "Test.java", content);
+    let hover = get_hover(&mut ws, &cu, 15, 20);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert!(actual.contains("Adds two numbers."), "Unexpected hover {actual}");
+    assert!(actual.contains("the first number"), "Unexpected hover {actual}");
+    assert!(actual.contains("the second number"), "Unexpected hover {actual}");
+    assert!(actual.contains("the sum"), "Unexpected hover {actual}");
+}
+
+#[test]
+fn test_hover_value_tag_in_markdown_comment() {
+    let mut ws = setup();
+    let root = java_project(&mut ws, "java23");
+    let content = "package test;\n/// The current API version is {@value #API_VERSION}.\npublic class Apple {\n\tpublic static final String API_VERSION = \"1.0.2\";\n}\n";
+    let cu = ws.create_cu(&root, "src/main/java", "test", "Apple.java", content);
+    let hover = get_hover(&mut ws, &cu, 2, 14);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert!(actual.contains("The current API version is"), "Unexpected hover {actual}");
+    assert!(actual.contains("\"1.0.2\""), "Unexpected hover {actual}");
+}
+
+#[test]
+fn test_hover_inline_literal_tag_in_markdown_comment() {
+    let mut ws = setup();
+    let root = java_project(&mut ws, "java23");
+    let content = "package test;\n/// {@literal List<String> <>*^&`[]}\npublic class MarkdownLiteral {}\n";
+    let cu = ws.create_cu(&root, "src/main/java", "test", "MarkdownLiteral.java", content);
+    let hover = get_hover(&mut ws, &cu, 2, 14);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert_eq!("List\\<String\\> \\<\\>\\*\\^\\&\\`\\[\\]", actual.trim_end(), "Unexpected hover ");
+}
+
+#[test]
+fn test_hover_multiline_code_tag_in_markdown_comment() {
+    let mut ws = setup();
+    let root = java_project(&mut ws, "java23");
+    let content = "package test;\n/// Here's some code {@code\n///     List<String> list = List.of(\"Hello World!\");\n/// }\n/// that does something.\npublic class MarkdownCode {}\n";
+    let cu = ws.create_cu(&root, "src/main/java", "test", "MarkdownCode.java", content);
+    let hover = get_hover(&mut ws, &cu, 5, 14);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert_eq!("Here's some code `List<String> list = List.of(\"Hello World!\");` that does something.", actual.trim_end(), "Unexpected hover ");
+}
+
+#[test]
+fn test_hover_multiline_literal_tag_in_markdown_comment() {
+    let mut ws = setup();
+    let root = java_project(&mut ws, "java23");
+    let content = "package test;\n/// Here's some code {@literal\n///     List<String> list = List.of(\"Hello World!\");\n/// }\n/// that does something.\npublic class MarkdownLiteral {}\n";
+    let cu = ws.create_cu(&root, "src/main/java", "test", "MarkdownLiteral.java", content);
+    let hover = get_hover(&mut ws, &cu, 5, 14);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert_eq!("Here's some code List\\<String\\> list = List.of(\"Hello World!\"); that does something.", actual.trim_end(), "Unexpected hover ");
+}
+
+#[test]
+fn test_hover_resolved_method_and_constructor_links_in_markdown() {
+    let mut ws = setup();
+    let root = java_project(&mut ws, "java23");
+    let content = "package test;\nclass Ball {\n\tBall(int x) {}\n\tvoid abc() {}\n}\n/// Method: {@link Ball#abc()}\n/// Constructor: {@link Ball#Ball(int x)}\npublic class Markdown {}\n";
+    let cu = ws.create_cu(&root, "src/main/java", "test", "Markdown.java", content);
+    let hover = get_hover(&mut ws, &cu, 7, 14);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert!(actual.contains("[Ball.abc()]("), "Unexpected hover {actual}");
+    assert!(actual.contains("[Ball.Ball(int x)]("), "Unexpected hover {actual}");
+}
+
+#[test]
+fn test_hover_implicitly_inherited_tags_in_markdown_comment() {
+    let mut ws = setup();
+    let root = java_project(&mut ws, "java23");
+    let content = "package test;\npublic class Test {\n    interface Calculator {\n        /**\n         * Calculates a difference.\n         *\n         * @param a the inherited first number\n         * @param b the inherited second number\n         * @return the inherited difference\n         */\n        int subtract(int a, int b);\n    }\n    static class SimpleCalculator implements Calculator {\n        /// Subtracts two numbers locally.\n        @Override\n        public int subtract(int a, int b) {\n            return a - b;\n        }\n    }\n}\n";
+    let cu = ws.create_cu(&root, "src/main/java", "test", "Test.java", content);
+    let hover = get_hover(&mut ws, &cu, 15, 20);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert!(actual.contains("Subtracts two numbers locally."), "Unexpected hover {actual}");
+    assert!(actual.contains("the inherited first number"), "Unexpected hover {actual}");
+    assert!(actual.contains("the inherited second number"), "Unexpected hover {actual}");
+    assert!(actual.contains("the inherited difference"), "Unexpected hover {actual}");
+}
+
+#[test]
+fn test_hover_inline_code_tag_in_markdown_comment() {
+    let mut ws = setup();
+    let root = java_project(&mut ws, "java23");
+    let content = "package test;\n/// Use {@code List<String>} safely.\npublic class MarkdownCode {}\n";
+    let cu = ws.create_cu(&root, "src/main/java", "test", "MarkdownCode.java", content);
+    let hover = get_hover(&mut ws, &cu, 2, 14);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert!(actual.contains("`List<String>`"), "Unexpected hover {actual}");
+}
+
+#[test]
+fn test_incorrect_javadoc_rendering_3649() {
+    let mut ws = setup();
+    let root = ws.project_root("hello");
+    let content = "package test1;\n/**\n  * Some javadoc and then ...\n  * @jls 9.6.4.1 @Target\n  */\npublic class Hover {}\n";
+    let cu = ws.create_cu(&root, "src", "test1", "Hover.java", content);
+    let hover = get_hover(&mut ws, &cu, 5, 14);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert_eq!("Some javadoc and then ...\n\n* **@jls**\n  * 9.6.4.1 @Target", actual, "Unexpected hover ");
+}
+
+#[test]
+fn test_incorrect_javadoc_rendering_see_and_custom_tag() {
+    let mut ws = setup();
+    let root = ws.project_root("hello");
+    let content = "package test2;\n/**\n  * Some javadoc and then ...\n  * @see String\n  * @jls 9.6.4.1 @Target\n  */\npublic class Hover {}\n";
+    let cu = ws.create_cu(&root, "src", "test2", "Hover.java", content);
+    let hover = get_hover(&mut ws, &cu, 6, 14);
+    let c = contents(&hover);
+    assert_eq!(3, c.len());
+    let actual = dos2unix(&left(&c[1]));
+    assert!(actual.starts_with("Some javadoc and then ...\n\n* **See Also:**\n"), "Unexpected hover {actual}");
+    assert!(actual.ends_with("* **@jls**\n  * 9.6.4.1 @Target"), "Unexpected hover {actual}");
 }

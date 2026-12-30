@@ -50,6 +50,18 @@ const NEW_CONTENT: &str = "$${1:Object} $${2:foo} = new $${1}($${3});\n$${0}";
 const FIELD_CONTENT: &str = "$${1|public,protected,private|} $${2:String} $${3:name};";
 const INTERFACE_METHOD_SNIPPET: &str = "$${1|public,private|} $${2:void} $${3:name}($${4});";
 
+const IO_PRINTLN_CONTENT: &str = "IO.println($${0});";
+const IO_PRINT_CONTENT: &str = "IO.print($${0});";
+const INSTANCE_MAIN_CONTENT: &str = "void main() {\n\t$${0}\n}";
+
+/// `CodeSnippetTemplate.isApplicable(sourceLevel)`: the templates that need
+/// Java 25 are the `java.lang.IO` ones and the instance main method.
+pub fn is_applicable(template: &Template, source_level: i32) -> bool {
+    let java_25 = ["io_println", "io_print", "instancemain", "iop", "iopl"]
+        .iter().any(|id| template.id.strip_prefix("org.eclipse.jdt.ls.templates.") == Some(id));
+    !java_25 || source_level >= 25
+}
+
 /// `CodeSnippetTemplate.values()` in declaration order.
 pub fn templates() -> Vec<Template> {
     let t = |id: &str, name: &str, ctx: &str, pattern: &str, desc: &str| Template {
@@ -88,6 +100,11 @@ pub fn templates() -> Vec<Template> {
         t("sys_out", "System.out.println()", ID_STATEMENTS, SYSOUT_CONTENT, "print to standard out"),
         t("sys_err", "System.err.println()", ID_STATEMENTS, SYSERR_CONTENT, "print to standard err"),
         t("publicmain", "public static void main(String[] args)", ID_MEMBERS, MAIN_CONTENT, "public static main method"),
+        t("io_println", "io_println", ID_STATEMENTS, IO_PRINTLN_CONTENT, "print to standard out via java.lang.IO"),
+        t("io_print", "io_print", ID_STATEMENTS, IO_PRINT_CONTENT, "print to standard out via java.lang.IO, no newline"),
+        t("instancemain", "void main()", ID_MEMBERS, INSTANCE_MAIN_CONTENT, "instance main method for implicitly declared classes"),
+        t("iop", "iop", ID_STATEMENTS, IO_PRINTLN_CONTENT, "print to standard out via java.lang.IO"),
+        t("iopl", "iopl", ID_STATEMENTS, IO_PRINT_CONTENT, "print to standard out via java.lang.IO, no newline"),
     ]
 }
 
@@ -475,6 +492,7 @@ pub fn generic_snippets(
     lazy_resolve: bool,
     request_id: u64,
     scope: Option<&TemplateScope>,
+    source_level: i32,
 ) -> (Vec<Item>, Vec<SnippetProposal>) {
     let token_location = context.token_location;
     let offset = context.offset.max(0) as usize;
@@ -493,7 +511,7 @@ pub fn generic_snippets(
     if specific.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let available: Vec<Template> = specific.into_iter().filter(|t| can_evaluate(t, context_id, &key, after_dot)).collect();
+    let available: Vec<Template> = specific.into_iter().filter(|t| can_evaluate(t, context_id, &key, after_dot) && is_applicable(t, source_level)).collect();
     let available_all: Vec<Template> =
         all.iter().filter(|t| t.context_type == ID_ALL).filter(|t| can_evaluate(t, ID_ALL, &key, after_dot)).cloned().collect();
     let mut items = Vec::new();
@@ -579,13 +597,14 @@ pub struct TypeSnippetEnv<'a> {
 
 pub fn type_definition_snippets(env: &TypeSnippetEnv) -> Vec<Item> {
     let token = env.context.token.clone().unwrap_or_default();
-    let (mut is_interface, mut is_class, mut is_record) = (true, true, true);
+    let (mut is_interface, mut is_class, mut is_record, mut is_enum) = (true, true, true, true);
     if !token.is_empty() {
         is_interface = "interface".starts_with(&token);
         is_class = "class".starts_with(&token);
         is_record = "record".starts_with(&token);
+        is_enum = "enum".starts_with(&token);
     }
-    if !is_interface && !is_class && !is_record {
+    if !is_interface && !is_class && !is_record && !is_enum {
         return Vec::new();
     }
     let mut res = Vec::new();
@@ -600,6 +619,10 @@ pub fn type_definition_snippets(env: &TypeSnippetEnv) -> Vec<Item> {
     if is_record && !crate::features::completion::version_less_than(env.compliance, "14") && env.accept_other {
         let t = if env.needs_public { "${filecomment}${package_header}${typecomment}public record ${type_name}(${cursor}) {\n}" } else { "${filecomment}${package_header}record ${type_name}(${cursor}) {\n}" };
         res.push(type_snippet(env, "record", 0, t));
+    }
+    if is_enum && env.accept_other {
+        let t = if env.needs_public { "${filecomment}${package_header}${typecomment}public enum ${type_name} {\n\n\t${cursor}\n}" } else { "${filecomment}${package_header}enum ${type_name} {\n\n\t${cursor}\n}" };
+        res.push(type_snippet(env, "enum", 0, t));
     }
     for item in &mut res {
         item.kind = Some(item_kind::SNIPPET);
@@ -662,12 +685,10 @@ fn snippet_content(env: &TypeSnippetEnv, pattern: &str) -> Option<String> {
 /// Code-template variables used for file and type comments. Empty tag lines
 /// are removed before appending the compilation unit's line delimiter.
 fn code_comment(key: &str, env: &TypeSnippetEnv, type_name: &str) -> String {
-    let Some(serde_json::Value::Array(lines)) = crate::features::preferences::get(key) else {
-        return String::new();
-    };
+    let lines = crate::features::preferences::comment_template_lines(key);
     let file_name = format!("{}.java", env.unit_name);
     let mut evaluated = Vec::new();
-    for line in lines.iter().filter_map(serde_json::Value::as_str) {
+    for line in lines.iter().map(String::as_str) {
         if line.contains("${tags}") && line.replace("${tags}", "").trim().trim_matches('*').trim().is_empty() {
             continue;
         }

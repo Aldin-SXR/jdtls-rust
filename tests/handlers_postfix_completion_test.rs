@@ -36,14 +36,28 @@ fn range(sl: u64, sc: u64, el: u64, ec: u64) -> Value {
     json!({ "start": { "line": sl, "character": sc }, "end": { "line": el, "character": ec } })
 }
 
-/// `item.getAdditionalTextEdits().get(0).getRange()`.
-fn first_additional_range(item: &Value) -> Value {
-    item["additionalTextEdits"][0]["range"].clone()
+/// `assertPostfixTextEdit(item, newText, range, filterText)`.
+#[track_caller]
+fn assert_postfix_text_edit(item: &Value, new_text: &str, expected: Value, filter_text: &str) {
+    assert_eq!(json!({ "range": expected, "newText": new_text }), item["textEdit"], "{item:#}");
+    assert_eq!(filter_text, s(&item["filterText"]), "{item:#}");
+    assert_additional_edits_do_not_overlap_primary(item);
+}
+
+#[track_caller]
+fn assert_additional_edits_do_not_overlap_primary(item: &Value) {
+    let at = |p: &Value| (p["line"].as_u64().unwrap(), p["character"].as_u64().unwrap());
+    let primary = &item["textEdit"]["range"];
+    for edit in item["additionalTextEdits"].as_array().into_iter().flatten() {
+        let other = &edit["range"];
+        assert!(!(at(&primary["start"]) < at(&other["end"]) && at(&other["start"]) < at(&primary["end"])), "{item:#}");
+    }
 }
 
 #[test]
 fn test_cast_lazy_resolve() {
     let mut t = setup_lazy(true);
+    t.caps.resolve_additional_text_edits = true;
     let unit = t.get_working_copy(
         TEST_SOURCE_PATH,
         "package org.sample;\npublic class Test {\n\tpublic void testMethod(String a) {\n\t\ta.cast\t}\n}",
@@ -52,9 +66,11 @@ fn test_cast_lazy_resolve() {
     assert!(!list.is_null());
     let item = first(&list);
     assert_eq!("cast", s(&item["label"]));
-    assert_eq!(s(&item["insertText"]), "((${1})${inner_expression})${0}");
     assert_eq!(item["insertTextFormat"], FORMAT_SNIPPET, "{item:#}");
-    assert_eq!(range(3, 2, 3, 8), first_additional_range(&item), "{item:#}");
+    assert_postfix_text_edit(&item, "((${1})${inner_expression})${0}", range(3, 2, 3, 8), "a.cast");
+
+    let resolved = t.resolve(&item);
+    assert_postfix_text_edit(&resolved, "((${1})a)${0}", range(3, 2, 3, 8), "a.cast");
 }
 
 #[test]
@@ -68,9 +84,8 @@ fn test_assert() {
     assert!(!list.is_null());
     let item = first(&list);
     assert_eq!("assert", s(&item["label"]));
-    assert_eq!(s(&item["insertText"]), "assert identifier;");
     assert_eq!(item["insertTextFormat"], FORMAT_SNIPPET, "{item:#}");
-    assert_eq!(range(3, 2, 3, 19), first_additional_range(&item), "{item:#}");
+    assert_postfix_text_edit(&item, "assert identifier;", range(3, 2, 3, 19), "identifier.assert");
 }
 
 #[test]
@@ -88,10 +103,9 @@ fn test_cast() {
     assert_eq!("cast", s(&item["label"]));
     assert!(item["labelDetails"]["detail"].is_null(), "{item:#}");
     assert_eq!("Casts the expression to a new type", s(&item["labelDetails"]["description"]));
-    assert_eq!(s(&item["insertText"]), "((${1})a)${0}");
     assert_eq!(item["insertTextFormat"], FORMAT_SNIPPET, "{item:#}");
     assert_eq!(item["insertTextMode"], MODE_ADJUST_INDENTATION, "{item:#}");
-    assert_eq!(range(3, 2, 3, 8), first_additional_range(&item), "{item:#}");
+    assert_postfix_text_edit(&item, "((${1})a)${0}", range(3, 2, 3, 8), "a.cast");
 }
 
 #[test]
@@ -106,10 +120,9 @@ fn test_if() {
     assert!(!list.is_null());
     let item = first(&list);
     assert_eq!("if", s(&item["label"]));
-    assert_eq!(s(&item["insertText"]), "if (a) {\n\t${0}\n}");
     assert_eq!(item["insertTextFormat"], FORMAT_SNIPPET, "{item:#}");
     assert!(item["insertTextMode"].is_null(), "{item:#}");
-    assert_eq!(range(3, 2, 3, 6), first_additional_range(&item), "{item:#}");
+    assert_postfix_text_edit(&item, "if (a) {\n\t${0}\n}", range(3, 2, 3, 6), "a.if");
 }
 
 /// The shape shared by most postfix tests: the first item's label, insert
@@ -120,9 +133,8 @@ fn check_first(t: &mut T, source: &str, behind: &str, label: &str, insert_text: 
     assert!(!list.is_null());
     let item = first(&list);
     assert_eq!(label, s(&item["label"]));
-    assert_eq!(s(&item["insertText"]), insert_text);
     assert_eq!(item["insertTextFormat"], FORMAT_SNIPPET, "{item:#}");
-    assert_eq!(expected_range, first_additional_range(&item), "{item:#}");
+    assert_postfix_text_edit(&item, insert_text, expected_range, behind);
 }
 
 #[test]
@@ -258,9 +270,9 @@ fn test_sysout_item_defaults_enabled() {
     let ci = items(&list).into_iter().find(|item| s(&item["label"]).starts_with("sysout"));
     let ci = ci.unwrap_or_else(|| panic!("no sysout item: {list:#}"));
 
-    assert_eq!("System.out.println(new Test());${0}", s(&ci["textEditText"]));
-    //check that the fields covered by itemDefaults are set to null
-    assert!(ci["textEdit"].is_null(), "{ci:#}");
+    assert_postfix_text_edit(&ci, "System.out.println(new Test());${0}", range(4, 2, 4, 17), "new Test().sysout");
+    // The full postfix range differs from the shared item default, so this item must override it.
+    assert!(ci["textEditText"].is_null(), "{ci:#}");
     assert!(ci["insertTextFormat"].is_null(), "{ci:#}");
     assert!(ci["insertTextMode"].is_null(), "{ci:#}");
     assert_eq!(ci["kind"], KIND_SNIPPET, "{ci:#}");
@@ -330,8 +342,7 @@ fn test_format() {
     let item = items(&list).into_iter().find(|i| i["kind"] == KIND_SNIPPET);
     let item = item.unwrap_or_else(|| panic!("no snippet item: {list:#}"));
     assert_eq!("format", s(&item["label"]));
-    assert_eq!(s(&item["textEditText"]), "String.format(a, ${0});");
-    assert_eq!(range(3, 2, 3, 10), first_additional_range(&item), "{item:#}");
+    assert_postfix_text_edit(&item, "String.format(a, ${0});", range(3, 2, 3, 10), "a.format");
 }
 
 #[test]
@@ -361,6 +372,21 @@ fn test_var() {
 }
 
 #[test]
+fn test_var_filter_text_spans_untyped_key() {
+    let mut t = setup();
+    let unit = t.get_working_copy(
+        TEST_SOURCE_PATH,
+        "package org.sample;\npublic class Test {\n\tpublic void testMethod(String a) {\n\t\ta.va\t}\n}",
+    );
+    let list = t.request_completions(&unit, "a.va");
+    let item = items(&list).into_iter().find(|i| i["label"] == "var").unwrap_or_else(|| panic!("no var item: {list:#}"));
+    // The edit range only spans what has been typed so far...
+    assert_eq!(range(3, 2, 3, 6), item["textEdit"]["range"], "{item:#}");
+    // ...while the filter text must span the complete template name.
+    assert_eq!("a.var", s(&item["filterText"]), "{item:#}");
+}
+
+#[test]
 fn test_var2() {
     let mut t = setup();
     let unit = t.get_working_copy(
@@ -371,10 +397,9 @@ fn test_var2() {
     assert!(!list.is_null());
     let item = first(&list);
     assert_eq!("var", s(&item["label"]));
-    assert_eq!(s(&item["insertText"]), "List<Object> ${1:emptyList} = Collections.emptyList();${0}");
+    assert_postfix_text_edit(&item, "List<Object> ${1:emptyList} = Collections.emptyList();${0}", range(4, 2, 4, 29), "Collections.emptyList().var");
     assert_eq!(item["insertTextFormat"], FORMAT_SNIPPET, "{item:#}");
     let additional_text_edits = item["additionalTextEdits"].as_array().cloned().unwrap_or_default();
-    assert_eq!(range(4, 2, 4, 29), additional_text_edits[0]["range"], "{item:#}");
     assert!(
         additional_text_edits.iter().any(|e| s(&e["newText"]).contains("import java.util.List;")),
         "{item:#}"

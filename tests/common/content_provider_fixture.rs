@@ -97,7 +97,7 @@ fn new_workspace() -> Workspace {
         ws.oracle_java_options.push("-Djdt.ls.debug=true".into());
     }
     ws.import_projects(&["maven/salut"]);
-    ws.use_upstream_maven_test_jdk("salut", "1.8");
+    ws.use_upstream_maven_test_jdk("foo.bar-salut", "1.8");
     ws
 }
 
@@ -138,7 +138,7 @@ pub fn run(ws: &mut Workspace, preferred: &[&str], operations: Vec<Value>) -> Ve
     let state = Arc::new(Mutex::new(FakeState::default()));
     let facts = Arc::new(Mutex::new(None));
     let projects = vec![
-        ("salut".into(), ws.project_root("salut")),
+        ("foo.bar-salut".into(), ws.project_root("foo.bar-salut")),
         ("reference".into(), ws.dir.join("eclipse/reference")),
     ];
     let mut descriptors = Vec::new();

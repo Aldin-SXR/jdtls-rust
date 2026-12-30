@@ -401,7 +401,8 @@ impl<'a> Semantic<'a> {
         let ws = self.dispatcher.workspace.read().unwrap_or_else(|e| e.into_inner()).clone();
         let attachments = super::navigation::source_attachments(&ws);
         let mut seen = std::collections::HashSet::new();
-        let owner = target.uri.as_deref().and_then(|uri| self.context_of(uri)).or_else(|| self.contexts.first());
+        let owner = target.uri.as_deref().and_then(|uri| self.context_of(uri)).or_else(|| self.contexts.first())
+            .filter(|_| !super::preferences::search_scope_project_only());
         for pc in owner.into_iter() {
             let position = target.name_range.unwrap_or_default();
             let modules = if let Some(image) = pc.ctx.classpath.iter().find(|path| path.ends_with("/jrt-fs.jar")) {

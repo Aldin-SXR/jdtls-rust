@@ -217,6 +217,27 @@ impl JavaLanguageServer {
         }
     }
 
+    /// `OnDemandImportManager.tryOnDemandImport`: import the module of an opened file.
+    async fn import_on_demand(&self, path: &Path) {
+        use crate::project::on_demand;
+        let modules = on_demand::modules_to_import(path);
+        if modules.is_empty() {
+            return;
+        }
+        self.reimport_workspace().await;
+        let ws = self.workspace_snapshot();
+        let mut imported = Vec::new();
+        for module in &modules {
+            match ws.projects.iter().find(|p| p.root == *module) {
+                Some(project) => imported.push(crate::project::java_file_uri(&project.root, true)),
+                None => on_demand::mark_not_imported(module),
+            }
+        }
+        if !imported.is_empty() {
+            self.send_event(PROJECTS_IMPORTED, imported).await;
+        }
+    }
+
     async fn on_document_opened_in_project(&self, uri: &Url) {
         let Some(path) = crate::project::uri_to_path(uri) else {
             return;
@@ -232,6 +253,9 @@ impl JavaLanguageServer {
         else {
             return;
         };
+        if self.current_import_settings().await.on_demand && self.workspace_snapshot().project_for_path(&path).is_none() {
+            self.import_on_demand(&path).await;
+        }
         let mut ws = self.workspace_snapshot();
         let settings = self.current_import_settings().await;
         let owner = ws.project_for_path(&path).map(|p| (p.name.clone(), p.kind));
@@ -348,6 +372,12 @@ impl JavaLanguageServer {
             if let Some(registry) = &new.runtime_registry {
                 registry.apply_to_workspace(&mut ws);
                 changed = true;
+            }
+        }
+        if old.classpath_variables != new.classpath_variables {
+            crate::project::eclipse::set_classpath_variables(&new.classpath_variables);
+            for project in &mut ws.projects {
+                changed |= crate::project::eclipse::update_variable_entries(project);
             }
         }
         if old.resource_filters != new.resource_filters {
@@ -1262,4 +1292,29 @@ fn attach_downloaded(ws: &mut Workspace, jar: &Path, sources: Option<PathBuf>, j
         }
     }
     changed
+}
+
+/// `DigestStore.updateDigests(paths)`: whether any digest changed.
+#[cfg(test)]
+fn update_digests(paths: &[&Path]) -> bool {
+    paths.iter().fold(false, |changed, path| update_digest(path) | changed)
+}
+
+#[cfg(test)]
+mod maven_project_importer_test {
+    /// The digests live as long as the server, so the persisted store of the
+    /// upstream test has no counterpart.
+    #[test]
+    fn test_digest_store_batch_update() {
+        let state = tempfile::tempdir().unwrap();
+        let first = state.path().join("first-pom.xml");
+        let second = state.path().join("second-pom.xml");
+        std::fs::write(&first, "first\n").unwrap();
+        std::fs::write(&second, "second\n").unwrap();
+        assert!(super::update_digests(&[&first, &second]));
+        assert!(!super::update_digests(&[&first, &second]));
+        std::fs::write(&first, "changed\n").unwrap();
+        assert!(super::update_digests(&[&first, &second]));
+        assert!(!super::update_digests(&[&first, &second]));
+    }
 }

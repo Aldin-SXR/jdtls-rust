@@ -280,7 +280,7 @@ pub fn type_definition_snippets(unit: &UnitInfo, context: &Context, client: &Cli
             _ => false,
         }
     };
-    let needs_public = {
+    let needs_public = !crate::features::preferences::prefer_package_private_visibility() && {
         let mut r = false;
         if ok_context && matches!(node, "CompletionOnKeyword2" | "CompletionOnFieldType" | "CompletionOnSingleNameReference") && !in_method {
             // the previous token must not be a modifier

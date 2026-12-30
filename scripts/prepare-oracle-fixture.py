@@ -16,7 +16,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("fixture", choices=["content-provider", "projects-manager", "jvm-configuration"])
 fixture = parser.parse_args().fixture
 source = repo / "tests/oracle" / fixture
-oracle = Path(os.environ.get("JDTLS_ORACLE_HOME", repo / ".oracle/jdtls-1.58.0")).resolve()
+oracle = Path(os.environ.get("JDTLS_ORACLE_HOME", repo / ".oracle/jdtls-1.64.0")).resolve()
 product = repo / "target" / f"{fixture}-oracle"
 classes = product / "classes"
 classes.mkdir(parents=True, exist_ok=True)

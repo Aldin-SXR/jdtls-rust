@@ -20,7 +20,7 @@ fn definition(ws: &mut Workspace, uri: &str, line: u32, character: u32) -> Vec<V
 }
 
 fn test_class(ws: &mut Workspace, class_name: &str, line: u32, column: u32) {
-    let uri = ws.class_file_uri("salut", class_name);
+    let uri = ws.class_file_uri("foo.bar-salut", class_name);
     let definitions = definition(ws, &uri, line, column);
     assert_eq!(1, definitions.len(), "No definition found for {class_name}");
     assert!(definitions[0]["uri"].is_string());
@@ -48,7 +48,7 @@ fn test_attached_source() {
 fn test_no_class_content_support() {
     let mut ws = setup();
     ws.init_options = json!({ "extendedClientCapabilities": { "classFileContentsSupport": false } });
-    let uri = ws.class_file_uri("salut", "org.apache.commons.lang3.StringUtils");
+    let uri = ws.class_file_uri("foo.bar-salut", "org.apache.commons.lang3.StringUtils");
     let definitions = definition(&mut ws, &uri, 20, 26);
     assert_eq!(0, definitions.len());
 }
@@ -56,16 +56,16 @@ fn test_no_class_content_support() {
 #[test]
 fn test_disassembled_source() {
     let mut ws = setup();
-    ws.use_upstream_maven_test_jdk("salut", "1.8");
+    ws.use_upstream_maven_test_jdk("foo.bar-salut", "1.8");
     test_class(&mut ws, "javax.tools.Tool", 6, 57);
 }
 
 #[test]
 fn test_source_version() {
     let mut ws = setup();
-    ws.use_upstream_maven_test_jdk("salut", "1.8");
+    ws.use_upstream_maven_test_jdk("foo.bar-salut", "1.8");
     let class_name = "javax.tools.Tool";
-    let uri = ws.class_file_uri("salut", class_name);
+    let uri = ws.class_file_uri("foo.bar-salut", class_name);
     let definitions = definition(&mut ws, &uri, 11, 12);
     assert_eq!(1, definitions.len(), "No definition found for {class_name}");
     assert!(definitions[0]["uri"].is_string());
@@ -117,8 +117,8 @@ fn test_jdk_classes() {
 fn test_lombok() {
     let mut ws = setup();
     ws.import_projects(&["maven/mavenlombok"]);
-    let main = ws.class_uri("mavenlombok", "org.sample.Main");
-    let test = ws.class_uri("mavenlombok", "org.sample.Test");
+    let main = ws.class_uri("org.sample-mavenlombok", "org.sample.Main");
+    let test = ws.class_uri("org.sample-mavenlombok", "org.sample.Test");
     let has_errors = [main.clone(), test]
         .iter()
         .any(|u| ws.diagnostics(u).iter().any(|d| d["severity"] == 1));
@@ -126,7 +126,7 @@ fn test_lombok() {
         // there isn't the lombok agent
         return;
     }
-    let uri = ws.class_file_uri("mavenlombok", "org.sample.Main");
+    let uri = ws.class_file_uri("org.sample-mavenlombok", "org.sample.Main");
     let locations = definition(&mut ws, &uri, 5, 20);
     assert_eq!(1, locations.len());
     assert_eq!(6, locations[0]["range"]["start"]["line"]);
@@ -154,7 +154,7 @@ fn test_kotlin() {
 #[test]
 fn test_break_continue() {
     let mut ws = setup();
-    let uri = ws.class_file_uri("salut", "org.sample.TestBreakContinue");
+    let uri = ws.class_file_uri("foo.bar-salut", "org.sample.TestBreakContinue");
     // continue
     let definitions = definition(&mut ws, &uri, 11, 5);
     assert_eq!(1, definitions.len());

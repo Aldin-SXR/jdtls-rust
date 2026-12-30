@@ -17,7 +17,7 @@ use crate::analysis::semantic::protocol::{SigCandidate, SigNode};
 use crate::analysis::semantic::BridgeResponse;
 use serde_json::Value;
 use tower_lsp::lsp_types::{
-    Documentation, ParameterInformation, ParameterLabel, Position, SignatureHelp, SignatureInformation, Url,
+    Documentation, MarkupContent, MarkupKind, ParameterInformation, ParameterLabel, Position, SignatureHelp, SignatureInformation, Url,
 };
 
 /// `SignatureHelpHandler.SEARCH_BOUND`.
@@ -442,19 +442,24 @@ fn to_signature_information(p: &SigCandidate, settings: Settings) -> SignatureIn
         label.push_str(" : ");
         label.push_str(p.return_type.as_deref().unwrap_or("void"));
     }
-    let documentation = if settings.description {
-        p.javadoc
-            .as_deref()
-            .and_then(crate::javadoc::comment_reader::plain_text_content)
-            .map(Documentation::String)
-    } else {
-        None
+    let documentation = p.documentation.clone().filter(|_| settings.description).map(Documentation::String);
+    let parameter_documentation = |i: usize| {
+        let name = p.parameter_names.get(i)?;
+        let value = p.parameter_docs.as_ref()?.get(name).filter(|_| settings.description)?.clone();
+        Some(Documentation::MarkupContent(MarkupContent { kind: MarkupKind::Markdown, value }))
     };
     SignatureInformation {
         label,
         documentation,
         parameters: Some(
-            params.into_iter().map(|l| ParameterInformation { label: ParameterLabel::Simple(l), documentation: None }).collect(),
+            params
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| ParameterInformation {
+                    label: ParameterLabel::Simple(l),
+                    documentation: parameter_documentation(i),
+                })
+                .collect(),
         ),
         active_parameter: None,
     }

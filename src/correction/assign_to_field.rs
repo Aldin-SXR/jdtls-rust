@@ -56,7 +56,7 @@ fn assign_param_to_field(ctx: &Context, node: Node<'_>, settings: &Settings<'_>,
     let Some(type_binding) = param.binding().and_then(|b| b.var_type()) else { return };
     let parent_type = binding_of_parent_type(node);
     if let Some(parent_type) = parent_type {
-        if parent_type.is_interface() {
+        if parent_type.is_interface() || parent_type.is_record() {
             return;
         }
         let is_static_context = is_in_static_context(node);

@@ -149,10 +149,14 @@ impl<'a> Results<'a> {
                     class_file_name: class_file.clone(),
                     source_file_name: source_file_name.clone(),
                 };
-                let Ok(uri) = Url::parse(&super::navigation::class_file_uri(&scope.workspace, &scope.project, &desc)) else {
-                    return;
-                };
-                Location { uri, range: Range::default() }
+                if let Some(source) = crate::features::on_demand_source::source_location(&desc.root, &desc.package_name, &desc.class_file_name, false) {
+                    source
+                } else {
+                    let Ok(uri) = Url::parse(&super::navigation::class_file_uri(&scope.workspace, &scope.project, &desc)) else {
+                        return;
+                    };
+                    Location { uri, range: Range::default() }
+                }
             }
         };
         let mut container = t.container();
@@ -262,7 +266,7 @@ async fn scope(dispatcher: &Dispatcher, ws: &Workspace, project_name: Option<&st
         .map(|p| p.name.clone())
         .or_else(|| ws.projects.first().map(|p| p.name.clone()))
         .unwrap_or_else(|| DEFAULT_PROJECT_NAME.to_owned());
-    if !source_only && preferences::class_file_contents_supported() {
+    if !source_only && !preferences::search_scope_project_only() && preferences::class_file_contents_supported() {
         let mut archives: Vec<String> = Vec::new();
         for p in &projects {
             for lib in &p.libraries {

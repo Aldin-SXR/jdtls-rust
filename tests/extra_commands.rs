@@ -77,10 +77,10 @@ fn test_validate_document() {
     assert_eq!(diagnostics[0]["severity"], json!(1));
 }
 
-/// Preview features enabled on a release that does not support them: the server sends a
-/// `language/eventNotification` of type `PreviewFeaturesNotAllowed` (600) naming the project.
+/// Preview features enabled on a release that does not support them: the server shows
+/// the compiler's message as an error.
 #[test]
-fn test_preview_features_not_allowed_event() {
+fn test_preview_features_not_allowed_message() {
     let mut ws = Workspace::new();
     let mut options = common::jdtls::test_default_options();
     for key in ["compliance", "source", "codegen.targetPlatform"] {
@@ -92,15 +92,12 @@ fn test_preview_features_not_allowed_event() {
     ws.wait_projects_built();
     ws.request("java/buildWorkspace", json!(true));
     let c = ws.client();
-    let event = c
+    let message = c
         .recv_until(std::time::Duration::from_secs(30), |m| {
-            m["method"] == "language/eventNotification" && m["params"]["eventType"] == json!(600)
+            m["method"] == "window/showMessage" && m["params"]["type"] == json!(1)
         })
-        .expect("PreviewFeaturesNotAllowed event");
-    let data = event["params"]["data"].as_array().unwrap();
-    assert!(!data.is_empty());
-    assert!(data[0]["uri"].as_str().unwrap().starts_with("file:/"), "{data:?}");
-    assert!(data[0]["message"].as_str().unwrap().contains("17"), "{data:?}");
+        .expect("an error message");
+    assert!(message["params"]["message"].as_str().unwrap().contains("17"), "{message:?}");
 }
 
 /// `CodeLensPreferenceChangeListener`: changing the references or implementations code lens

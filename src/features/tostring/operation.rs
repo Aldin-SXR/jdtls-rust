@@ -417,9 +417,7 @@ pub(super) async fn create(
         accessors::profile(env.dispatcher, &tower_lsp::lsp_types::Url::parse(&ast.uri)?).await;
     let mut comment = String::new();
     if generator.settings.comments {
-        // 1.58.0 StubUtility always selects the ordinary override template,
-        // including Java 23 projects with Markdown comments enabled.
-        let pattern = profile.template("overridecomment", "");
+        let pattern = profile.comment_template("overridecomment", &options);
         let file_name = tower_lsp::lsp_types::Url::parse(&ast.uri)
             .ok()
             .map(|u| crate::classfile::percent_decode(u.path().rsplit('/').next().unwrap_or("")))

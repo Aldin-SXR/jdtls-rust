@@ -22,7 +22,7 @@
     <dependency>
       <groupId>org.eclipse.jdt</groupId>
       <artifactId>ecj</artifactId>
-      <version>3.46.0</version>
+      <version>3.47.0</version>
     </dependency>
 
     <!--
@@ -33,7 +33,7 @@
     <dependency>
       <groupId>org.eclipse.jdt</groupId>
       <artifactId>org.eclipse.jdt.core</artifactId>
-      <version>3.46.0</version>
+      <version>3.48.0</version>
     </dependency>
 
     <!-- JSON serialization -->
@@ -82,37 +82,37 @@
           <artifactItem>
             <groupId>org.eclipse.platform</groupId>
             <artifactId>org.eclipse.core.contenttype</artifactId>
-            <version>3.9.800</version>
+            <version>3.9.1000</version>
           </artifactItem>
           <artifactItem>
             <groupId>org.eclipse.platform</groupId>
             <artifactId>org.eclipse.core.jobs</artifactId>
-            <version>3.15.800</version>
+            <version>3.15.900</version>
           </artifactItem>
           <artifactItem>
             <groupId>org.eclipse.platform</groupId>
             <artifactId>org.eclipse.core.runtime</artifactId>
-            <version>3.34.200</version>
+            <version>3.35.100</version>
           </artifactItem>
           <artifactItem>
             <groupId>org.eclipse.platform</groupId>
             <artifactId>org.eclipse.equinox.app</artifactId>
-            <version>1.7.600</version>
+            <version>1.7.700</version>
           </artifactItem>
           <artifactItem>
             <groupId>org.eclipse.platform</groupId>
             <artifactId>org.eclipse.equinox.common</artifactId>
-            <version>3.20.300</version>
+            <version>3.21.100</version>
           </artifactItem>
           <artifactItem>
             <groupId>org.eclipse.platform</groupId>
             <artifactId>org.eclipse.equinox.preferences</artifactId>
-            <version>3.12.100</version>
+            <version>3.12.200</version>
           </artifactItem>
           <artifactItem>
             <groupId>org.eclipse.platform</groupId>
             <artifactId>org.eclipse.equinox.registry</artifactId>
-            <version>3.12.600</version>
+            <version>3.12.700</version>
           </artifactItem>
           <artifactItem>
             <groupId>org.osgi</groupId>
@@ -142,7 +142,7 @@
           <artifactItem>
             <groupId>org.eclipse.platform</groupId>
             <artifactId>org.eclipse.osgi</artifactId>
-            <version>3.24.200</version>
+            <version>3.25.0</version>
           </artifactItem>
         </artifactItems>
       </configuration>

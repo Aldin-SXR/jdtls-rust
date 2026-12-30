@@ -504,7 +504,7 @@ fn override_comment_expands_compilation_unit_variables() {
     assert!(!s.contains("${"));
 }
 #[test]
-fn java23_uses_ordinary_override_template() {
+fn java23_uses_the_markdown_override_template() {
     let source = "package p; public class A { int id; }";
     let (mut ws, root, uri) = setup(source, json!({"java.codeGeneration.generateComments":true}));
     let path = root.join(".settings/org.eclipse.jdt.core.prefs");
@@ -524,6 +524,6 @@ fn java23_uses_ordinary_override_template() {
     open(&mut ws, &uri);
     let status = discover(&mut ws, &uri, source);
     let s = generate(&mut ws, &uri, source, chosen(&status, &["id"]));
-    contains(&s, &["/** Standard p.A */"]);
-    assert!(!s.contains("///"));
+    contains(&s, &["/// p.A", "/// @see java.lang.Object#toString()"]);
+    assert!(!s.contains("Standard"), "{s}");
 }

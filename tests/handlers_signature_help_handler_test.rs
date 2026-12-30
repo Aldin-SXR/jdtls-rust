@@ -373,7 +373,7 @@ fn test_signature_help_javadoc_original() {
     let signature = active(&help);
     assert!(signature["label"] == "add(String e) : boolean", "{help:#}");
     let documentation = signature["documentation"].as_str().unwrap_or_default();
-    assert_eq!(" Test ", documentation);
+    assert_eq!("Test", documentation);
 }
 
 #[test]
@@ -1032,7 +1032,7 @@ fn test_string_literal(ws: &mut Workspace, cu: &str, line: u32, character: u32) 
 fn test_signature_help_assert_equals() {
     let mut ws = setup();
     ws.import_projects(&["maven/classpathtest"]);
-    let root = ws.project_root("classpathtest");
+    let root = ws.project_root("test-classpathtest");
     let content = concat!(
         "package test1;\n",
         "import static org.junit.Assert.assertEquals;\n",
@@ -1183,4 +1183,33 @@ fn test_signature_help_overloads() {
     let help = get_signature_help(&mut ws, &cu, 5, 17);
     assert!(help.is_object());
     assert_eq!(3, signatures(&help).len(), "{help:#}");
+}
+
+#[test]
+fn test_signature_help_parameter_documentation() {
+    let mut ws = setup();
+    enable_description(&mut ws);
+    let content = concat!(
+        "package test1;\n",
+        "public class E {\n",
+        "	/**\n",
+        "	 * Copies elements from source to destination.\n",
+        "	 * @param src the source array\n",
+        "	 * @param dest the destination array\n",
+        "	 * @param count number of elements to copy\n",
+        "	 */\n",
+        "	public void copy(Object[] src, Object[] dest, int count) {}\n",
+        "	public void test() {\n",
+        "		copy(null, null, 0)\n",
+        "	}\n",
+        "}\n",
+    );
+    let cu = create_cu(&mut ws, "test1", "E.java", content);
+    let help = get_signature_help(&mut ws, &cu, 10, 7);
+    assert_eq!(1, signatures(&help).len(), "{help:#}");
+    let signature = active(&help);
+    assert_eq!("Copies elements from source to destination.", signature["documentation"], "{help:#}");
+    let documentation: Vec<&Value> =
+        signature["parameters"].as_array().unwrap().iter().map(|p| &p["documentation"]["value"]).collect();
+    assert_eq!(vec!["the source array", "the destination array", "number of elements to copy"], documentation);
 }

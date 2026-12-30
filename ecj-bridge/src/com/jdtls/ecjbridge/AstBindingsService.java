@@ -467,6 +467,11 @@ final class AstBindingsService {
                         stack[depth[0]] = idx;
                     }
                     depth[0]++;
+                    if (node instanceof org.eclipse.jdt.core.dom.TextBlock block && source != null) {
+                        for (TextBlockHighlighter.Token t : TextBlockHighlighter.tokens(source, block)) {
+                            nodes.add(new int[] { str("TextBlockToken"), t.offset(), t.length(), idx, -1, -1, -1, -1, -1, 0, str(t.type()) });
+                        }
+                    }
                     return true;
                 }
 

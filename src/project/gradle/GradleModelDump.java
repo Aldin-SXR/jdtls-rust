@@ -166,29 +166,27 @@ public class GradleModelDump {
 
     private static final List<String> COMPILE_TASKS = List.of("compileKotlin", "compileTestKotlin", "compileGroovy", "compileTestGroovy", "compileAspectj", "compileTestAspectj", "compileScala", "compileTestScala");
 
-    private static boolean hasTask(GradleProject project, String name) {
+    /** The paths of the tasks called name in project and below, as GradleBuildSupport.collectTaskPaths. */
+    private static void collectTaskPaths(GradleProject project, String name, java.util.Set<String> paths) {
         for (GradleTask task : project.getTasks()) {
             if (task.getName().equals(name)) {
-                return true;
+                String path = project.getPath();
+                paths.add(path == null || path.equals(":") ? name : path + ":" + name);
             }
         }
         for (GradleProject child : project.getChildren()) {
-            if (hasTask(child, name)) {
-                return true;
-            }
+            collectTaskPaths(child, name, paths);
         }
-        return false;
     }
 
     /** Runs the compile tasks of the non-Java languages, like GradleBuildSupport.compile. */
     private static void compile(StringBuilder sb, ProjectConnection connection, String javaHome) {
         GradleProject root = connection.model(GradleProject.class).get();
-        List<String> tasks = new ArrayList<>();
+        java.util.Set<String> paths = new java.util.LinkedHashSet<>();
         for (String name : COMPILE_TASKS) {
-            if (hasTask(root, name)) {
-                tasks.add(name);
-            }
+            collectTaskPaths(root, name, paths);
         }
+        List<String> tasks = new ArrayList<>(paths);
         ByteArrayOutputStream err = new ByteArrayOutputStream();
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         if (!tasks.isEmpty()) {

@@ -171,7 +171,7 @@ fn java_project(name: &str, level: &str) {
 
 fn preview_project(name: &str, level: &str, expect_preview_error: Option<bool>) {
     let mut ws = workspace();
-    if level == "26" { ws.use_default_runtime("26"); }
+    if ["26", "27"].contains(&level) { ws.use_default_runtime("27"); }
     let project = import_maven_project(&mut ws, name);
     ws.assert_is_java_project(&project);
     assert_eq!(level, ws.java_source_level(&project));
@@ -277,7 +277,7 @@ fn test_java25_project() {
 
 #[test]
 fn test_java26_project() {
-    preview_project("salut-java26", "26", Some(false));
+    preview_project("salut-java26", "26", Some(true));
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn test_import_modules_with_same_artifact_id() {
     ws.import_projects(&["maven/multimodule-same-artifacts"]);
     let projects = ws.all_projects(true);
     assert_eq!(4, projects.len()); // three projects & parent module
-                                   // See MavenProjectImporter.DUPLICATE_ARTIFACT_TEMPLATE
+
     let names = ws.source_path_project_names();
     assert!(
         names.iter().any(|n| n == "com.example.one-my-app"),
@@ -400,4 +400,53 @@ fn test_invalid_project() {
     assert_eq!(2, projects.len(), "{projects:?}"); // invalid2 & module1
     let java_projects = ws.all_projects(false);
     assert_eq!(1, java_projects.len(), "{java_projects:?}");
+}
+
+#[test]
+fn test_java27_project() {
+    preview_project("salut-java27", "27", Some(false));
+}
+
+fn import(folders: &[&str], configure: impl FnOnce(&std::path::Path, &mut project::ImportSettings)) -> project::Workspace {
+    let copies: Vec<_> = folders.iter().map(|folder| fixture_copy(folder)).collect();
+    let mut settings = project::ImportSettings::jdtls_defaults();
+    configure(&copies[0].1, &mut settings);
+    let roots: Vec<_> = copies.iter().map(|(_, root)| root.clone()).collect();
+    project::Workspace::import(&roots, &settings)
+}
+
+fn names(ws: &project::Workspace) -> Vec<&str> {
+    ws.projects.iter().map(|p| p.name.as_str()).collect()
+}
+
+#[test]
+fn test_duplicate_group_id_artifact_id() {
+    let ws = import(&["maven/multimodule-same-gav"], |_, _| {});
+    assert_eq!(1, ws.projects.len(), "{:?}", names(&ws));
+    assert_eq!(1, ws.failed_poms.len(), "{:?}", ws.failed_poms);
+}
+
+// https://github.com/redhat-developer/vscode-java/issues/4552
+#[test]
+fn test_import_with_project_name_template() {
+    let ws = import(&["maven/multimodule-same-ga-diff-version"], |_, settings| {
+        settings.maven.project_name_template = Some("[groupId]-[artifactId]-[version]".to_owned());
+    });
+    let mut names = names(&ws);
+    names.sort();
+    assert_eq!(vec!["com.example-my-app-1.0-SNAPSHOT", "com.example-my-app-2.0-SNAPSHOT"], names);
+    assert!(ws.failed_poms.is_empty());
+}
+
+// https://github.com/redhat-developer/vscode-java/issues/4568
+#[test]
+fn test_import_with_project_name_template_by_folder() {
+    let ws = import(&["maven/salut", "maven/salut2"], |salut, settings| {
+        let uri = url::Url::from_file_path(salut).unwrap();
+        *settings = project::ImportSettings::from_settings(Some(&json!({ "java": { "import": { "maven": {
+            "projectNameTemplate": "bar-[artifactId]",
+            "projectNameTemplateByFolder": { uri.as_str(): "foo-[artifactId]" },
+        } } } })));
+    });
+    assert_eq!(vec!["foo-salut", "bar-salut2"], names(&ws));
 }

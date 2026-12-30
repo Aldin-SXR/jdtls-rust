@@ -58,7 +58,7 @@ compatibility trade-offs so you can evaluate your own workspace.
 - Maven, Gradle, Eclipse, and unmanaged Java projects; multiple workspace roots.
 - JDT LS Java extension requests, source attachments, and class-file contents.
 
-The compatibility target is JDT LS **1.58.0**. The port uses upstream test
+The compatibility target is JDT LS **1.64.0**. The port uses upstream test
 fixtures and checks behavior against the real Java server. Some compatibility
 gaps remain; review [parity status](docs/PARITY_STATUS.md) for features your
 workflow depends on.
@@ -66,7 +66,7 @@ workflow depends on.
 ## Build and run
 
 Use Linux or another Unix environment, Rust/Cargo, a C compiler, Maven, and a
-JDK 21 or newer. JDK 25 was used for the performance measurements. The bridge
+JDK 25 or newer to run the server; projects can target older JDKs. The bridge
 currently uses Unix domain sockets.
 
 ```sh
@@ -109,7 +109,7 @@ cargo test --test semantic_cache_regressions
 ```
 
 To compare a harness-based suite with Eclipse JDT LS, install the reference
-distribution at `.oracle/jdtls-1.58.0/` as described in the
+distribution at `.oracle/jdtls-1.64.0/` as described in the
 [porting guide](docs/PORTING.md), then run:
 
 ```sh

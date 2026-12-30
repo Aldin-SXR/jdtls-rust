@@ -59,6 +59,7 @@ async fn main() {
         .custom_method("java/extendedDocumentSymbol", JavaLanguageServer::extended_document_symbol)
         .custom_method("java/checkExtractInterfaceStatus", JavaLanguageServer::check_extract_interface_status)
         .custom_method("java/move", JavaLanguageServer::move_refactoring)
+        .custom_method("workspace/textDocumentContent", JavaLanguageServer::text_document_content)
         .custom_method(
             "java/classFileContents",
             JavaLanguageServer::class_file_contents,
@@ -126,7 +127,9 @@ async fn main() {
         )
         .finish();
     let service = features::type_hierarchy_transport::TypeHierarchyTransport::new(ordering::Ordered::new(lenient_uri::LenientUri::new(
-        features::init::InitializeResultRewrite::new(correction::snippet_response::SnippetResponseRewrite::new(features::completion::CompletionService::new(service))),
+        features::init::InitializeResultRewrite::new(features::jshell::JshellService::new(correction::snippet_response::SnippetResponseRewrite::new(
+            features::completion::CompletionService::new(service),
+        ))),
     )));
     // `ConnectionStreamFactory`: with `CLIENT_PORT` set the server connects to that port of the
     // client (`CLIENT_HOST`, default localhost) instead of using stdio.

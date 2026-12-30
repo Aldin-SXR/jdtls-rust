@@ -122,7 +122,8 @@ final class RenameBindingService {
         SimpleName simple = name instanceof QualifiedName q ? q.getName() : (SimpleName) name;
         IBinding binding = bindingOf(simple);
         if (binding == null || isGenerated(cu, source, binding)) return null;
-        Element e = describe(binding);
+        IVariableBinding component = renamedComponent(binding);
+        Element e = describe(component != null ? component : binding);
         if (e == null) return null;
         e.nameStart = simple.getStartPosition();
         e.nameLength = simple.getLength();
@@ -169,14 +170,10 @@ final class RenameBindingService {
         if (binding instanceof IMethodBinding m) {
             IMethodBinding decl = m.getMethodDeclaration();
             ITypeBinding declaring = decl.getDeclaringClass();
-            if (decl.isConstructor()) {
-                binding = declaring;
-            } else if (declaring != null && declaring.isRecord() && decl.getParameterTypes().length == 0) {
-                // Implicit record accessor: the record component.
-                IVariableBinding component = recordComponent(declaring, decl.getName());
-                if (component != null && isImplicitAccessor(decl)) binding = component;
-            }
+            if (decl.isConstructor()) binding = declaring;
         }
+        IVariableBinding component = renamedComponent(binding);
+        if (component != null) binding = component;
         Element e = describe(binding);
         if (e != null) {
             e.nameStart = simple.getStartPosition();
@@ -185,12 +182,28 @@ final class RenameBindingService {
         return e;
     }
 
-    private static boolean isImplicitAccessor(IMethodBinding m) {
-        try {
-            return m.isSyntheticRecordMethod();
-        } catch (Throwable t) {
-            return false;
+    /**
+     * {@code RenameSupport.getRecordComponent}: the component of a source record
+     * that is renamed with its accessor (implicit or not) and with the parameter
+     * of its canonical constructor (compact or not), else null.
+     */
+    private static IVariableBinding renamedComponent(IBinding binding) {
+        if (binding instanceof IMethodBinding method) {
+            IMethodBinding m = method.getMethodDeclaration();
+            if (m.isConstructor() || m.getParameterTypes().length != 0
+                    || java.lang.reflect.Modifier.isStatic(m.getModifiers())) return null;
+            return sourceComponent(m.getDeclaringClass(), m.getName());
         }
+        if (binding instanceof IVariableBinding v && !v.isField() && v.isParameter()) {
+            IMethodBinding m = v.getVariableDeclaration().getDeclaringMethod();
+            if (m == null || !(m.isCanonicalConstructor() || m.isCompactConstructor())) return null;
+            return sourceComponent(m.getDeclaringClass(), v.getName());
+        }
+        return null;
+    }
+
+    private static IVariableBinding sourceComponent(ITypeBinding type, String name) {
+        return type != null && type.isRecord() && type.isFromSource() ? recordComponent(type, name) : null;
     }
 
     private static IVariableBinding recordComponent(ITypeBinding record, String name) {
@@ -388,6 +401,9 @@ final class RenameBindingService {
     private Occurrence classify(SimpleName n) {
         IBinding b = bindingOf(n);
         if (b == null) return null;
+        // the parameter of a canonical constructor is renamed with its component
+        IVariableBinding component = b instanceof IVariableBinding ? renamedComponent(b) : null;
+        if (component != null) b = component;
         Occurrence o = new Occurrence();
         o.start = n.getStartPosition();
         o.length = n.getLength();

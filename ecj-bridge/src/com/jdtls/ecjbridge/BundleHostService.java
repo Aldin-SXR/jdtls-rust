@@ -83,10 +83,10 @@ final class BundleHostService {
         attributes.putValue("Manifest-Version", "1.0");
         attributes.putValue("Bundle-ManifestVersion", "2");
         attributes.putValue("Bundle-SymbolicName", "org.eclipse.jdt.ls.core;singleton:=true");
-        attributes.putValue("Bundle-Version", "1.58.0");
+        attributes.putValue("Bundle-Version", "1.64.0");
         attributes.putValue("Bundle-Name", "Rust language server Java extension API");
         attributes.putValue("Require-Bundle", "org.eclipse.core.runtime");
-        attributes.putValue("Export-Package", "org.eclipse.jdt.ls.core.internal;version=\"1.58.0\"");
+        attributes.putValue("Export-Package", "org.eclipse.jdt.ls.core.internal;version=\"1.64.0\"");
         try (JarOutputStream output = new JarOutputStream(Files.newOutputStream(path), manifest)) {
             String name = "org/eclipse/jdt/ls/core/internal/IDelegateCommandHandler.class";
             output.putNextEntry(new JarEntry(name));

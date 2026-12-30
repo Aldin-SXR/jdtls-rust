@@ -149,7 +149,7 @@ fn test_missing_natures() {
 fn test_annotation() {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/salut4"]);
-    let uri = ws.class_uri("salut4", "org.sample.MyTest");
+    let uri = ws.class_uri("foo.bar-salut4", "org.sample.MyTest");
     // The problem markers of the unit, converted with
     // `toDiagnosticsArray(document, markers, false)`.
     let all_calls = self::all_calls(&mut ws);
@@ -301,7 +301,7 @@ fn test_diagnostic(all_calls: &[Value]) {
 fn test_missing_dependencies() {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/salut"]);
-    let root = ws.project_root("salut");
+    let root = ws.project_root("foo.bar-salut");
     let pom = root.join("pom.xml");
     assert!(pom.exists());
     ws.build_workspace(true);

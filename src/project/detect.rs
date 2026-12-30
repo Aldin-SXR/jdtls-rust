@@ -79,7 +79,7 @@ impl FileDetector {
     }
 
     /// `Files.walkFileTree(dir, FOLLOW_LINKS, maxDepth, visitor)`: directories
-    /// at depth < maxDepth are pre-visited; a link back to an ancestor is a
+    /// at depth < maxDepth are pre-visited, those at maxDepth only inspected; a link back to an ancestor is a
     /// `FileSystemLoopException`, which the visitor skips.
     fn walk(
         &self,
@@ -90,7 +90,12 @@ impl FileDetector {
         ancestors: &mut Vec<(u64, u64)>,
         found: &mut Vec<PathBuf>,
     ) {
+        // `walkFileTree` reports a directory at maxDepth to `visitFile`: it is
+        // inspected, but never opened.
         if depth >= self.max_depth {
+            if !is_excluded(dir, matchers) && self.file_names.iter().any(|f| dir.join(f).is_file()) {
+                found.push(dir.to_path_buf());
+            }
             return;
         }
         let key = file_key(dir);

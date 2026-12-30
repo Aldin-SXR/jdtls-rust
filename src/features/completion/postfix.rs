@@ -15,7 +15,7 @@ use super::import_context::ImportContext;
 use super::Env;
 use crate::analysis::dispatcher::RequestContext;
 use super::imports::{ContainerTypes, CuStructure, ImportRewrite};
-use super::item::{item_kind, Item, ItemDefaults, LabelDetails};
+use super::item::{item_kind, Item, ItemDefaults, ItemTextEdit, LabelDetails};
 use super::prefs::{Client, Prefs};
 use super::proposal::{tl, Context};
 use super::snippets::{beautify_document, set_insert_text_format, set_insert_text_mode, template_to_snippet, translate, Template};
@@ -24,7 +24,7 @@ use super::template_store;
 use crate::semantic_ast::{Ast, BindingRef, Node, NodeId, NodeKind};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tower_lsp::lsp_types::{Range, TextEdit};
+use tower_lsp::lsp_types::TextEdit;
 
 /// `JavaPostfixContextType.ID_ALL`.
 pub const ID_ALL: &str = "postfix";
@@ -930,10 +930,10 @@ fn to_text_edit(doc: &Doc, edit: &RawEdit) -> TextEdit {
 }
 
 /// `PostfixTemplateEngine.setAdditionalTextEdit`.
-pub fn additional_text_edits(doc: &Doc, range: Range, import_edits: &[RawEdit]) -> Vec<TextEdit> {
-    let mut edits = vec![TextEdit::new(range, String::new())];
-    edits.extend(import_edits.iter().map(|e| to_text_edit(doc, e)));
-    edits
+/// `None` when no import is needed.
+pub fn additional_text_edits(doc: &Doc, import_edits: &[RawEdit]) -> Option<Vec<TextEdit>> {
+    let edits: Vec<TextEdit> = import_edits.iter().map(|e| to_text_edit(doc, e)).collect();
+    (!edits.is_empty()).then_some(edits)
 }
 
 /// `PostfixTemplateEngine.complete`: the items and the proposals to store
@@ -960,13 +960,13 @@ pub fn complete(
         } else {
             context.evaluate(template).content
         };
-        if client.item_defaults_support() && defaults.edit_range.is_some() {
-            item.text_edit_text = content.clone();
-        } else {
-            item.insert_text = content.clone();
+        // The edit replaces the whole `expression.name`, so clients filter on that.
+        if !context.affected_statement.is_empty() {
+            item.filter_text = Some(format!("{}.{}", context.affected_statement, template.name));
         }
+        item.text_edit = Some(ItemTextEdit::Edit(TextEdit::new(range, content.clone().unwrap_or_default())));
         if !client.resolve_additional_text_edits() {
-            item.additional_text_edits = Some(additional_text_edits(doc, range, &context.convert_additional_text_edits(&template.name)));
+            item.additional_text_edits = additional_text_edits(doc, &context.convert_additional_text_edits(&template.name));
         }
         if client.label_details {
             item.label_details = Some(LabelDetails { detail: None, description: Some(template.description.clone()) });

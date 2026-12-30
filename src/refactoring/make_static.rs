@@ -43,6 +43,9 @@ pub async fn make_static_proposal(env: &Env<'_>, ctx: &Context, covering: Node<'
     if !binding.declaring_class().is_some_and(|c| c.is_from_source()) {
         return false;
     }
+    if binding.modifiers() & modifier::DEFAULT != 0 {
+        return false;
+    }
     if !check_initial_conditions(env, &ctx.ast, method).await.is_ok() {
         return false;
     }
@@ -170,19 +173,24 @@ async fn is_overridden(env: &Env<'_>, ast: &Arc<Ast>, declaring: BindingRef<'_>,
     false
 }
 
-/// `FinalConditionsChecker.isOverriding`.
-fn is_overriding(declaring: BindingRef<'_>, method: BindingRef<'_>) -> bool {
-    fn supertypes<'a>(t: BindingRef<'a>, out: &mut Vec<BindingRef<'a>>, seen: &mut HashSet<String>) {
+/// `ITypeHierarchy.getAllSupertypes(type)`.
+pub(crate) fn all_supertypes(t: BindingRef<'_>) -> Vec<BindingRef<'_>> {
+    fn visit<'a>(t: BindingRef<'a>, out: &mut Vec<BindingRef<'a>>, seen: &mut HashSet<String>) {
         for s in t.superclass().into_iter().chain(t.interfaces()) {
             if seen.insert(s.key().to_owned()) {
                 out.push(s);
-                supertypes(s, out, seen);
+                visit(s, out, seen);
             }
         }
     }
-    let mut supers = Vec::new();
-    supertypes(declaring, &mut supers, &mut HashSet::new());
-    supers.iter().any(|s| s.declared_methods().unwrap_or_default().iter().any(|m| is_similar(*m, method)))
+    let mut out = Vec::new();
+    visit(t, &mut out, &mut HashSet::new());
+    out
+}
+
+/// `FinalConditionsChecker.isOverriding`.
+fn is_overriding(declaring: BindingRef<'_>, method: BindingRef<'_>) -> bool {
+    all_supertypes(declaring).iter().any(|s| s.declared_methods().unwrap_or_default().iter().any(|m| is_similar(*m, method)))
 }
 
 // ─── Initial conditions ───────────────────────────────────────────────────────

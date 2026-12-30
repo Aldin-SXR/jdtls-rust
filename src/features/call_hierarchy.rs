@@ -38,11 +38,10 @@ pub async fn incoming(dispatcher: &Dispatcher, item: &CallHierarchyItem) -> Opti
     let mut result = Vec::new();
     for (member, locations) in callers {
         let ranges: Vec<Range> = locations.iter().map(|r| r.to_lsp()).collect();
-        for loc in &locations {
-            if let Some(mut symbol) = to_item(&member, &ws, &project) {
-                symbol.selection_range = loc.to_lsp();
-                result.push(CallHierarchyIncomingCall { from: symbol, from_ranges: ranges.clone() });
-            }
+        let Some(first) = ranges.first().copied() else { continue };
+        if let Some(mut symbol) = to_item(&member, &ws, &project) {
+            symbol.selection_range = first;
+            result.push(CallHierarchyIncomingCall { from: symbol, from_ranges: ranges });
         }
     }
     Some(result)
@@ -98,10 +97,8 @@ pub async fn outgoing(dispatcher: &Dispatcher, item: &CallHierarchyItem) -> towe
             continue;
         }
         let ranges: Vec<Range> = locations.iter().map(|r| r.to_lsp()).collect();
-        for _ in &locations {
-            if let Some(symbol) = to_item(&callee, &ws, &project) {
-                result.push(CallHierarchyOutgoingCall { to: symbol, from_ranges: ranges.clone() });
-            }
+        if let Some(symbol) = to_item(&callee, &ws, &project) {
+            result.push(CallHierarchyOutgoingCall { to: symbol, from_ranges: ranges });
         }
     }
     Ok(Some(result))

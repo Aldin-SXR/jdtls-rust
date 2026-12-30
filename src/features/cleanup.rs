@@ -1,13 +1,19 @@
 //! CleanUpRegistry: select and compose Rust cleanup operations over resolved
 //! DOM facts. Reparse each changed working copy without modifying editor state.
 
-use super::{formatting::FormatEnv, organize_imports::operation};
+use super::{
+    formatting::FormatEnv,
+    organize_imports::{
+        modules::{self, RequiredModules},
+        operation,
+    },
+};
 mod classic;
 use crate::rewrite::{ASTRewrite, RNode};
 use crate::semantic_ast::{self, resolve, Ast, BindingRef, Node, NodeKind};
 use std::collections::HashSet;
 use std::sync::Arc;
-use tower_lsp::lsp_types::{TextEdit, Url};
+use tower_lsp::lsp_types::{TextEdit, Url, WorkspaceEdit};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Cleanup {
@@ -30,7 +36,29 @@ fn cleanup(id: &str) -> Option<Cleanup> {
 }
 
 pub async fn edits(env: &FormatEnv<'_>, uri: &Url, ids: &[String]) -> Vec<TextEdit> {
-    match compute(env, uri, ids).await {
+    run(env, uri, ids, None).await
+}
+
+/// `getWorkspaceEditForAllActiveCleanUps`: also adds the modules that organized
+/// imports need to `module-info.java`.
+pub async fn workspace_edit(env: &FormatEnv<'_>, uri: &Url, ids: &[String]) -> WorkspaceEdit {
+    let mut required = RequiredModules::new();
+    let edits = run(env, uri, ids, Some(&mut required)).await;
+    let mut changes = std::collections::HashMap::new();
+    if !edits.is_empty() {
+        changes.insert(uri.clone(), edits);
+    }
+    for (descriptor, names) in required {
+        let edits = modules::requires_edits(env, &descriptor, &names).await;
+        if !edits.is_empty() {
+            changes.insert(descriptor, edits);
+        }
+    }
+    WorkspaceEdit { changes: Some(changes), ..Default::default() }
+}
+
+async fn run(env: &FormatEnv<'_>, uri: &Url, ids: &[String], required: Option<&mut RequiredModules>) -> Vec<TextEdit> {
+    match compute(env, uri, ids, required).await {
         Ok(edits) => edits,
         Err(error) => {
             tracing::warn!(%uri, %error, "Cleanup failed");
@@ -39,7 +67,7 @@ pub async fn edits(env: &FormatEnv<'_>, uri: &Url, ids: &[String]) -> Vec<TextEd
     }
 }
 
-async fn compute(env: &FormatEnv<'_>, uri: &Url, ids: &[String]) -> anyhow::Result<Vec<TextEdit>> {
+async fn compute(env: &FormatEnv<'_>, uri: &Url, ids: &[String], mut required: Option<&mut RequiredModules>) -> anyhow::Result<Vec<TextEdit>> {
     let mut seen = HashSet::new();
     let cleanups: Vec<_> = ids
         .iter()
@@ -76,10 +104,9 @@ async fn compute(env: &FormatEnv<'_>, uri: &Url, ids: &[String]) -> anyhow::Resu
         context.files.insert(uri.to_string(), text.clone());
         match cleanup {
             Cleanup::OrganizeImports => {
-                if let Some(change) =
-                    operation::organize_with_context(env.dispatcher, uri, context.clone(), &options)
-                        .await?
-                {
+                let organized = operation::organize_with_context(env.dispatcher, uri, context.clone(), &options).await?;
+                let (change, types) = organized.map(|o| (o.change, o.types)).unwrap_or_default();
+                if let Some(change) = change {
                     text = String::from_utf16_lossy(
                         &change
                             .edits
@@ -87,6 +114,20 @@ async fn compute(env: &FormatEnv<'_>, uri: &Url, ids: &[String]) -> anyhow::Resu
                             .expect("import edits")
                             .apply(&change.ast.source),
                     );
+                }
+                if let Some(required) = required.as_deref_mut() {
+                    modules::collect(env.dispatcher, uri, &types, required).await;
+                    // The descriptor itself is cleaned up: part of this text.
+                    if let Some(names) = required.remove(uri) {
+                        context.files.insert(uri.to_string(), text.clone());
+                        let ast = semantic_ast::fetch_with(env.dispatcher, uri.as_str(), context.clone()).await?;
+                        if let Some(rewrite) = modules::requires_rewrite(&ast, &names) {
+                            let tree = crate::rewrite::formatter::rewrite_with_bridge(&rewrite, &options, env.dispatcher)
+                                .await
+                                .map_err(|error| anyhow::anyhow!("rewrite failed: {error}"))?;
+                            text = String::from_utf16_lossy(&tree.apply(&ast.source));
+                        }
+                    }
                 }
             }
             Cleanup::Classic(kind) => {

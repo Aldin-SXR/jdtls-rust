@@ -132,9 +132,29 @@ pub struct Collector<'a> {
     pub collapsed: HashMap<String, i32>,
     pub completion_kinds: BTreeSet<i32>,
     pub is_complete: bool,
+    /// `isAnnotationAttributeValueContext`, known once a proposal was checked.
+    pub annotation_value: bool,
 }
 
 impl<'a> Collector<'a> {
+    /// `isValidAnnotationValueProposal`: annotation values are constants, enum
+    /// constants, class literals or other annotations.
+    fn is_valid_annotation_value(&self, p: &Proposal) -> bool {
+        match p.kind {
+            kind::KEYWORD => self.context.completes_single_name() && matches!(p.completion(), "true" | "false"),
+            kind::FIELD_REF => {
+                const ENUM: i32 = 0x4000;
+                p.flags & ENUM != 0 || p.flags & (flags::STATIC | flags::FINAL) == flags::STATIC | flags::FINAL
+            }
+            kind::PACKAGE_REF | kind::METHOD_REF | kind::METHOD_REF_WITH_CASTED_RECEIVER | kind::METHOD_DECLARATION
+            | kind::LOCAL_VARIABLE_REF | kind::VARIABLE_DECLARATION | kind::CONSTRUCTOR_INVOCATION
+            | kind::ANONYMOUS_CLASS_CONSTRUCTOR_INVOCATION | kind::ANONYMOUS_CLASS_DECLARATION
+            | kind::POTENTIAL_METHOD_DECLARATION => false,
+            _ => true,
+        }
+    }
+
+
     /// `accept(CompletionProposal)`.
     pub fn accept(&mut self, mut p: Proposal) {
         if self.is_filtered(&p) {
@@ -146,6 +166,11 @@ impl<'a> Collector<'a> {
         if self.need_to_collapse(&p) {
             return;
         }
+        if self.context.in_annotation_value() && !self.is_valid_annotation_value(&p) {
+            self.annotation_value = true;
+            return;
+        }
+        self.annotation_value = self.context.in_annotation_value();
         if p.kind == kind::POTENTIAL_METHOD_DECLARATION {
             self.accept_potential_method_declaration(&p);
         } else {

@@ -50,7 +50,8 @@ fn find<'a>(actions: &'a [Value], title: &str) -> Option<&'a Value> {
 fn assert_deferred(actions: &[Value], data: bool) {
     for a in actions {
         assert!(a["edit"].is_null(), "Should defer the edit property to the resolveCodeAction request: {a}");
-        if data {
+        // A quick fix that is a command needs no resolve data.
+        if data && a["command"].is_null() {
             assert!(!a["data"].is_null(), "Should preserve the data property for the unresolved code action: {a}");
         }
     }
@@ -92,7 +93,7 @@ fn test_resolve_code_action_quick_fixes() {
 fn test_resolve_code_action_annotation_quick_fixes() {
     let (mut t, _root) = setup(false);
     t.ws.import_projects(&["maven/salut4"]);
-    let uri = tower_lsp::lsp_types::Url::from_file_path(t.ws.project_root("salut4").join("src/test/java/org/sample/MyTest.java")).unwrap().to_string();
+    let uri = tower_lsp::lsp_types::Url::from_file_path(t.ws.project_root("foo.bar-salut4").join("src/test/java/org/sample/MyTest.java")).unwrap().to_string();
     let text = t.ws.read(&uri);
     assert!(!text.contains("import org.junit.jupiter.api.Test"));
     let range = json!({ "start": { "line": 3, "character": 5 }, "end": { "line": 3, "character": 5 } });
@@ -230,6 +231,9 @@ fn test_resolve_code_action_source_actions() {
     expected.push_str("    private void hello() {\n");
     expected.push_str("    }\n");
     expected.push_str("\n");
+    expected.push_str("    /** (non-Javadoc)\n");
+    expected.push_str("     * @see java.lang.Object#toString()\n");
+    expected.push_str("     */\n");
     expected.push_str("    @Override\n");
     expected.push_str("    public String toString() {\n");
     expected.push_str("        return \"E []\";\n");

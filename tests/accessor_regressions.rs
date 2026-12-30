@@ -221,8 +221,8 @@ fn record_discovery_excludes_static_fields_and_declared_accessor() {
     assert_eq!(
         discover(&mut ws, &uri, source, "A"),
         json!([
-            field("name", false, false, true, "String"),
-            field("age", false, true, true, "int")
+            // jdt.ls 1.64 generates no setters for records.
+            field("age", false, true, false, "int")
         ])
     );
 }

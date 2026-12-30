@@ -1,7 +1,7 @@
 //! Port of `org.eclipse.jdt.ls.core.internal.handlers.RenameHandlerTest`.
 
 mod common;
-use common::jdtls::{apply_edits, dos2unix, pos, test_default_options, Workspace};
+use common::jdtls::{apply_edits, dos2unix, pos, test_default_options, test_default_options_java21, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -17,6 +17,14 @@ fn setup() -> Fixture {
     let mut ws = Workspace::new();
     set_resource_operation_supported(&mut ws, false);
     let project = ws.new_empty_project(&test_default_options());
+    Fixture { ws, project }
+}
+
+/// `setup()` at the Java level of the upstream test VM, for records.
+fn setup_java21() -> Fixture {
+    let mut ws = Workspace::new();
+    set_resource_operation_supported(&mut ws, false);
+    let project = ws.new_empty_project(&test_default_options_java21());
     Fixture { ws, project }
 }
 
@@ -536,7 +544,7 @@ fn test_rename_type() {
 fn test_rename_type_lombok() {
     let Fixture { mut ws, .. } = setup();
     ws.import_projects(&["maven/mavenlombok"]);
-    let file = ws.class_uri("mavenlombok", "org.sample.Test");
+    let file = ws.class_uri("org.sample-mavenlombok", "org.sample.Test");
     let cu = file.clone();
     let p = pos(5, 15);
     let source = ws.read(&cu);
@@ -553,7 +561,7 @@ fn test_rename_type_lombok() {
 fn test_lombok_singular() {
     let Fixture { mut ws, .. } = setup();
     ws.import_projects(&["maven/mavenlombok"]);
-    let cu = ws.class_uri("mavenlombok", "org.sample.Test2");
+    let cu = ws.class_uri("org.sample-mavenlombok", "org.sample.Test2");
     let p = pos(9, 18);
     let source = ws.read(&cu);
     let expected = source.replace("singulars", "singulars2");
@@ -572,9 +580,9 @@ fn test_rename_method_lombok() {
     }
     let Fixture { mut ws, .. } = setup();
     ws.import_projects(&["maven/mavenlombok"]);
-    let main = ws.class_uri("mavenlombok", "org.sample.Main");
-    let file = ws.class_uri("mavenlombok", "org.sample.Test");
-    let test2 = ws.class_uri("mavenlombok", "org.sample.Test2");
+    let main = ws.class_uri("org.sample-mavenlombok", "org.sample.Main");
+    let file = ws.class_uri("org.sample-mavenlombok", "org.sample.Test");
+    let test2 = ws.class_uri("org.sample-mavenlombok", "org.sample.Test2");
     // ResourceUtils.getErrorMarkers(project): there isn't the lombok agent.
     let has_errors = [&main, &file, &test2]
         .into_iter()
@@ -871,4 +879,108 @@ fn test_rename_record_field() {
         + "    }\n"
         + "}\n";
     assert_eq!(dos2unix(&expected), dos2unix(&text));
+}
+
+/// The position of the marker `|*` in the code.
+fn cursor(code: &str) -> Option<Value> {
+    let before = &code[..code.find("|*")?];
+    let line = before.matches('\n').count();
+    Some(pos(line as u32, before.rsplit('\n').next().unwrap().len() as u32))
+}
+
+/// `assertRecordRename`: renames the component "value" of the record R to
+/// "amount" from the marked position, and checks the record and its user.
+fn assert_record_rename(record: &str, user: &str, expected: &str) {
+    let Fixture { mut ws, project } = setup_java21();
+    let (record_source, user_source) = (record.replace("|*", ""), user.replace("|*", ""));
+    let record_cu = ws.create_cu(&project, "src", "test1", "R.java", &record_source);
+    let user_cu = ws.create_cu(&project, "src", "test1", "User.java", &user_source);
+    let edit = match cursor(record) {
+        Some(p) => get_rename_edit(&mut ws, &record_cu, &p, "amount"),
+        None => get_rename_edit(&mut ws, &user_cu, &cursor(user).unwrap(), "amount"),
+    }
+    .unwrap();
+    assert_eq!(2, changes(&edit).len(), "{edit:#}");
+    assert_eq!(expected, apply_edits(&record_source, edits_for(&edit, &record_cu)));
+    assert_eq!(user_source.replace("r.value(", "r.amount("), apply_edits(&user_source, edits_for(&edit, &user_cu)));
+}
+
+const USER: &str = "package test1;\npublic class User {\n\tint get(R r) {\n\t\treturn r.value();\n\t}\n}\n";
+
+#[test]
+fn test_rename_record_component_with_compact_constructor_body() {
+    assert_record_rename(
+        "package test1;\npublic record R(int val|*ue) {\n\tpublic R {\n\t\tif (value < 0) {\n\t\t\tvalue = 0;\n\t\t}\n\t}\n}\n",
+        USER,
+        "package test1;\npublic record R(int amount) {\n\tpublic R {\n\t\tif (amount < 0) {\n\t\t\tamount = 0;\n\t\t}\n\t}\n}\n",
+    );
+}
+
+#[test]
+fn test_rename_record_component_from_compact_constructor_parameter() {
+    assert_record_rename(
+        "package test1;\npublic record R(int value) {\n\tpublic R {\n\t\tif (value|* < 0) {\n\t\t\tvalue = 0;\n\t\t}\n\t}\n}\n",
+        USER,
+        "package test1;\npublic record R(int amount) {\n\tpublic R {\n\t\tif (amount < 0) {\n\t\t\tamount = 0;\n\t\t}\n\t}\n}\n",
+    );
+}
+
+#[test]
+fn test_rename_record_component_from_canonical_constructor_parameter() {
+    assert_record_rename(
+        "package test1;\npublic record R(int value) {\n\tpublic R(int value|*) {\n\t\tthis.value = value;\n\t}\n}\n",
+        USER,
+        "package test1;\npublic record R(int amount) {\n\tpublic R(int amount) {\n\t\tthis.amount = amount;\n\t}\n}\n",
+    );
+}
+
+#[test]
+fn test_rename_record_component_from_explicit_accessor() {
+    assert_record_rename(
+        "package test1;\npublic record R(int value) {\n\tpublic int value|*() {\n\t\treturn value;\n\t}\n}\n",
+        USER,
+        "package test1;\npublic record R(int amount) {\n\tpublic int amount() {\n\t\treturn amount;\n\t}\n}\n",
+    );
+}
+
+#[test]
+fn test_rename_record_component_with_explicit_accessor() {
+    assert_record_rename(
+        "package test1;\npublic record R(int val|*ue) {\n\tpublic int value() {\n\t\treturn value;\n\t}\n}\n",
+        USER,
+        "package test1;\npublic record R(int amount) {\n\tpublic int amount() {\n\t\treturn amount;\n\t}\n}\n",
+    );
+}
+
+#[test]
+fn test_rename_record_component_from_implicit_accessor_call() {
+    assert_record_rename(
+        "package test1;\npublic record R(int value) {\n}\n",
+        &USER.replace("r.value(", "r.value|*("),
+        "package test1;\npublic record R(int amount) {\n}\n",
+    );
+}
+
+#[test]
+fn test_rename_parameter_of_ordinary_method_named_like_record_component() {
+    let Fixture { mut ws, project } = setup_java21();
+    let code = "package test1;\npublic record R(int value) {\n\tpublic void other(int value) {\n\t\tSystem.out.println(value|*);\n\t}\n}\n";
+    let source = code.replace("|*", "");
+    let cu = ws.create_cu(&project, "src", "test1", "R.java", &source);
+    let edit = get_rename_edit(&mut ws, &cu, &cursor(code).unwrap(), "amount").unwrap();
+    assert_eq!(1, changes(&edit).len(), "{edit:#}");
+    let expected = "package test1;\npublic record R(int value) {\n\tpublic void other(int amount) {\n\t\tSystem.out.println(amount);\n\t}\n}\n";
+    assert_eq!(expected, apply_edits(&source, edits_for(&edit, &cu)));
+}
+
+#[test]
+fn test_rename_constructor_of_record_whose_component_is_named_like_it() {
+    let Fixture { mut ws, project } = setup_java21();
+    let code = "package test1;\npublic record value(int value) {\n\tpublic value|*() {\n\t\tthis(0);\n\t}\n}\n";
+    let source = code.replace("|*", "");
+    let cu = ws.create_cu(&project, "src", "test1", "value.java", &source);
+    let edit = get_rename_edit(&mut ws, &cu, &cursor(code).unwrap(), "Amount").unwrap();
+    assert_eq!(1, changes(&edit).len(), "{edit:#}");
+    let expected = "package test1;\npublic record Amount(int value) {\n\tpublic Amount() {\n\t\tthis(0);\n\t}\n}\n";
+    assert_eq!(expected, apply_edits(&source, edits_for(&edit, &cu)));
 }

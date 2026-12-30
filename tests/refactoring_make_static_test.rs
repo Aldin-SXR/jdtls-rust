@@ -162,3 +162,13 @@ fn test_duplicate_param_name() {
     let range = get_range_len(&input, "bar(String foo)", 0);
     t.assert_code_actions_range(&cu, range, &[expected]);
 }
+
+#[test]
+fn test_default_interface_method_not_offered() {
+    let (mut t, root) = setup();
+    let input = "public interface Foo {\n\n\tdefault void bar() {\n\t\tSystem.out.println(\"bar\");\n\t}\n}";
+    let cu = t.ws.create_cu(&root, "src", "", "Foo.java", input);
+    let range = get_range_len(input, "bar()", 0);
+    let actions = t.evaluate_code_actions_range(&cu, range);
+    assert!(actions.iter().all(|a| common::quickfix::get_title(a) != MAKE_STATIC), "{actions:#?}");
+}

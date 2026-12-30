@@ -26,6 +26,7 @@ pub mod messages;
 pub mod relevance;
 pub mod return_type;
 
+pub mod annotation_fixes;
 pub mod assign_to_field;
 pub mod getter_setter;
 pub mod convert_proposals;
@@ -37,11 +38,14 @@ pub mod invert_boolean;
 pub mod javadoc_tags;
 pub mod linked_nodes;
 pub mod local_corrections;
+pub mod missing_hash_code;
 pub mod null_annotations;
 pub mod modifier_corrections;
+pub mod problem_severity;
 pub mod quick_assist;
 pub mod refactor_edit;
 pub mod reorg;
+pub mod requires_module;
 pub mod snippet_edits;
 pub mod snippet_response;
 pub mod quick_fix;
@@ -89,6 +93,7 @@ pub mod kind {
     pub const REFACTOR_ASSIGN_VARIABLE: &str = "refactor.assign.variable";
     pub const REFACTOR_ASSIGN_FIELD: &str = "refactor.assign.field";
     pub const REFACTOR_INTRODUCE_PARAMETER: &str = "refactor.introduce.parameter";
+    pub const REFACTOR_RENAME: &str = "refactor.rename";
     pub const REFACTOR_MOVE: &str = "refactor.move";
 }
 

@@ -1,7 +1,7 @@
 //! Port of `org.eclipse.jdt.ls.core.internal.handlers.PrepareRenameHandlerTest`.
 
 mod common;
-use common::jdtls::{pos, test_default_options, Workspace};
+use common::jdtls::{pos, test_default_options, test_default_options_java21, Workspace};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -344,4 +344,45 @@ fn test_rename_class_file_with(type_: &str) -> Result<Value, Value> {
     let cu = ws.create_cu(&project, "src", "ex.amples", "A.java", &builder);
 
     prepare_rename(&mut ws, &cu, &pos, "MyException")
+}
+
+/// `assertPrepareRenameOfRecord`: the range is on the line of the marker.
+fn assert_prepare_rename_of_record(record: Option<&str>, code: &str) {
+    let mut ws = Workspace::new();
+    set_resource_operation_supported(&mut ws, false);
+    let project = ws.new_empty_project(&test_default_options_java21());
+    if let Some(record) = record {
+        ws.create_cu(&project, "src", "test1", "R.java", record);
+    }
+    let before = &code[..code.find("|*").unwrap()];
+    let line = before.matches('\n').count();
+    let position = pos(line as u32, before.rsplit('\n').next().unwrap().len() as u32);
+    let name = if code.contains("public record") { "R.java" } else { "User.java" };
+    let cu = ws.create_cu(&project, "src", "test1", name, &code.replace("|*", ""));
+    let result = prepare_rename(&mut ws, &cu, &position, "amount").unwrap();
+    assert_eq!(line as u64, start_line(left(&result)));
+}
+
+#[test]
+fn test_rename_record_explicit_accessor() {
+    assert_prepare_rename_of_record(
+        None,
+        "package test1;\npublic record R(int value) {\n\tpublic int value|*() {\n\t\treturn value;\n\t}\n}\n",
+    );
+}
+
+#[test]
+fn test_rename_record_implicit_accessor_call() {
+    assert_prepare_rename_of_record(
+        Some("package test1;\npublic record R(int value) {\n}\n"),
+        "package test1;\npublic class User {\n\tint get(R r) {\n\t\treturn r.value|*();\n\t}\n}\n",
+    );
+}
+
+#[test]
+fn test_rename_record_compact_constructor_parameter() {
+    assert_prepare_rename_of_record(
+        None,
+        "package test1;\npublic record R(int value) {\n\tpublic R {\n\t\tif (value|* < 0) {\n\t\t\tvalue = 0;\n\t\t}\n\t}\n}\n",
+    );
 }

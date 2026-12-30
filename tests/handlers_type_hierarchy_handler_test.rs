@@ -41,7 +41,7 @@ fn subtypes(ws: &mut Workspace, item: &Value) -> Vec<Value> {
 #[test]
 fn test_super_type_hierarchy() {
     let mut ws = setup();
-    let uri = file_uri(&ws, "salut", "src/main/java/org/sample/CallHierarchy.java");
+    let uri = file_uri(&ws, "foo.bar-salut", "src/main/java/org/sample/CallHierarchy.java");
     let items = prepare(&mut ws, &uri, 7, 27);
     assert_eq!(1, items.len());
     assert_eq!(items[0]["name"], "CallHierarchy$FooBuilder");
@@ -56,7 +56,7 @@ fn test_super_type_hierarchy() {
 #[test]
 fn test_sub_type_hierarchy() {
     let mut ws = setup();
-    let uri = file_uri(&ws, "salut", "src/main/java/org/sample/CallHierarchy.java");
+    let uri = file_uri(&ws, "foo.bar-salut", "src/main/java/org/sample/CallHierarchy.java");
     let items = prepare(&mut ws, &uri, 2, 43);
     assert_eq!(1, items.len());
     assert_eq!(items[0]["name"], "Builder");
@@ -82,7 +82,7 @@ fn test_multiple_projects() {
 fn test_method_hierarchy() {
     let mut ws = setup();
     ws.import_projects(&["maven/type-hierarchy"]);
-    let uri = file_uri(&ws, "type-hierarchy", "src/main/java/org/example/Zero.java");
+    let uri = file_uri(&ws, "type-hierarchy-type-hierarchy", "src/main/java/org/example/Zero.java");
     let zero_items = prepare(&mut ws, &uri, 3, 17); // public void f[o]o()
     assert_eq!(1, zero_items.len());
     assert_eq!("Zero", zero_items[0]["name"]);

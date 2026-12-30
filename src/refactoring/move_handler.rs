@@ -20,7 +20,7 @@ use crate::analysis::semantic::diagnostics::Doc16;
 use crate::correction::edit::{cu_tree, tree_to_text_edits, Env};
 use crate::correction::{Context, CuChange};
 use crate::project::{ProjectKind, Workspace};
-use crate::semantic_ast::{Ast, Node};
+use crate::semantic_ast::{Ast, BindingRef, Node};
 
 /// `MoveHandler.DEFAULT_PACKAGE_DISPLAYNAME`.
 pub const DEFAULT_PACKAGE_DISPLAYNAME: &str = "(default package)";
@@ -36,12 +36,34 @@ pub enum Op {
 }
 
 /// The `RefactorWorkspaceEdit` of an operation.
-pub type MoveResult = Result<Vec<Op>, String>;
+/// The change of a move and the problems its condition checks found.
+pub struct Moved {
+    pub ops: Vec<Op>,
+    pub status: super::Status,
+}
+pub type MoveResult = Result<Moved, String>;
+
+/// Whether a class file on the classpath of `uri` or of a project that depends on it refers to a
+/// declaration (`ReferencesInBinaryContext`). References in class files are no part of a search
+/// for a declaration in source.
+pub async fn has_binary_references(env: &Env<'_>, uri: &tower_lsp::lsp_types::Url, declaration: BindingRef<'_>) -> bool {
+    let (owner, member) = if declaration.is_type() { (Some(declaration), None) } else { (declaration.declaring_class(), Some(declaration.name())) };
+    let Some(owner) = owner.and_then(|o| o.binary_name()) else { return false };
+    let query = json!({ "op": "binaryReferences", "type": owner, "member": member });
+    let mut contexts = vec![env.dispatcher.context_for(Some(uri)).await];
+    contexts.extend(env.dispatcher.dependent_contexts(uri).await);
+    for context in contexts {
+        if env.dispatcher.code_assist(&context, uri.as_str(), 0, query.clone()).await.is_ok_and(|found| found == true) {
+            return true;
+        }
+    }
+    false
+}
 
 /// `RefactorWorkspaceEdit` as JSON: `{ edit }` or `{ errorMessage }`.
 fn refactor_edit(result: MoveResult) -> Value {
     match result {
-        Ok(ops) => json!({ "edit": assemble(ops) }),
+        Ok(moved) => json!({ "edit": assemble(moved.ops) }),
         Err(message) => json!({ "errorMessage": message }),
     }
 }
@@ -279,7 +301,45 @@ pub async fn move_(env: &Env<'_>, params: Value) -> Option<Value> {
     } else {
         Err("Unsupported move operation.".to_owned())
     };
+    if let Ok(moved) = &result {
+        if moved.status.has_error() && crate::features::preferences::extended_capability("moveRefactoringConfirmationSupport") {
+            if let Some(answer) = confirmation(env, kind, &params, &moved.status).await {
+                return Some(answer);
+            }
+        }
+    }
     Some(refactor_edit(result))
+}
+
+/// The confirmation part of `createMoveEdit(moveKind, description, change, status, token, inputs)`.
+async fn confirmation(env: &Env<'_>, kind: &str, params: &Value, status: &super::Status) -> Option<Value> {
+    async fn source(env: &Env<'_>, uri: &Value) -> Value {
+        let Some(url) = uri.as_str().and_then(|u| Url::parse(u).ok()) else { return Value::Null };
+        crate::semantic_ast::fetch(env.dispatcher, &url).await.map_or(Value::Null, |ast| json!(ast.text()))
+    }
+    let (operation, description) = match kind.to_ascii_lowercase().as_str() {
+        "moveresource" => ("moveResource", "move the files"),
+        "moveinstancemethod" => ("moveInstanceMethod", "move instance method"),
+        "movestaticmember" => ("moveStaticMember", "move static member"),
+        "movetypetoclass" => ("moveTypeToClass", "move static member"),
+        _ => ("moveTypeToNewFile", "move type to new file"),
+    };
+    let mut inputs = Vec::new();
+    if operation == "moveResource" {
+        inputs.extend([params["sourceUris"].clone(), params["destination"].clone(), params["updateReferences"].clone()]);
+        for uri in params["sourceUris"].as_array().into_iter().flatten() {
+            inputs.push(source(env, uri).await);
+        }
+    } else {
+        let context = &params["params"];
+        inputs.extend([context["textDocument"].clone(), context["range"].clone()]);
+        if operation != "moveTypeToNewFile" {
+            inputs.push(params["destination"].clone());
+        }
+        inputs.push(source(env, &context["textDocument"]["uri"]).await);
+    }
+    let messages = super::confirmation::messages(status, true);
+    super::confirmation::check(operation, description, status, messages, &inputs, params["confirmationToken"].as_str())
 }
 
 fn destination_text(destination: &Value) -> String {
@@ -345,7 +405,11 @@ async fn move_cus(env: &Env<'_>, sources: &[String], target_uri: &str, _update_r
             }
         }
     }
-    let changes = super::move_cu::reference_updates(env, &moved_asts, &destination_package, &target).await;
+    let (changes, binary) = super::move_cu::reference_updates(env, &moved_asts, &destination_package, &target).await;
+    let mut status = super::Status::ok();
+    if binary {
+        status.add_error(super::msg("ReferencesInBinaryContext_binaryRefsNotUpdated"));
+    }
     ops.extend(cu_ops(env, changes).await?);
     // The package declarations of the moved units.
     let mut declarations: Vec<Value> = Vec::new();
@@ -365,7 +429,7 @@ async fn move_cus(env: &Env<'_>, sources: &[String], target_uri: &str, _update_r
             ops.push(Op::Rename { old_uri, new_uri: crate::project::resource_uri(new) });
         }
     }
-    Ok(ops)
+    Ok(Moved { ops, status })
 }
 
 async fn move_instance_method(env: &Env<'_>, params: &Value, destination: &Value) -> MoveResult {
@@ -417,27 +481,4 @@ pub fn with_context(message: &str, context: &str) -> String {
 /// The message of an entry without its context text.
 pub fn message_of(entry: &str) -> &str {
     entry.split(CONTEXT_SEPARATOR).next().unwrap_or(entry)
-}
-
-/// `RefactoringStatus.toString()`.
-pub fn status_string(status: &super::Status) -> String {
-    let name = |severity: i32| match severity {
-        super::severity::FATAL => "FATALERROR",
-        super::severity::ERROR => "ERROR",
-        super::severity::WARNING => "WARNING",
-        super::severity::INFO => "INFO",
-        _ => "OK",
-    };
-    let mut out = format!("<{}\n", if status.is_ok() { "OK" } else { name(status.severity()) });
-    if !status.is_ok() {
-        for entry in &status.entries {
-            let (message, context) = match entry.message.split_once(CONTEXT_SEPARATOR) {
-                Some((m, c)) => (m, c),
-                None => (entry.message.as_str(), "<Unspecified context>"),
-            };
-            out.push_str(&format!("\t\n{}: {}\nContext: {}\ncode: none\nData: null\n", name(entry.severity), message, context));
-        }
-    }
-    out.push('>');
-    out
 }

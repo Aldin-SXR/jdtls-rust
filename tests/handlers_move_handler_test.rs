@@ -379,3 +379,247 @@ fn test_move_inner_type_to_file() {
     // `pack1.getCompilationUnit("Inner.java").getWorkingCopy(null)`: a new, empty buffer.
     assert_eq!(expected, apply_edits("", &edits_of(&changes[2])));
 }
+
+/// A fixture whose client can confirm the problems of a move (`isMoveRefactoringConfirmationSupported()`).
+fn setup_confirmation(supported: bool) -> Fixture {
+    let mut f = setup();
+    f.ws.init_options["extendedClientCapabilities"]["moveRefactoringConfirmationSupport"] = json!(supported);
+    f
+}
+
+fn assert_stale(result: &Value) {
+    assert!(result["edit"].is_null() && result["confirmationToken"].is_null(), "{result:#}");
+    assert!(result["errorMessage"].as_str().unwrap().contains("conditions changed"), "{result:#}");
+}
+
+fn confirmed(params: &Value, token: &Value) -> Value {
+    let mut params = params.clone();
+    params["confirmationToken"] = token.clone();
+    params
+}
+
+fn without_document_uris(edit: &Value, root: &std::path::Path) -> String {
+    edit.to_string().replace(&root.to_string_lossy().into_owned(), "")
+}
+
+/// `assertMoveConfirmation(params, expectedProblem, source)`; `create` builds the units and the
+/// request in a fresh workspace, for a client with and one without confirmation support.
+fn assert_move_confirmation(create: impl Fn(&mut Fixture) -> (Value, String), problem: &str) -> Value {
+    let mut old = setup_confirmation(false);
+    let (params, _) = create(&mut old);
+    let legacy = mv(&mut old.ws, params);
+    assert!(!legacy["edit"].is_null(), "{legacy:#}");
+    assert!(legacy["errorMessage"].is_null() && legacy["confirmationToken"].is_null());
+
+    let mut f = setup_confirmation(true);
+    let (params, source) = create(&mut f);
+    let confirmation = mv(&mut f.ws, params.clone());
+    assert!(confirmation["edit"].is_null(), "{confirmation:#}");
+    assert!(confirmation["errorMessage"].as_str().unwrap().contains(problem), "{confirmation:#}");
+    let token = &confirmation["confirmationToken"];
+    assert!(token.is_string(), "{confirmation:#}");
+    assert_eq!(*token, mv(&mut f.ws, params.clone())["confirmationToken"]);
+    assert_stale(&mv(&mut f.ws, confirmed(&params, &json!("invalid-token"))));
+
+    let original = f.ws.read(&source);
+    f.ws.open(&source);
+    f.ws.change(&source, &format!("{original}\n// changed after confirmation\n"));
+    assert_stale(&mv(&mut f.ws, confirmed(&params, token)));
+    f.ws.change(&source, &original);
+
+    let mut request = confirmed(&params, token);
+    if !request["params"].is_null() {
+        // The confirmation ignores the diagnostics of the client.
+        let range = request["params"]["range"].clone();
+        request["params"]["context"]["diagnostics"] = json!([{ "range": range, "message": "Updated client diagnostic" }]);
+    }
+    let result = mv(&mut f.ws, request);
+    assert!(!result["edit"].is_null(), "{result:#}");
+    assert!(result["errorMessage"].is_null() && result["confirmationToken"].is_null());
+    assert_eq!(without_document_uris(&legacy["edit"], &old.ws.dir), without_document_uris(&result["edit"], &f.ws.dir));
+    result
+}
+
+fn cu(f: &mut Fixture, name: &str, content: &str) -> String {
+    f.ws.create_cu(&f.project.clone(), "src", "test1", name, content)
+}
+
+const NESTED_SOURCE: &str = "package test1; public class Source { public static class Nested {} }";
+
+fn move_params(f: &Fixture, kind: &str, unit: &str, search: &str, destination: Value) -> Value {
+    json!({ "moveKind": kind, "params": construct_code_action_params(&f.ws, unit, search), "destination": destination, "updateReferences": true })
+}
+
+#[test]
+fn test_move_instance_method_confirms_target_null_check() {
+    let result = assert_move_confirmation(
+        |f| {
+            let unit = cu(f, "Demo.java", "package test1;\n\npublic class Demo {\n    public static void main(String[] args) {\n        A a = new A();\n        System.out.println(a.process());\n    }\n}\n\nclass A {\n    C c;\n\n    int process() {\n        if (c != null) return 2;\n        return 0;\n    }\n}\n\nclass B extends A {\n}\n\nclass C extends B {\n}\n");
+            let context = construct_code_action_params(&f.ws, &unit, "c != null");
+            let response = get_move_destinations(&mut f.ws, json!({ "moveKind": "moveInstanceMethod", "sourceUris": [unit], "params": context }));
+            let destinations = response["destinations"].as_array().unwrap();
+            assert_eq!(1, destinations.len(), "{response:#}");
+            assert_eq!("c", destinations[0]["name"]);
+            (move_params(f, "moveInstanceMethod", &unit, "c != null", destinations[0].clone()), unit)
+        },
+        "compared to null",
+    );
+    let changes = document_changes(&result);
+    assert_eq!(1, changes.len());
+    let text = edits_of(&changes[0]).iter().map(|e| e["newText"].as_str().unwrap_or("").to_owned()).collect::<String>();
+    assert!(text.contains("return c.process();"), "{text}");
+    assert!(text.contains("if (this != null) return 2;"), "{text}");
+}
+
+fn assert_static_member_confirmation(member: &str, selection: &str, target_body: &str) {
+    let result = assert_move_confirmation(
+        |f| {
+            cu(f, "Parent.java", "package test1;\npublic class Parent {\n    public static int value() { return 1; }\n    public static int field = 1;\n    public static class Nested {}\n}\n");
+            cu(f, "Target.java", &format!("package test1; public class Target extends Parent {{ int use() {{ {target_body} }} }}"));
+            let source = cu(f, "Source.java", &format!("package test1; public class Source {{ {member} }}"));
+            (move_params(f, "moveStaticMember", &source, selection, json!("test1.Target")), source)
+        },
+        "override references",
+    );
+    assert_eq!(2, document_changes(&result).len());
+}
+
+#[test]
+fn test_move_static_method_requires_confirmation() {
+    assert_static_member_confirmation("public static int value() { return 2; }", "value()", "return value();");
+}
+
+#[test]
+fn test_move_static_field_requires_confirmation() {
+    assert_static_member_confirmation("public static int field = 2;", "field =", "return field;");
+}
+
+#[test]
+fn test_move_type_to_class_requires_confirmation() {
+    let result = assert_move_confirmation(
+        |f| {
+            cu(f, "Outer.java", "package test1; public class Outer { public class Target {} }");
+            let source = cu(f, "Source.java", NESTED_SOURCE);
+            (move_params(f, "moveTypeToClass", &source, "class Nested", json!("test1.Outer.Target")), source)
+        },
+        "Static members",
+    );
+    assert_eq!(2, document_changes(&result).len());
+}
+
+#[test]
+fn test_move_confirmation_cannot_be_reused_for_another_destination_or_kind() {
+    let mut f = setup_confirmation(true);
+    cu(&mut f, "Outer.java", "package test1; public class Outer { public class Target {} public class Other {} }");
+    let source = cu(&mut f, "Source.java", NESTED_SOURCE);
+    let params = move_params(&f, "moveTypeToClass", &source, "class Nested", json!("test1.Outer.Target"));
+    let confirmation = mv(&mut f.ws, params);
+    let token = &confirmation["confirmationToken"];
+    assert!(token.is_string(), "{confirmation:#}");
+    for (kind, destination) in [("moveTypeToClass", "test1.Outer.Other"), ("moveStaticMember", "test1.Outer.Target")] {
+        let params = move_params(&f, kind, &source, "class Nested", json!(destination));
+        assert_stale(&mv(&mut f.ws, confirmed(&params, token)));
+    }
+}
+
+#[test]
+fn test_move_confirmation_is_not_required_when_the_problem_disappears() {
+    let mut f = setup_confirmation(true);
+    cu(&mut f, "Parent.java", "package test1; public class Parent { public static int value() { return 1; } }");
+    let source = cu(&mut f, "Source.java", "package test1; public class Source { public static int value() { return 2; } }");
+    let target = cu(&mut f, "Target.java", "package test1; public class Target extends Parent { int use() { return value(); } }");
+    let params = move_params(&f, "moveStaticMember", &source, "value()", json!("test1.Target"));
+    let confirmation = mv(&mut f.ws, params.clone());
+    assert!(confirmation["confirmationToken"].is_string(), "{confirmation:#}");
+    f.ws.open(&target);
+    f.ws.change(&target, "package test1; public class Target extends Parent {}");
+    let result = mv(&mut f.ws, confirmed(&params, &confirmation["confirmationToken"]));
+    assert!(!result["edit"].is_null(), "{result:#}");
+    assert!(result["errorMessage"].is_null() && result["confirmationToken"].is_null());
+    assert_eq!(result, mv(&mut f.ws, params));
+}
+
+#[test]
+fn test_move_confirmation_does_not_fingerprint_destination_source() {
+    let mut f = setup_confirmation(true);
+    let source = cu(&mut f, "Source.java", NESTED_SOURCE);
+    let target = cu(&mut f, "Outer.java", "package test1; public class Outer { public class Target {} }");
+    let params = move_params(&f, "moveTypeToClass", &source, "class Nested", json!("test1.Outer.Target"));
+    let token = mv(&mut f.ws, params.clone())["confirmationToken"].clone();
+    assert!(token.is_string());
+    f.ws.open(&target);
+    f.ws.change(&target, "package test1; public class Outer { /* destination changed */ public class Target {} }");
+    assert_eq!(token, mv(&mut f.ws, params.clone())["confirmationToken"]);
+    let result = mv(&mut f.ws, confirmed(&params, &token));
+    assert!(!result["edit"].is_null(), "{result:#}");
+}
+
+#[test]
+fn test_move_type_to_new_file_requires_confirmation() {
+    let result = assert_move_confirmation(
+        |f| {
+            let source = cu(f, "Top.java", "package test1;\npublic class Top {\n    int value;\n    public class Inner {\n        public Inner(int top) {\n            System.out.println(Top.this.value + top);\n        }\n    }\n}\n");
+            (move_params(f, "moveTypeToNewFile", &source, "class Inner", Value::Null), source)
+        },
+        "parameter name",
+    );
+    assert!(document_changes(&result).iter().any(|c| c["kind"] == "create"));
+}
+
+#[test]
+fn test_move_resource_requires_confirmation_for_binary_references() {
+    let result = assert_move_confirmation(
+        |f| {
+            let source = cu(f, "A.java", "package test1; public class A {}");
+            let destination = create_package(&f.project, "test2");
+            let directory = f.project.join("binary-references");
+            let output = directory.join("bin");
+            std::fs::create_dir_all(&output).unwrap();
+            let client = directory.join("Client.java");
+            std::fs::write(&client, "package binary; public class Client { public test1.A value; }").unwrap();
+            let javac = PathBuf::from(std::env::var("JAVA_HOME").expect("JAVA_HOME")).join("bin/javac");
+            let status = std::process::Command::new(javac)
+                .args(["--release", "21", "-proc:none", "-sourcepath"]).arg(f.project.join("src"))
+                .arg("-d").arg(&output).arg(&client).status().unwrap();
+            assert!(status.success());
+            std::fs::remove_file(output.join("test1/A.class")).unwrap();
+            let classpath = f.project.join(".classpath");
+            let text = std::fs::read_to_string(&classpath).unwrap();
+            if !text.contains("binary-references") {
+                std::fs::write(&classpath, text.replace("</classpath>", "\t<classpathentry kind=\"lib\" path=\"binary-references/bin\"/>\n</classpath>")).unwrap();
+            }
+            (json!({ "moveKind": "moveResource", "sourceUris": [source], "destination": destination, "updateReferences": true }), source)
+        },
+        "Binary references",
+    );
+    assert!(document_changes(&result).iter().any(|c| c["kind"] == "rename"));
+}
+
+#[test]
+fn test_move_static_method_warning_does_not_require_confirmation() {
+    let mut f = setup_confirmation(true);
+    cu(&mut f, "Target.java", "package test1; public class Target {}");
+    let source = cu(&mut f, "Source.java", "package test1; public class Source { public static native void method(); }");
+    let params = move_params(&f, "moveStaticMember", &source, "method()", json!("test1.Target"));
+    let result = mv(&mut f.ws, params);
+    assert!(!result["edit"].is_null(), "{result:#}");
+    assert!(result["errorMessage"].is_null() && result["confirmationToken"].is_null());
+}
+
+#[test]
+fn test_fatal_move_errors_do_not_offer_confirmation() {
+    let mut f = setup_confirmation(true);
+    cu(&mut f, "Nested.java", "package test1; public class Nested {}");
+    let source = cu(&mut f, "Source.java", "package test1; public class Source { public static int value = 1; public static class Nested {} }");
+    let requests = [
+        move_params(&f, "moveStaticMember", &source, "value =", json!("test1.Source")),
+        move_params(&f, "moveTypeToClass", &source, "class Nested", json!("test1.Source")),
+        move_params(&f, "moveTypeToNewFile", &source, "class Nested", Value::Null),
+        json!({ "moveKind": "moveResource", "sourceUris": [source], "destination": "file:///missing-move-target", "updateReferences": true }),
+    ];
+    for params in requests {
+        let result = mv(&mut f.ws, params);
+        assert!(result["edit"].is_null() && result["confirmationToken"].is_null(), "{result:#}");
+        assert!(result["errorMessage"].is_string());
+    }
+}

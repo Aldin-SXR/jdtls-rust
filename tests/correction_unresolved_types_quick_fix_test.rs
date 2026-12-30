@@ -612,3 +612,28 @@ fn test_ignore_type_filter() {
     let e1 = Expected::new("Import 'List' (java.util)", after);
     t.assert_code_actions(&cu, &[e1]);
 }
+
+#[test]
+fn test_type_in_statement_create_record_with_components() {
+    let (mut t, root) = setup();
+    for key in ["compliance", "source", "codegen.targetPlatform"] { t.ws.set_project_option(&root, &format!("org.eclipse.jdt.core.compiler.{key}"), "17"); }
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "public class E {\n",
+        "    void foo() {\n",
+        "        Re1 obj = new Re1(1, \"hello\");\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Create record 'Re1'", concat!(
+        "package test1;\n",
+        "\n",
+        "/**\n",
+        " * Re1\n",
+        " */\n",
+        "public record Re1(int arg1, String arg2) {\n",
+        "\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}

@@ -248,7 +248,7 @@ pub(crate) fn unimplemented(
             }
             let generate_getter = !has_getter(selected, f, options);
             let generate_setter =
-                f.flags & flags::FINAL == 0 && !selected.final_fields.contains(&f.name)
+                f.flags & flags::FINAL == 0 && t.kind != TypeKind::Record && !selected.final_fields.contains(&f.name)
                     && !has_setter(selected, f, options, profile);
             let (generate_getter, generate_setter) = match kind {
                 AccessorKind::GETTER => (generate_getter, false),

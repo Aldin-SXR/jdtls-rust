@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tower_lsp::lsp_types::Url;
 
 use super::extract_temp::{import_context, CuRewrite};
-use super::move_handler::{cu_ops, selected_node, status_string, MoveResult, Op, Selection};
+use super::move_handler::{cu_ops, has_binary_references, selected_node, MoveResult, Moved, Op, Selection};
 use super::move_static::{is_static_declaration, trim_indentation};
 use super::move_visibility::{Adjustment, Adjustments, Referencing};
 use super::naming::{suggest_variable_names, VarKind};
@@ -44,7 +44,7 @@ pub async fn move_type_to_new_file(env: &Env<'_>, sel: &Selection) -> MoveResult
 }
 
 fn fatal(status: Status) -> String {
-    format!("Failed to move type to new file. Reason: {}", status_string(&status))
+    format!("Failed to move type to new file. Reason:\n{}", super::confirmation::messages(&status, true))
 }
 
 /// `Bindings.equals` on type declarations.
@@ -347,10 +347,35 @@ async fn run(env: &Env<'_>, ast: Arc<Ast>, type_id: NodeId) -> MoveResult {
         mover.create_instance_field = mandatory && outer.is_some();
     }
 
+    let mut status = Status::ok();
+    if mover.create_instance_field {
+        // checkEnclosingInstanceName
+        let declared = declaration.list("bodyDeclarations").iter().filter(|d| d.is(NodeKind::FieldDeclaration)).flat_map(|d| d.list("fragments"))
+            .any(|f| f.child("name").is_some_and(|n| n.identifier() == mover.field_name));
+        if declared {
+            status.add_error(crate::correction::messages::format(msg("MoveInnerToTopRefactoring_already_declared"), &[&mover.field_name, &name]));
+        }
+    }
+    // checkConstructorParameterNames
+    for constructor in declaration.list("bodyDeclarations").iter().filter(|d| d.is(NodeKind::MethodDeclaration) && d.flag("constructor")) {
+        for parameter in constructor.list("parameters") {
+            if parameter.child("name").is_some_and(|n| n.identifier() == mover.field_name) {
+                status.add_error(crate::correction::messages::format(msg("MoveInnerToTopRefactoring_name_used"), &[&mover.field_name, &name]));
+            }
+        }
+    }
+
     // References to the type
     let Some(name_node) = declaration.child("name") else { return Err(NO_TYPE.to_owned()) };
     let mut references: Vec<(Arc<Ast>, Vec<NodeId>)> = vec![(ast.clone(), Vec::new())];
     if let Some(locations) = crate::features::navigation::references(env.dispatcher, &url, ast.position(name_node.start()), true).await {
+        let binary = match name_node.binding() {
+            Some(declared) => has_binary_references(env, &url, declared).await,
+            None => false,
+        };
+        if binary {
+            status.add_error(msg("ReferencesInBinaryContext_binaryRefsNotUpdated"));
+        }
         for location in locations {
             let target = if location.uri.as_str() == ast.uri {
                 ast.clone()
@@ -484,7 +509,7 @@ async fn run(env: &Env<'_>, ast: Arc<Ast>, type_id: NodeId) -> MoveResult {
         uri: new_uri,
         edits: vec![serde_json::json!({ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }, "newText": content })],
     });
-    Ok(ops)
+    Ok(Moved { ops, status })
 }
 
 fn indent_utf16(text: &[u16]) -> String {

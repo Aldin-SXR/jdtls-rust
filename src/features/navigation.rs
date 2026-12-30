@@ -318,6 +318,9 @@ fn same_class_file(a: &ClassFileDesc, b: &ClassFileDesc) -> bool {
 fn to_location(ws: &Workspace, target: &Target, raw: &RawLocation, support: bool,
         class_files: &mut HashMap<String, Option<Url>>) -> Option<Location> {
     let uri = if let Some(cf) = &raw.class_file {
+        if let Some(source) = crate::features::on_demand_source::source_location(&cf.root, &cf.package_name, &cf.class_file_name, true) {
+            return Some(source);
+        }
         if !support {
             return None;
         }
@@ -425,7 +428,7 @@ async fn nav_in(d: &Dispatcher, uri: &Url, pos: Position, op: &str, include_decl
         return None;
     }
     let mut target = resolve_target(d, uri).await?;
-    let with_libraries = other.is_none();
+    let with_libraries = other.is_none() && !super::preferences::search_scope_project_only();
     if let Some(ctx) = other {
         target.ctx = ctx;
     }
@@ -488,6 +491,9 @@ async fn nav_in(d: &Dispatcher, uri: &Url, pos: Position, op: &str, include_decl
         Ok(BridgeResponse::NavData { mut locations, null_result, search_keys, source_outlines, binary_source_types, .. }) => {
             let outlines: HashMap<_, _> = source_outlines.into_iter().map(|(identity, facts)|
                 (identity, super::semantic::source_mapper_type_ranges(&facts))).collect();
+            if op == "references" && super::preferences::search_scope_project_only() {
+                locations.retain(|raw| raw.class_file.is_none());
+            }
             for raw in &mut locations {
                 let Some(desc) = &mut raw.class_file else { continue };
                 let identity = raw.binary_source_identity.clone().unwrap_or_else(|| format!("{}|{}|{}|{}", desc.root,

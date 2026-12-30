@@ -1184,3 +1184,139 @@ fn test_gh1294_varargs_ok() {
     ));
     t.assert_code_actions_exist(&cu, &["Add @SuppressWarnings 'null' to 'isValid()'", "Add @SuppressWarnings 'null' to 'validationStatus'", "Change parameter 'refPrefix' to '@NonNull'", "Change parameter of 'validateNewRefName(..)' to '@Nullable'"]);
 }
+
+#[test]
+fn test_gh2913() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "my", "Test.java", concat!(
+        "package my;\n",
+        "import org.eclipse.jdt.annotation.*;\n",
+        "public class Test {\n",
+        "  public void invokeMe(@Nullable String aaa) {\n",
+        "    System.out.println(aaa.length());\n",
+        "  }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Change 'aaa' to '@NonNull'", concat!(
+        "package my;\n",
+        "import org.eclipse.jdt.annotation.*;\n",
+        "public class Test {\n",
+        "  public void invokeMe(@NonNull String aaa) {\n",
+        "    System.out.println(aaa.length());\n",
+        "  }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_gh2919() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "my", "Test.java", concat!(
+        "package my;\n",
+        "import org.eclipse.jdt.annotation.NonNull;\n",
+        "import org.eclipse.jdt.annotation.Nullable;\n",
+        "public class Test {\n",
+        "  public @Nullable @NonNull String invokeMe(String aaa) {\n",
+        "    return \"abc\";\n",
+        "  }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Remove '@NonNull'", concat!(
+        "package my;\n",
+        "import org.eclipse.jdt.annotation.Nullable;\n",
+        "public class Test {\n",
+        "  public @Nullable String invokeMe(String aaa) {\n",
+        "    return \"abc\";\n",
+        "  }\n",
+        "}\n",
+    ));
+    let e2 = Expected::new("Remove '@Nullable'", concat!(
+        "package my;\n",
+        "import org.eclipse.jdt.annotation.NonNull;\n",
+        "public class Test {\n",
+        "  public @NonNull String invokeMe(String aaa) {\n",
+        "    return \"abc\";\n",
+        "  }\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1, e2]);
+}
+
+#[test]
+fn test_gh2822_1() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "my", "Test.java", concat!(
+        "package my;\n",
+        "import org.eclipse.jdt.annotation.*;\n",
+        "public class Test {\n",
+        "  public void doStuff() {\n",
+        "    invokeMe(getString());\n",
+        "  }\n",
+        "  public void invokeMe(@NonNull String value) {\n",
+        "    System.out.println(value.length());\n",
+        "  }\n",
+        "  public @Nullable String getString() {\n",
+        "    return \"my string\";\n",
+        "  }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Change 'getString()' to '@NonNull'", concat!(
+        "package my;\n",
+        "import org.eclipse.jdt.annotation.*;\n",
+        "public class Test {\n",
+        "  public void doStuff() {\n",
+        "    invokeMe(getString());\n",
+        "  }\n",
+        "  public void invokeMe(@NonNull String value) {\n",
+        "    System.out.println(value.length());\n",
+        "  }\n",
+        "  public @NonNull String getString() {\n",
+        "    return \"my string\";\n",
+        "  }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_gh2822_2() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "my", "Test.java", concat!(
+        "package my;\n",
+        "import org.eclipse.jdt.annotation.*;\n",
+        "public class Test {\n",
+        "  public void doStuff() {\n",
+        "    invokeMe(getString());\n",
+        "  }\n",
+        "  public void invokeMe(@NonNull String value) {\n",
+        "    System.out.println(value.length());\n",
+        "  }\n",
+        "  public @Nullable String getString() {\n",
+        "    return getOtherString();\n",
+        "  }\n",
+        "  public @NonNull String getOtherString() {\n",
+        "  \treturn \"other string\";\n",
+        "  }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Change 'getString()' to '@NonNull'", concat!(
+        "package my;\n",
+        "import org.eclipse.jdt.annotation.*;\n",
+        "public class Test {\n",
+        "  public void doStuff() {\n",
+        "    invokeMe(getString());\n",
+        "  }\n",
+        "  public void invokeMe(@NonNull String value) {\n",
+        "    System.out.println(value.length());\n",
+        "  }\n",
+        "  public @NonNull String getString() {\n",
+        "    return getOtherString();\n",
+        "  }\n",
+        "  public @NonNull String getOtherString() {\n",
+        "  \treturn \"other string\";\n",
+        "  }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}

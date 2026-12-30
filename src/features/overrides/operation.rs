@@ -286,7 +286,7 @@ fn stub(
             &names,
             &throws,
             profile,
-            profile.template("overridecomment", ""),
+            profile.comment_template("overridecomment", options),
             &type_name,
             "see_to_overridden",
         )?;

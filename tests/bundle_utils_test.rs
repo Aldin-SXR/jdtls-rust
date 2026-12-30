@@ -22,6 +22,9 @@ mod osgi {
     pub fn context_get_bundle(location: &str) -> Option<Bundle> {
         HOST.with(|host| host.get_bundle(location).unwrap())
     }
+    pub fn find_bundles(name: &str) -> Vec<(Bundle, String)> {
+        HOST.with(|host| host.find_bundles(name).unwrap())
+    }
     pub fn bundle_extension_result() -> String {
         HOST.with(|host| {
             let results = host.extension_results("testbundle.ext").unwrap();
@@ -478,4 +481,74 @@ fn test_load_throw_core_exception() {
         osgi::load_bundles(&["Fakedlocation".to_owned()]).is_err(),
         "an invalid bundle location must fail"
     );
+}
+
+const PLUGIN_ID: &str = "org.eclipse.jdt.ls.core";
+/// A non-singleton bundle that `org.eclipse.jdt.ls.core` requires in this host
+/// (upstream uses `com.google.gson`).
+const REQUIRED: &str = "org.osgi.service.prefs";
+
+/// `createManifestOnlyBundleJar`: a jar holding one stored entry, its manifest.
+fn manifest_only_bundle(dir: &std::path::Path, file: &str, name: &str, version: &str, singleton: bool) -> String {
+    let directive = if singleton { ";singleton:=true" } else { "" };
+    let manifest = format!("Manifest-Version: 1.0\r\nBundle-ManifestVersion: 2\r\nBundle-SymbolicName: {name}{directive}\r\nBundle-Version: {version}\r\n\r\n");
+    let root = dir.join(file.trim_end_matches(".jar"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("manifest.txt"), manifest).unwrap();
+    let jar = dir.join(file);
+    let tool = std::path::Path::new(&std::env::var_os("JAVA_HOME").expect("JAVA_HOME")).join("bin/jar");
+    let output = std::process::Command::new(tool).arg("cfm").arg(&jar).arg(root.join("manifest.txt")).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    jar.to_string_lossy().into_owned()
+}
+
+fn installed(path: &str) -> bool {
+    osgi::context_get_bundle(&osgi::get_bundle_location(path, true)).is_some()
+}
+
+#[test]
+fn test_skip_already_installed_non_singleton_bundle_required_by_jdt_ls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (existing, version) = osgi::find_bundles(REQUIRED).remove(0);
+    let jar = manifest_only_bundle(dir.path(), "duplicate.jar", REQUIRED, &version, false);
+    load_bundles(&[jar.clone()]);
+    assert!(!installed(&jar));
+    assert_ne!(UNINSTALLED, existing.get_state());
+}
+
+#[test]
+fn test_skip_already_installed_singleton_bundle_required_by_jdt_ls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (existing, version) = osgi::find_bundles(PLUGIN_ID).remove(0);
+    let state = existing.get_state();
+    let jar = manifest_only_bundle(dir.path(), "duplicate.jar", PLUGIN_ID, &version, true);
+    load_bundles(&[jar.clone()]);
+    assert!(!installed(&jar));
+    assert_eq!(state, existing.get_state());
+}
+
+#[test]
+fn test_fail_different_version_singleton_bundle_required_by_jdt_ls() {
+    let dir = tempfile::tempdir().unwrap();
+    let (existing, _) = osgi::find_bundles(PLUGIN_ID).remove(0);
+    let state = existing.get_state();
+    let jar = manifest_only_bundle(dir.path(), "duplicate.jar", PLUGIN_ID, "2.0.0", true);
+    assert!(osgi::load_bundles(&[jar.clone()]).is_err());
+    assert!(!installed(&jar));
+    assert_eq!(state, existing.get_state());
+}
+
+#[test]
+fn test_non_singleton_uses_its_own_dependency_closure_not_bundles_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let (existing, _) = osgi::find_bundles(REQUIRED).remove(0);
+    let duplicate = manifest_only_bundle(dir.path(), "duplicate.jar", REQUIRED, "0.0.1", false);
+    load_bundles(&[duplicate.clone()]);
+    let safe_duplicate = osgi::context_get_bundle(&osgi::get_bundle_location(&duplicate, true)).expect("installed duplicate");
+    let new_jar = manifest_only_bundle(dir.path(), "new.jar", REQUIRED, "0.0.1", false);
+    load_bundles(&[new_jar.clone()]);
+    assert!(installed(&new_jar), "the new bundle replaces the safe duplicate");
+    assert_eq!(UNINSTALLED, safe_duplicate.get_state());
+    assert_ne!(UNINSTALLED, existing.get_state());
+    uninstall_bundles(&mut [osgi::context_get_bundle(&osgi::get_bundle_location(&new_jar, true))]);
 }

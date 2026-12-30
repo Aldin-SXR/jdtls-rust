@@ -5,12 +5,12 @@
 mod constructor_from_super;
 mod names;
 pub(crate) mod new_method;
-mod new_type;
+pub(crate) mod new_type;
 mod new_variable;
 mod proposals;
 mod scope;
 mod types;
-mod variables;
+pub(crate) mod variables;
 
 pub use constructor_from_super::constructor_from_superclass_proposals;
 pub use new_type::ambiguous_type_proposals;

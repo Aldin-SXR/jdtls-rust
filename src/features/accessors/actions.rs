@@ -163,8 +163,8 @@ pub(crate) async fn actions(
                         req.params.context.diagnostics.clone()
                     });
                 }
-                entry.data = Some(ActionData {
-                    proposal: resolve.then_some(index),
+                entry.data = resolve.then_some(ActionData {
+                    proposal: Some(index),
                     priority: 10,
                 });
                 out.push((entry, resolve.then_some(proposal)));

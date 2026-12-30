@@ -51,13 +51,13 @@ fn test_preview_feature_settings() {
     let mut f = fixture::Fixture::new(false);
     let root =
         f.ws.copy_and_import_folder("singlefile/java13", Some("foo/bar/Foo.java"));
-    let versions = ["21", "26", "12", "21"];
+    let versions = ["21", "27", "12", "21"];
     let results = f.preview(&root, &versions);
     for (i, version) in versions.iter().enumerate() {
         for project in results[i].as_array().unwrap() {
             assert_eq!(*version, project["compliance"]);
             assert_eq!(
-                if *version == "26" {
+                if *version == "27" {
                     "enabled"
                 } else {
                     "disabled"
@@ -97,7 +97,7 @@ fn test_invalid_runtime() {
 fn test_java_runtimes_do_not_leak() {
     let mut f = fixture::Fixture::new(false);
     f.ws.import_projects(&["maven/salut-java11"]);
-    let root = f.ws.project_root("salut-java11");
+    let root = f.ws.project_root("foo.bar-salut-java11");
     f.setup();
     f.ws.assert_is_java_project(&root);
     assert_eq!("11", f.ws.java_option(&root, project::SOURCE));

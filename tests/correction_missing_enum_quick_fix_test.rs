@@ -41,7 +41,7 @@ fn test_missing_enum_constant() {
     let cu = t.ws.create_cu(&root, "src", "test1", "E.java", &buf);
     t.set_ignored_commands(&["Generate Constructors...", "Generate Constructors"]);
     let actions = t.evaluate_code_actions_range(&cu, range());
-    assert_eq!(4, actions.len(), "{:?}", actions.iter().map(get_title).collect::<Vec<_>>());
+    assert_eq!(5, actions.len(), "{:?}", actions.iter().map(get_title).collect::<Vec<_>>());
     assert_eq!("quickfix", actions[0]["kind"]);
     assert_eq!("Add 'default' case", get_title(&actions[0]));
     assert_eq!("\n        default:\n            break;", text_edit(&actions[0])["newText"]);
@@ -75,7 +75,7 @@ fn test_missing_enum_constant_despite_default() {
     assert_eq!(1, actions.len(), "{:?}", actions.iter().map(get_title).collect::<Vec<_>>());
     t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingEnumCaseDespiteDefault", "enabled");
     let actions = t.evaluate_code_actions_range(&cu, range());
-    assert_eq!(4, actions.len(), "{:?}", actions.iter().map(get_title).collect::<Vec<_>>());
+    assert_eq!(5, actions.len(), "{:?}", actions.iter().map(get_title).collect::<Vec<_>>());
     assert_eq!("quickfix", actions[0]["kind"]);
     assert_eq!("Add missing case statements", get_title(&actions[0]));
     assert_eq!("\n        case One:", text_edit(&actions[0])["newText"]);

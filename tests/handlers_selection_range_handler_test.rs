@@ -19,7 +19,7 @@ fn setup() -> Workspace {
 }
 
 fn get_selection_range(ws: &mut Workspace, class_name: &str, position: Value) -> Value {
-    let uri = ws.class_uri("salut", class_name);
+    let uri = ws.class_uri("foo.bar-salut", class_name);
     let result = ws.request(
         "textDocument/selectionRange",
         json!({ "textDocument": { "uri": uri }, "positions": [position] }),

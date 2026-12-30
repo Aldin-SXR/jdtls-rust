@@ -9,9 +9,6 @@ use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, DiagnosticTag, Number
 /// `JavaLanguageServerPlugin.SERVER_SOURCE_ID`.
 pub const SERVER_SOURCE_ID: &str = "Java";
 
-/// `BaseDiagnosticsHandler.DIAG_ARGUMENTS`.
-pub const DIAG_ARGUMENTS: &str = "arguments";
-
 /// A raw problem (`IProblem`).
 #[derive(Clone, Debug)]
 pub struct RawProblem {
@@ -130,8 +127,8 @@ pub fn to_diagnostics_array(doc: &Doc16, problems: &[RawProblem], tag_support: b
 }
 
 pub fn to_diagnostic(doc: &Doc16, pr: &RawProblem, tag_support: bool) -> Diagnostic {
-    let mut data = serde_json::Map::new();
-    if matches!(
+    // The arguments a quick fix needs back.
+    let data = matches!(
         pr.id,
         p::UndefinedName
             | p::UndefinedType
@@ -140,10 +137,10 @@ pub fn to_diagnostic(doc: &Doc16, pr: &RawProblem, tag_support: bool) -> Diagnos
             | p::FeatureNotSupported
             | p::MultiConstantCaseLabelsNotSupported
             | p::InvalidUsageOfTypeAnnotations
+            | p::ContradictoryNullAnnotations
             | p::InheritedDefaultMethodConflictsWithOtherInherited
-    ) {
-        data.insert(DIAG_ARGUMENTS.to_owned(), json!(pr.arguments));
-    }
+    )
+    .then(|| json!(pr.arguments));
     Diagnostic {
         range: convert_range(doc, pr),
         severity: Some(convert_severity(pr)),
@@ -153,7 +150,7 @@ pub fn to_diagnostic(doc: &Doc16, pr: &RawProblem, tag_support: bool) -> Diagnos
         message: pr.message.clone(),
         related_information: None,
         tags: if tag_support { diagnostic_tag(pr.id) } else { None },
-        data: if data.is_empty() { None } else { Some(serde_json::Value::Object(data)) },
+        data,
     }
 }
 

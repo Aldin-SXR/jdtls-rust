@@ -263,65 +263,13 @@ impl MarkdownTable {
         // cleared before use), so spans never widen columns.
     }
 
-    fn span_width(&self, col: usize, span: usize) -> isize {
-        if span > 1 {
-            (0..span).map(|i| self.column_widths.get(i + col).copied().unwrap_or(0)).sum()
-        } else {
-            self.column_widths.get(col).copied().unwrap_or(0)
-        }
-    }
-
-    fn cell_text(&self, cell: &Cell, is_header: bool, w: isize, alignment: Option<Align>) -> String {
-        let mut text = cell.text.clone();
-        let length = width(&text);
-        if length < w {
-            let alignment = match alignment {
-                None | Some(Align::None) => {
-                    if is_header {
-                        Align::Center
-                    } else {
-                        Align::Left
-                    }
-                }
-                Some(a) => a,
-            };
-            let diff = w - length;
-            let space_count = diff / SPACE_WIDTH;
-            match alignment {
-                Align::Left => {
-                    if space_count > 0 {
-                        text.push_str(&" ".repeat(space_count as usize));
-                    }
-                }
-                Align::Right => {
-                    if space_count > 0 {
-                        text = format!("{}{}", " ".repeat(space_count as usize), text);
-                    }
-                }
-                Align::Center => {
-                    let count = space_count / 2;
-                    if space_count > 0 {
-                        text = format!(
-                            "{}{}{}",
-                            " ".repeat(count as usize),
-                            text,
-                            " ".repeat((space_count - count) as usize)
-                        );
-                    }
-                }
-                Align::None => {}
-            }
-        }
-        text
-    }
-
     pub fn append_table(&mut self, out: &mut LineAppendable) {
         out.push_options();
         out.remove_options(F_WHITESPACE_REMOVAL);
         self.finalize_table();
 
         let header = std::mem::take(&mut self.header.rows);
-        self.append_rows(out, &header, true);
+        self.append_rows(out, &header);
         self.header.rows = header;
 
         // separator
@@ -352,7 +300,7 @@ impl MarkdownTable {
         out.line();
 
         let body = std::mem::take(&mut self.body.rows);
-        self.append_rows(out, &body, false);
+        self.append_rows(out, &body);
         self.body.rows = body;
 
         if let Some(caption) = &self.caption {
@@ -364,10 +312,9 @@ impl MarkdownTable {
         out.pop_options();
     }
 
-    fn append_rows(&self, out: &mut LineAppendable, rows: &[Row], is_header: bool) {
+    fn append_rows(&self, out: &mut LineAppendable, rows: &[Row]) {
         for row in rows {
             let mut j = 0;
-            let mut j_span = 0;
             for i in 0..row.cells.len() {
                 let cell = row.cell(i);
                 if j == 0 {
@@ -378,16 +325,9 @@ impl MarkdownTable {
                 } else if pipe_needs_space_after(cell) {
                     out.append_char(' ');
                 }
-                let cell_alignment = if is_header && cell.alignment != Align::None {
-                    Some(cell.alignment)
-                } else {
-                    self.alignments.get(j_span).copied().flatten()
-                };
-                let w = self.span_width(j_span, cell.column_span) - SPACE_PAD - PIPE_WIDTH * cell.column_span as isize;
-                let text = self.cell_text(cell, is_header, w, cell_alignment);
-                out.append(&text);
+                // FORMAT_TABLE_ADJUST_COLUMN_WIDTH is off: cells keep their own width
+                out.append(&cell.text);
                 j += 1;
-                j_span += cell.column_span;
                 if pipe_needs_space_before(cell) {
                     out.append_char(' ');
                 }

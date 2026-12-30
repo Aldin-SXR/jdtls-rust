@@ -45,8 +45,10 @@ fn new_import_name(old: &str, old_package: &str, destination: &str) -> String {
     result
 }
 
-/// The updates (`MoveCuUpdateCreator.createChangeManager`) as unit changes, ordered by unit.
-pub async fn reference_updates(env: &Env<'_>, moved: &[Arc<Ast>], destination: &str, destination_dir: &Path) -> Vec<CuChange> {
+/// The updates (`MoveCuUpdateCreator.createChangeManager`) as unit changes, ordered by unit, and
+/// whether class files refer to the moved types.
+pub async fn reference_updates(env: &Env<'_>, moved: &[Arc<Ast>], destination: &str, destination_dir: &Path) -> (Vec<CuChange>, bool) {
+    let mut binary = false;
     let mut updates: BTreeMap<String, UnitUpdate> = BTreeMap::new();
     let options_of = |uri: String| async move { env.options(&uri).await };
     let new_package = if destination.is_empty() { String::new() } else { format!("{destination}.") };
@@ -112,6 +114,9 @@ pub async fn reference_updates(env: &Env<'_>, moved: &[Arc<Ast>], destination: &
             let Some(name) = t.child("name") else { continue };
             let Ok(url) = Url::parse(&m.uri) else { continue };
             let Some(locations) = crate::features::navigation::references(env.dispatcher, &url, m.position(name.start()), false).await else { continue };
+            if let Some(declared) = t.binding().filter(|_| !binary) {
+                binary = super::move_handler::has_binary_references(env, &url, declared).await;
+            }
             let type_name = name.identifier();
             let mut handled_imports: HashSet<(String, usize)> = HashSet::new();
             for location in locations {
@@ -202,5 +207,5 @@ pub async fn reference_updates(env: &Env<'_>, moved: &[Arc<Ast>], destination: &
         }
         changes.push(CuChange { ast: update.ast.clone(), rewrite: None, imports: has_imports.then_some(update.imports), edits: any.then_some(edits) });
     }
-    changes
+    (changes, binary)
 }

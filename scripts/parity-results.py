@@ -52,7 +52,7 @@ def stop_bridge(directory):
 
 def results(out):
     all_failed, all_passed, rows, infrastructure = set(), set(), [], []
-    for env in ("jdk25", "jdk21", "jdk25src"):
+    for env in ("jdk25", "jdk25src"):
         passed, failed, ignored = set(), set(), set()
         counts = [0, 0, 0, 0]
         target = "unknown"

@@ -769,3 +769,20 @@ fn test_generate_before_cursor_position() {
 
     compare_source(&expected, &actual);
 }
+
+#[test]
+fn test_record_components_generate_getter_only() {
+    let (mut ws, root) = setup(true);
+    let mut options = test_default_options();
+    for key in ["source", "compliance", "codegen.targetPlatform"] {
+        options.insert(format!("org.eclipse.jdt.core.compiler.{key}"), "17".to_owned());
+    }
+    options.insert("org.eclipse.jdt.core.formatter.tabulation.char".to_owned(), "tab".to_owned());
+    ws.set_project_options(&root, &options);
+    let source = "package p;\r\n\r\npublic record R(String name) {\r\n}";
+    let uri = create_p(&mut ws, &root, "R", source);
+    let range = get_range(source, "record R");
+    let actual = run_and_apply(&mut ws, &uri, source, range.clone(), range);
+    let expected = "package p;\r\n\r\npublic record R(String name) {\r\n\r\n\t/**\r\n\t * @return Returns the name.\r\n\t */\r\n\tpublic String name() {\r\n\t\treturn name;\r\n\t}\r\n}";
+    compare_source(expected, &actual);
+}

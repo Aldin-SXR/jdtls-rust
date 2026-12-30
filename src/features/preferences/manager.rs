@@ -25,6 +25,9 @@ pub const CODETEMPLATE_NEWTYPE: &str = "org.eclipse.jdt.ui.text.codetemplates.ne
 pub const CODETEMPLATE_FILECOMMENT: &str = "org.eclipse.jdt.ui.text.codetemplates.filecomment";
 /// `CodeTemplateContextType.TYPECOMMENT_ID` / `CODETEMPLATE_TYPECOMMENT`.
 pub const CODETEMPLATE_TYPECOMMENT: &str = "org.eclipse.jdt.ui.text.codetemplates.typecomment";
+pub const CODETEMPLATE_CATCHBODY: &str = "org.eclipse.jdt.ui.text.codetemplates.catchblock";
+pub const CODETEMPLATE_METHODBODY: &str = "org.eclipse.jdt.ui.text.codetemplates.methodbody";
+pub const CODETEMPLATE_METHODBODY_SUPER: &str = "org.eclipse.jdt.ui.text.codetemplates.methodbodyalternative";
 pub const CODETEMPLATE_NEWTYPE_DEFAULT: &str = "${filecomment}${package_declaration}\n\n${typecomment}\n${type_declaration}";
 pub const CODETEMPLATE_TYPECOMMENT_DEFAULT: &str = "/**\n * ${type_name}\n * ${tags}\n */";
 
@@ -33,6 +36,27 @@ pub const CODETEMPLATE_TYPECOMMENT_DEFAULT: &str = "/**\n * ${type_name}\n * ${t
 const CODE_GENERATION_TEMPLATES: &[(&str, &str)] = &[
     (CODETEMPLATE_TYPECOMMENT, CODETEMPLATE_TYPECOMMENT_DEFAULT),
     (CODETEMPLATE_NEWTYPE, CODETEMPLATE_NEWTYPE_DEFAULT),
+    ("org.eclipse.jdt.ui.text.codetemplates.fieldcomment", "/**\n *\n */"),
+    ("org.eclipse.jdt.ui.text.codetemplates.markdownfieldcomment", "/// "),
+    ("org.eclipse.jdt.ui.text.codetemplates.methodcomment", "/**\n * ${tags}\n */\n"),
+    ("org.eclipse.jdt.ui.text.codetemplates.markdownmethodcomment", "/// ${tags}\n"),
+    ("org.eclipse.jdt.ui.text.codetemplates.constructorcomment", "/**\n * ${tags}\n */"),
+    ("org.eclipse.jdt.ui.text.codetemplates.markdownconstructorcomment", "/// ${tags}"),
+    ("org.eclipse.jdt.ui.text.codetemplates.constructorbody", "${body_statement}\n//${todo} Auto-generated constructor stub"),
+    ("org.eclipse.jdt.ui.text.codetemplates.delegatecomment", "/**\n * ${tags}\n * ${see_to_target}\n */\n"),
+    ("org.eclipse.jdt.ui.text.codetemplates.markdowndelegatecomment", "/// ${tags}\n/// ${see_to_target}"),
+    ("org.eclipse.jdt.ui.text.codetemplates.overridecomment", "/** (non-Javadoc)\n * ${see_to_overridden}\n */"),
+    ("org.eclipse.jdt.ui.text.codetemplates.markdownoverridecomment", "/// (non-Javadoc)\n/// ${see_to_overridden}"),
+    ("org.eclipse.jdt.ui.text.codetemplates.markdowntypecomment", "/// ${type_name}\n/// ${tags}"),
+    ("org.eclipse.jdt.ui.text.codetemplates.gettercomment", "/**\n * @return the ${bare_field_name}\n */"),
+    ("org.eclipse.jdt.ui.text.codetemplates.markdowngettercomment", "/// @return the ${bare_field_name}"),
+    ("org.eclipse.jdt.ui.text.codetemplates.settercomment", "/**\n * @param ${param} the ${bare_field_name} to set\n */"),
+    ("org.eclipse.jdt.ui.text.codetemplates.markdownsettercomment", "/// @param ${param} the ${bare_field_name} to set"),
+    ("org.eclipse.jdt.ui.text.codetemplates.getterbody", "return ${field};\n"),
+    ("org.eclipse.jdt.ui.text.codetemplates.setterbody", "${field} = ${param};\n"),
+    (CODETEMPLATE_CATCHBODY, "// ${todo} Auto-generated catch block\n${exception_var}.printStackTrace();"),
+    (CODETEMPLATE_METHODBODY, "// ${todo} Auto-generated method stub\nthrow new UnsupportedOperationException(\"Unimplemented method '${enclosing_method}'\");"),
+    (CODETEMPLATE_METHODBODY_SUPER, "// ${todo} Auto-generated method stub\n${body_statement}"),
     (CODETEMPLATE_FILECOMMENT, ""),
 ];
 
@@ -155,6 +179,10 @@ impl CodeTemplateStore {
     pub fn find_template_by_id(&self, id: &str) -> Option<&Template> {
         self.templates.get(id)
     }
+
+    pub fn patterns(&self) -> BTreeMap<String, String> {
+        self.templates.iter().map(|(id, t)| (id.clone(), t.pattern.clone())).collect()
+    }
 }
 
 /// `IPreferencesChangeListener`.
@@ -263,7 +291,21 @@ impl PreferenceManager {
         let content = preferences.get_file_header_template().map(|l| l.join("\n")).unwrap_or_default();
         template_changed |= self.update_template(CODETEMPLATE_FILECOMMENT, &content);
         let content = preferences.get_type_comment_template().map(|l| l.join("\n")).unwrap_or_default();
+        let content = if content.is_empty() { CODETEMPLATE_TYPECOMMENT_DEFAULT.to_owned() } else { content };
         template_changed |= self.update_template(CODETEMPLATE_TYPECOMMENT, &content);
+        for (id, lines) in [
+            (CODETEMPLATE_METHODBODY, preferences.get_method_body_template()),
+            (CODETEMPLATE_METHODBODY_SUPER, preferences.get_method_body_super_template()),
+            (CODETEMPLATE_CATCHBODY, preferences.get_catch_body_template()),
+        ] {
+            // Eclipse 1.64 installs an empty template when the setting is absent, so clients
+            // that never send it would get empty stubs. An absent setting keeps the default here.
+            let content = match lines {
+                Some(lines) => lines.join("\n"),
+                None => CODE_GENERATION_TEMPLATES.iter().find(|(i, _)| *i == id).map(|(_, p)| p.to_string()).unwrap_or_default(),
+            };
+            template_changed |= self.update_template(id, &content);
+        }
         if template_changed {
             self.reload_template_store();
         }
@@ -381,19 +423,7 @@ impl PreferenceManager {
 /// nearest directory, up to (excluding) the workspace root, that holds a
 /// `.mvn` directory.
 pub fn compute_multi_module_project_directory(file: &Path) -> Option<PathBuf> {
-    let basedir = if file.is_dir() { file.to_path_buf() } else { file.parent()?.to_path_buf() };
-    let workspace_root = crate::server::data_dir();
-    let mut current = Some(basedir.as_path());
-    while let Some(dir) = current {
-        if dir == workspace_root {
-            break;
-        }
-        if dir.join(".mvn").is_dir() {
-            return Some(dir.to_path_buf());
-        }
-        current = dir.parent();
-    }
-    None
+    crate::project::maven::multi_module_project_directory(file, Some(&crate::server::data_dir()))
 }
 
 /// Port of `org.eclipse.jdt.ls.core.internal.preferences.PreferenceManagerTest`.
@@ -488,6 +518,60 @@ mod preference_manager_test {
         preference_manager.set_maven_configuration(Box::new(maven_config.clone()));
         maven_config.when("getNotCoveredMojoExecutionSeverity", Some("ignore"));
         (preference_manager, maven_config)
+    }
+
+    #[test]
+    fn test_update_method_body_template() {
+        let (mut preference_manager, _maven_config) = set_up();
+        preference_manager.initialize();
+        let pattern = |m: &PreferenceManager| m.code_template_store().find_template_by_id(CODETEMPLATE_METHODBODY).map(|t| t.pattern.clone());
+        let default = CODE_GENERATION_TEMPLATES.iter().find(|(id, _)| *id == CODETEMPLATE_METHODBODY).map(|(_, p)| (*p).to_owned());
+        assert_eq!(default, pattern(&preference_manager));
+
+        let mut preferences = Preferences::new();
+        preferences.set_method_body_template(Some(vec!["throw new UnsupportedOperationException(\"Unimplemented method '${enclosing_method}'\");".to_owned()]));
+        preference_manager.update(preferences);
+        assert_eq!(Some("throw new UnsupportedOperationException(\"Unimplemented method '${enclosing_method}'\");".to_owned()), pattern(&preference_manager));
+
+        // Deliberately unlike Eclipse: an absent setting restores the default.
+        preference_manager.update(Preferences::new());
+        assert_eq!(default, pattern(&preference_manager));
+    }
+
+    #[test]
+    fn test_update_method_body_super_template() {
+        let (mut preference_manager, _maven_config) = set_up();
+        preference_manager.initialize();
+        let pattern = |m: &PreferenceManager| m.code_template_store().find_template_by_id(CODETEMPLATE_METHODBODY_SUPER).map(|t| t.pattern.clone());
+        let default = CODE_GENERATION_TEMPLATES.iter().find(|(id, _)| *id == CODETEMPLATE_METHODBODY_SUPER).map(|(_, p)| (*p).to_owned());
+        assert_eq!(default, pattern(&preference_manager));
+
+        let mut preferences = Preferences::new();
+        preferences.set_method_body_super_template(Some(vec!["${body_statement}".to_owned()]));
+        preference_manager.update(preferences);
+        assert_eq!(Some("${body_statement}".to_owned()), pattern(&preference_manager));
+
+        // Deliberately unlike Eclipse: an absent setting restores the default.
+        preference_manager.update(Preferences::new());
+        assert_eq!(default, pattern(&preference_manager));
+    }
+
+    #[test]
+    fn test_update_catch_body_template() {
+        let (mut preference_manager, _maven_config) = set_up();
+        preference_manager.initialize();
+        let pattern = |m: &PreferenceManager| m.code_template_store().find_template_by_id(CODETEMPLATE_CATCHBODY).map(|t| t.pattern.clone());
+        let default = CODE_GENERATION_TEMPLATES.iter().find(|(id, _)| *id == CODETEMPLATE_CATCHBODY).map(|(_, p)| (*p).to_owned());
+        assert_eq!(default, pattern(&preference_manager));
+
+        let mut preferences = Preferences::new();
+        preferences.set_catch_body_template(Some(vec!["${exception_var}.printStackTrace();".to_owned()]));
+        preference_manager.update(preferences);
+        assert_eq!(Some("${exception_var}.printStackTrace();".to_owned()), pattern(&preference_manager));
+
+        // Deliberately unlike Eclipse: an absent setting restores the default.
+        preference_manager.update(Preferences::new());
+        assert_eq!(default, pattern(&preference_manager));
     }
 
     #[test]

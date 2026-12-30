@@ -8,8 +8,10 @@ use std::path::Path;
 pub(crate) struct Profile {
     pub use_is: bool,
     pub(crate) use_this: bool,
-    pub(crate) use_markdown: bool,
+    use_markdown: bool,
     templates: BTreeMap<String, String>,
+    /// The code templates of the workspace (`JavaManipulation.getCodeTemplateStore()`).
+    workspace_templates: BTreeMap<String, String>,
     pub(crate) project_name: String,
     pub(crate) override_annotation: bool,
     pub(crate) create_comments: bool,
@@ -57,8 +59,9 @@ impl Profile {
                 .is_some_and(|s| s == "true"),
             use_markdown: prefs
                 .get("org.eclipse.jdt.ui.usemarkdown")
-                .is_some_and(|s| s == "true"),
+                .map_or_else(crate::features::preferences::generate_comments_in_markdown, |s| s == "true"),
             templates,
+            workspace_templates: crate::features::preferences::code_templates(),
             project_name: root
                 .and_then(|r| r.file_name())
                 .and_then(|s| s.to_str())
@@ -69,8 +72,25 @@ impl Profile {
     pub(crate) fn template<'a>(&'a self, key: &str, default: &'a str) -> &'a str {
         self.templates
             .get(&format!("org.eclipse.jdt.ui.text.codetemplates.{key}"))
+            .or_else(|| self.workspace_templates.get(&format!("org.eclipse.jdt.ui.text.codetemplates.{key}")))
             .map(String::as_str)
             .unwrap_or(default)
+    }
+    /// `StubUtility.useMarkdown(project)`: the preference, for Java 23 and later.
+    pub(crate) fn markdown(&self, options: &BTreeMap<String, String>) -> bool {
+        self.use_markdown
+            && options
+                .get("org.eclipse.jdt.core.compiler.compliance")
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_some_and(|n| n >= 23)
+    }
+    /// The comment template `kind`, or its Markdown variant.
+    pub(crate) fn comment_template(&self, kind: &str, options: &BTreeMap<String, String>) -> &str {
+        if self.markdown(options) {
+            self.template(&format!("markdown{kind}"), "")
+        } else {
+            self.template(kind, "")
+        }
     }
     /// The project-specific code template `key`, if the project defines one
     /// (`ProjectTemplateStore.findTemplateById` before the instance store).
@@ -210,22 +230,7 @@ pub(crate) fn accessor_comment(
     profile: &Profile,
     ast: &Ast,
 ) -> anyhow::Result<Option<String>> {
-    let markdown = profile.use_markdown
-        && options
-            .get("org.eclipse.jdt.core.compiler.compliance")
-            .and_then(|s| s.parse::<u32>().ok())
-            .is_some_and(|n| n >= 23);
-    let comment = if markdown {
-        if getter {
-            profile.template("markdowngettercomment", "")
-        } else {
-            profile.template("markdownsettercomment", "")
-        }
-    } else if getter {
-        profile.template("gettercomment", "/**\n * @return the ${bare_field_name}\n */")
-    } else {
-        profile.template("settercomment", "/**\n * @param ${param} the ${bare_field_name} to set\n */")
-    };
+    let comment = profile.comment_template(if getter { "gettercomment" } else { "settercomment" }, options);
     let comment = expand_accessor(comment, false, vars, options, profile, ast)?;
     Ok((!comment.trim().is_empty()).then_some(comment))
 }

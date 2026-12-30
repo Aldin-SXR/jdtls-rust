@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--out", type=Path, default=ROOT / "tests/fixtures/javadoc_corpus")
 args = parser.parse_args()
-oracle = Path(os.environ.get("JDTLS_ORACLE_HOME", ROOT / ".oracle/jdtls-1.58.0"))
+oracle = Path(os.environ.get("JDTLS_ORACLE_HOME", ROOT / ".oracle/jdtls-1.64.0"))
 classpath = str(oracle / "plugins/*")
 jdk = os.environ.get("JAVA_HOME")
 tool = lambda name: str(Path(jdk) / "bin" / name) if jdk else name

@@ -13,7 +13,7 @@ fn matches(patterns: &[&str], paths: &[&str]) -> Value {
     let mut ws = manager_fixture::workspace();
     ws.import_projects(&["maven/salut"]);
     let results =
-        manager_fixture::filters(&mut ws, "salut", paths, vec![json!({"patterns":patterns})]);
+        manager_fixture::filters(&mut ws, "foo.bar-salut", paths, vec![json!({"patterns":patterns})]);
     assert_eq!(
         json!(patterns),
         results[0]["patterns"],
@@ -141,7 +141,7 @@ fn invalid_patterns_are_removed_without_losing_valid_filters() {
     ws.import_projects(&["maven/salut"]);
     let results = manager_fixture::filters(
         &mut ws,
-        "salut",
+        "foo.bar-salut",
         &["node_modules", ".git", "src"],
         vec![
             json!({"patterns":["**/node_modules/**", "node_modules", "[", "\\p{notreal}", "\\.git"]}),
@@ -158,7 +158,7 @@ fn invalid_patterns_are_removed_without_losing_valid_filters() {
 fn configuration_filters_saved_sources_and_clears_their_diagnostics() {
     let mut ws = common::jdtls::Workspace::new();
     ws.import_projects(&["maven/salut"]);
-    let root = ws.project_root("salut");
+    let root = ws.project_root("foo.bar-salut");
     let hidden = ws.create_cu(
         &root,
         "src/main/java",

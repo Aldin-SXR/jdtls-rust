@@ -304,3 +304,120 @@ impl LazyChange for MakeLocalVariableNonNull {
         Ok(vec![CuChange::rewrite(rw).with_imports(imports)])
     }
 }
+
+/// The qualified name of an annotation's type.
+fn annotation_type_name<'a>(ast: &'a Ast, annotation: Node<'_>) -> Option<&'a str> {
+    ast.data(annotation.id).annotation.as_ref().map(|a| ast.binding(a.annotation_type).qualified_name())
+}
+
+/// `getRemoveContradictoryAnnotationProposals`: one proposal per annotation.
+pub fn remove_contradictory_annotation_proposals(ctx: &Context, problem: &ProblemLocation, proposals: &mut Vec<Proposal>) {
+    let [first, second] = problem.arguments.as_slice() else { return };
+    let Some(node) = problem.covering_node(ctx.ast()).and_then(|n| n.parent()) else { return };
+    let modifiers = match node.kind() {
+        NodeKind::SingleVariableDeclaration | NodeKind::FieldDeclaration | NodeKind::MethodDeclaration => node.list("modifiers"),
+        k if k.is_annotatable_type() => node.list("annotations"),
+        _ => return,
+    };
+    let find = |name: &str| modifiers.iter().copied().find(|n| n.kind().is_annotation() && annotation_type_name(ctx.ast(), *n) == Some(name));
+    let (Some(first), Some(second)) = (find(first), find(second)) else { return };
+    for annotation in [first, second] {
+        let name = annotation.child("typeName").map(|n| n.identifier()).unwrap_or_default();
+        let label = messages::format(messages::correction("NullAnnotationsCorrectionProcessor_remove_annotation"), &[&name]);
+        let change = ReplaceAnnotation { ast: ctx.ast.clone(), annotation: annotation.id, replacement: None };
+        proposals.push(Proposal::new(label, kind::QUICK_FIX, relevance::REMOVE_REDUNDANT_NULLNESS_ANNOTATION, Change::Lazy(Box::new(change))));
+    }
+}
+
+/// `RemoveAnnotationRewriteOperation` / `ReplaceNullableWithNonNullOperation`.
+struct ReplaceAnnotation {
+    ast: Arc<Ast>,
+    annotation: crate::semantic_ast::NodeId,
+    /// The qualified name of the annotation that takes its place.
+    replacement: Option<String>,
+}
+
+#[tower_lsp::async_trait]
+impl LazyChange for ReplaceAnnotation {
+    async fn compute(&self, env: &Env<'_>) -> anyhow::Result<Vec<CuChange>> {
+        let options = env.options(&self.ast.uri).await;
+        let mut rw = ASTRewrite::new(self.ast.clone());
+        let mut imports = ImportRewrite::create_for_corrections(self.ast.clone(), &options);
+        let mut remover = crate::rewrite::import_remover::ImportRemover::new();
+        remover.register_removed_node(self.annotation);
+        if let Some(replacement) = &self.replacement {
+            let marker = rw.new_node(NodeKind::MarkerAnnotation);
+            let name = rw.new_simple_name(simple_name(replacement));
+            rw.put_child(marker, "typeName", name);
+            let context = super::type_mismatch::proposals::import_context(&self.ast, self.ast.node(self.annotation), &options);
+            imports.add_import(replacement, &context);
+            rw.replace(RNode::Orig(self.annotation), Some(marker));
+        } else {
+            rw.remove(RNode::Orig(self.annotation));
+        }
+        remover.apply_removes(&self.ast, &mut imports);
+        Ok(vec![CuChange::rewrite(rw).with_imports(imports)])
+    }
+}
+
+/// The `return` statements of a method that never return null
+/// (`createReplaceNullableFix`'s visitor, which also enters nested types).
+fn returns_only_non_null(ast: &Ast, method: Node<'_>, non_null: &str) -> bool {
+    method.descendants().filter(|n| n.is(NodeKind::ReturnStatement)).all(|statement| {
+        let Some(expression) = statement.child("expression") else { return true };
+        match expression.kind() {
+            NodeKind::BooleanLiteral
+            | NodeKind::CharacterLiteral
+            | NodeKind::StringLiteral
+            | NodeKind::NumberLiteral
+            | NodeKind::TypeLiteral
+            | NodeKind::CreationReference
+            | NodeKind::ExpressionMethodReference
+            | NodeKind::SuperMethodReference
+            | NodeKind::TypeMethodReference
+            | NodeKind::TextBlock
+            | NodeKind::ThisExpression
+            | NodeKind::PrefixExpression
+            | NodeKind::PostfixExpression
+            | NodeKind::ClassInstanceCreation => true,
+            NodeKind::MethodInvocation => expression
+                .method_binding()
+                .and_then(|b| b.return_type())
+                .is_some_and(|t| t.data().type_annotations.iter().any(|a| ast.binding(a.annotation_type).qualified_name() == non_null)),
+            _ => false,
+        }
+    })
+}
+
+/// `getReplaceNullableAnnotationProposal` (`createReplaceNullableFix`).
+pub async fn replace_nullable_annotation_proposal(env: &Env<'_>, ctx: &Context, problem: &ProblemLocation, proposals: &mut Vec<Proposal>) {
+    let options = env.options(&ctx.ast.uri).await;
+    let (Some(nullable), Some(non_null)) = (annotation_name(&options, "nullable"), annotation_name(&options, "nonnull")) else { return };
+    let ast = ctx.ast();
+    let Some(selected) = problem.covering_node(ast) else { return };
+    let (modifiers, label_name) = match selected.kind() {
+        NodeKind::MethodInvocation => {
+            let Some(binding) = selected.method_binding() else { return };
+            let method = ast.all_nodes().filter(|n| n.is(NodeKind::MethodDeclaration) && n.binding().is_some_and(|b| b.key() == binding.key())).last();
+            let Some(method) = method.filter(|m| returns_only_non_null(ast, *m, &non_null)) else { return };
+            (method.list("modifiers"), format!("{}()", method.child("name").map(|n| n.identifier()).unwrap_or_default()))
+        }
+        NodeKind::SimpleName => {
+            let Some(binding) = selected.binding().filter(|b| b.is_variable() && b.is_parameter()) else { return };
+            let annotated = binding.var_type().is_some_and(|t| t.data().type_annotations.iter().any(|a| ast.binding(a.annotation_type).name() == simple_name(&nullable)));
+            if !annotated {
+                return;
+            }
+            let Some(method) = selected.ancestors().find(|n| n.is(NodeKind::MethodDeclaration)) else { return };
+            let parameter = method.list("parameters").into_iter().find(|n| n.child("name").and_then(|n| n.binding()).is_some_and(|b| b.key() == binding.key()));
+            let Some(parameter) = parameter else { return };
+            (parameter.list("modifiers"), selected.identifier())
+        }
+        _ => return,
+    };
+    let annotation = modifiers.into_iter().find(|n| n.kind().is_annotation() && n.child("typeName").is_some_and(|n| n.identifier() == simple_name(&nullable)));
+    let Some(annotation) = annotation else { return };
+    let label = messages::format(messages::correction("NullAnnotationsCorrectionProcessor_replace_nullable_with_nonnull"), &[&label_name, simple_name(&non_null)]);
+    let change = ReplaceAnnotation { ast: ctx.ast.clone(), annotation: annotation.id, replacement: Some(non_null) };
+    proposals.push(Proposal::new(label, kind::QUICK_FIX, relevance::REPLACE_NULLABLE, Change::Lazy(Box::new(change))));
+}

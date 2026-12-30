@@ -194,6 +194,12 @@ fn parse_dep(node: roxmltree::Node) -> Dep {
     }
 }
 
+/// The nearest directory, up to (excluding) `workspace_root`, with a `.mvn` directory.
+pub fn multi_module_project_directory(file: &Path, workspace_root: Option<&Path>) -> Option<PathBuf> {
+    let basedir = if file.is_dir() { file } else { file.parent()? };
+    basedir.ancestors().take_while(|dir| Some(*dir) != workspace_root).find(|dir| dir.join(".mvn").is_dir()).map(Path::to_path_buf)
+}
+
 /// Maven's pull parser accepts attributes that aren't separated by
 /// whitespace (`a="1"b="2"`), which XML forbids: the repaired text of a
 /// document that doesn't parse as it is.
@@ -675,6 +681,9 @@ impl Resolver {
         ] {
             props.insert(k.to_owned(), v.clone());
         }
+        if let Some(directory) = &self.settings.multi_module_project_directory {
+            props.insert("maven.multiModuleProjectDirectory".to_owned(), directory.to_string_lossy().into_owned());
+        }
         for name in ["java.version", "user.home", "os.name", "os.arch", "file.separator"] {
             if !props.contains_key(name) {
                 if let Some(value) = support::system_property(name, self.settings.jdk_version.as_deref()) {
@@ -1001,8 +1010,8 @@ pub fn sanitize_java_version(v: &str) -> String {
     }
 }
 
-/// Highest Java version JDT 3.44 knows (`JavaCore.getAllVersions()`).
-pub const HIGHEST_JAVA_VERSION: u32 = 26;
+/// Highest Java version JDT knows (`JavaCore.getAllVersions()`), see `LATEST_JAVA_VERSION`.
+pub const HIGHEST_JAVA_VERSION: u32 = 27;
 
 /// `getCompilerLevel` with the supported versions: a version above the
 /// highest known one becomes the highest; an unknown one is dropped.
@@ -1166,6 +1175,35 @@ pub struct MavenSettings {
     pub global_settings: Option<PathBuf>,
     /// The Java version profiles are activated for.
     pub jdk_version: Option<String>,
+    /// `java.import.maven.projectNameTemplate`.
+    pub project_name_template: Option<String>,
+    /// `java.import.maven.projectNameTemplateByFolder`, by canonical folder.
+    pub project_name_template_by_folder: BTreeMap<PathBuf, String>,
+    /// `${maven.multiModuleProjectDirectory}`.
+    pub multi_module_project_directory: Option<PathBuf>,
+}
+
+impl MavenSettings {
+    /// `MavenProjectImporter.getProjectNameTemplate()`.
+    fn project_name_template(&self, root: &Path) -> &str {
+        self.project_name_template_by_folder
+            .get(&super::canonicalize_lenient(root))
+            .or(self.project_name_template.as_ref())
+            .map(String::as_str)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(DEFAULT_PROJECT_NAME_TEMPLATE)
+    }
+}
+
+/// `MavenProjectImporter.DEFAULT_PROJECT_NAME_TEMPLATE`.
+const DEFAULT_PROJECT_NAME_TEMPLATE: &str = "[groupId]-[artifactId]";
+
+/// m2e `ProjectImportConfiguration.getProjectName(Model)`.
+fn project_name(template: &str, model: &Model) -> String {
+    template
+        .replace("[groupId]", &model.group)
+        .replace("[artifactId]", &model.artifact)
+        .replace("[version]", &model.version)
 }
 
 /// The modules of the effective model of `pom`, `<modules>` plus those of
@@ -1222,7 +1260,7 @@ pub fn active_modules(pom: &Path, selected_profiles: &str) -> Vec<String> {
 }
 
 /// `MavenBuildSupport.collectProjects`: the names of `project` and, for a
-/// `pom` packaging, of the open Maven projects named like its modules.
+/// `pom` packaging, of the open Maven projects at its modules.
 pub fn collect_projects(ws: &Workspace, project: &Project) -> Vec<String> {
     let mut out = Vec::new();
     collect_into(ws, project, &mut Resolver::with_settings(&Default::default()), &mut out);
@@ -1247,10 +1285,11 @@ fn collect_into(ws: &Workspace, project: &Project, resolver: &mut Resolver, out:
         return;
     }
     for module in active_modules(&pom, &project.selected_profiles) {
+        let location = super::canonicalize_lenient(&project.location.join(module));
         if let Some(p) = ws
             .projects
             .iter()
-            .find(|p| p.name == module && p.location.join(POM_FILE).exists())
+            .find(|p| super::canonicalize_lenient(&p.location) == location && p.location.join(POM_FILE).exists())
         {
             if p.has_nature(super::MAVEN_NATURE) && !out.contains(&p.name) {
                 collect_into(ws, p, resolver, out);
@@ -1269,6 +1308,17 @@ pub fn import(
     ws: &Workspace,
     configs: Option<&[PathBuf]>,
 ) -> Vec<Project> {
+    import_with_failures(root, settings, ws, configs).0
+}
+
+/// Like [`import`], with the POMs that were not imported because their project
+/// name is taken (`MavenProjectImporter.logFailedImports`).
+pub fn import_with_failures(
+    root: &Path,
+    settings: &ImportSettings,
+    ws: &Workspace,
+    configs: Option<&[PathBuf]>,
+) -> (Vec<Project>, Vec<PathBuf>) {
     let non_maven: Vec<&Path> = ws
         .projects
         .iter()
@@ -1305,6 +1355,8 @@ pub fn import(
 
     let mut maven = settings.maven.clone();
     maven.jdk_version = maven.jdk_version.or_else(|| settings.vm_version.clone());
+    maven.multi_module_project_directory =
+        multi_module_project_directory(&super::canonicalize_lenient(root), settings.data_dir.as_deref());
     let mut resolver = Resolver::with_settings(&maven);
     // LocalProjectScanner: every root pom plus its module tree.
     let mut pom_dirs: Vec<(PathBuf, Model)> = Vec::new();
@@ -1337,11 +1389,20 @@ pub fn import(
         pom_dirs.push((dir, model));
     }
 
-    let mut artifact_ids = HashSet::new();
-    for (_, m) in &pom_dirs {
-        artifact_ids.insert(m.artifact.clone());
-    }
-    let duplicate_template = pom_dirs.len() > artifact_ids.len();
+    let template = settings.maven.project_name_template(root);
+    let mut names: HashSet<String> = ws.projects.iter().map(|p| p.name.clone()).collect();
+    let mut failed = Vec::new();
+    let pom_dirs: Vec<(PathBuf, String, Model)> = pom_dirs
+        .into_iter()
+        .filter_map(|(dir, model)| {
+            let name = project_name(template, &model);
+            if names.insert(name.clone()) {
+                return Some((dir, name, model));
+            }
+            failed.push(dir.join(POM_FILE));
+            None
+        })
+        .collect();
 
     let mut workspace_gas: HashMap<(String, String), (String, String)> = HashMap::new();
     for p in ws
@@ -1355,24 +1416,17 @@ pub fn import(
             resolver.workspace.insert(key, (m.version, p.location.join(POM_FILE)));
         }
     }
-    for (dir, m) in &pom_dirs {
-        let name = if duplicate_template {
-            format!("{}-{}", m.group, m.artifact)
-        } else {
-            m.artifact.clone()
-        };
+    for (dir, name, m) in &pom_dirs {
         let key = (m.group.clone(), m.artifact.clone());
-        workspace_gas.insert(key.clone(), (name, m.version.clone()));
+        workspace_gas.insert(key.clone(), (name.clone(), m.version.clone()));
         resolver.workspace.insert(key, (m.version.clone(), dir.join(POM_FILE)));
     }
 
-    pom_dirs
+    let projects = pom_dirs
         .into_iter()
-        .map(|(dir, model)| {
-            let name = workspace_gas[&(model.group.clone(), model.artifact.clone())].0.clone();
-            to_project(&dir, &name, &model, &mut resolver, &workspace_gas, settings)
-        })
-        .collect()
+        .map(|(dir, name, model)| to_project(&dir, &name, &model, &mut resolver, &workspace_gas, settings))
+        .collect();
+    (projects, failed)
 }
 
 fn source_entry(

@@ -515,18 +515,21 @@ fn avoid_import_duplicated_projects2() {
     let p = ws
         .projects
         .iter()
-        .find(|p| p.name == "multi-build-tools")
-        .expect("multi-build-tools");
+        .find(|p| p.name == "com.example-multi-build-tools")
+        .expect("com.example-multi-build-tools");
     assert!(p.is_java());
     settings.gradle_enabled = true;
     assert!(project::gradle::import(&root, &settings, &ws, None).is_empty());
 }
 
 fn protobuf_source(ws: &mut Workspace, project: &Path, source_set: &str) -> bool {
-    let expected = project.join(format!("build/generated/source/proto/{source_set}/java"));
+    let expected = project.join(format!("build/generated/sources/proto/{source_set}/java"));
     ws.classpath_entries(project)
         .iter()
-        .any(|e| e["path"].as_str().is_some_and(|p| Path::new(p) == expected))
+        .any(|e| {
+            e["path"].as_str().is_some_and(|p| Path::new(p) == expected)
+                && e["attributes"]["protobuf_generated_source"] == json!("true")
+        })
 }
 
 /// `IJavaProject.getRawClasspath().length`: the source folders plus the JRE and Gradle containers.
@@ -560,7 +563,8 @@ fn test_proto_buf_support_changed() {
     update_project(&mut ws, &project);
     ws.wait_for_background_jobs();
 
-    assert_eq!(3, raw_classpath_length(&mut ws, &project));
+    assert!(!protobuf_source(&mut ws, &project, "main"));
+    assert!(!protobuf_source(&mut ws, &project, "test"));
 }
 
 /// The names of the workspace projects by location (`.project` files).
@@ -821,5 +825,28 @@ fn test_clean_up_build_server_footprint() {
             !description.contains(builder),
             "Build server builders should have been removed"
         );
+    }
+}
+
+#[test]
+fn test_android_project_support_disabled() {
+    let mut ws = workspace();
+    ws.import_projects(&["gradle/android"]);
+    let app = project_dir(&mut ws, "app").unwrap();
+    assert_eq!(2, raw_classpath_length(&mut ws, &app));
+}
+
+#[test]
+fn test_resources() {
+    let mut ws = workspace();
+    ws.settings["java"]["jdt"] = json!({ "ls": { "scalaSupport": { "enabled": true } } });
+    ws.import_projects(&["gradle/scala"]);
+    wait_for_other_langs(&mut ws);
+    let project = project_dir(&mut ws, "app").unwrap();
+    assert_is_gradle_project(&mut ws, &project);
+    ws.assert_no_errors(&project);
+    for entry in ws.classpath_entries(&project) {
+        let entry = json!(entry);
+        assert!(!entry.to_string().contains("src/main/resources") || !entry.to_string().contains("excluding"), "{entry:#}");
     }
 }

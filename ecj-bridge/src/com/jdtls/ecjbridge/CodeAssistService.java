@@ -115,6 +115,8 @@ final class CodeAssistService {
         /** Simple class name of the engine's completion node (CompletionOnKeyword2, ...). */
         public String completionNode;
         public String completionNodeParent;
+        /** Return type signature of the annotation attribute whose value is completed. */
+        public String annotationAttributeSignature;
         /** IType.getFields() of the enclosing type (source model form). */
         public List<EnclosingField> enclosingFields = new ArrayList<>();
         /** IType.getMethods() names of the enclosing type. */
@@ -162,6 +164,15 @@ final class CodeAssistService {
                 } catch (java.io.IOException | org.eclipse.jdt.internal.compiler.classfmt.ClassFormatException failure) {
                     throw new IllegalStateException("cannot read runtime module descriptors", failure);
                 }
+            case "modulesDeclaring":
+                return ModuleSearch.modulesDeclaring(classpath, q.get("name").getAsString(), q.get("package").getAsBoolean());
+            case "typeModules":
+                return ModuleSearch.typeModules(classpath, jsonStrings(q, "names"), q.get("current").getAsString());
+            case "binaryReferences":
+                return LibraryReferences.anyReferences(classpath, q.get("type").getAsString(),
+                        q.has("member") && !q.get("member").isJsonNull() ? q.get("member").getAsString() : null);
+            case "readableModules":
+                return ModuleSearch.readableModules(classpath, jsonStrings(q, "names"));
             case "complete":
                 CodeAssistService service = new CodeAssistService();
                 // SimilarElementsRequestor is a plain CompletionRequestor: no required proposals.
@@ -633,6 +644,10 @@ final class CodeAssistService {
             ASTNode parent = ext.getCompletionNodeParent();
             c.completionNode = node == null ? null : node.getClass().getSimpleName();
             c.completionNodeParent = parent == null ? null : parent.getClass().getSimpleName();
+            if (parent instanceof org.eclipse.jdt.internal.compiler.ast.MemberValuePair pair
+                    && pair.binding != null && pair.binding.returnType != null) {
+                c.annotationAttributeSignature = new String(pair.binding.returnType.signature());
+            }
             CompilationUnitDeclaration unit = getField(InternalExtendedCompletionContext.class, ext, "compilationUnitDeclaration");
             if (unit == null || unit.types == null) return;
             int offset = c.offset;

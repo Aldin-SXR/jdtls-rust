@@ -5,6 +5,7 @@ use crate::correction::{
     kind, Proposal,
 };
 use crate::features::accessors;
+use crate::semantic_ast::NodeKind;
 use tower_lsp::lsp_types::{CodeAction, CodeActionOrCommand, Command};
 pub(crate) async fn actions(_env: &Env<'_>, req: &Request<'_>) -> Vec<(Entry, Option<Proposal>)> {
     if !crate::features::preferences::extended_capability("overrideMethodsPromptSupport") {
@@ -22,6 +23,26 @@ pub(crate) async fn actions(_env: &Env<'_>, req: &Request<'_>) -> Vec<(Entry, Op
     } else {
         covered
     };
+    // `getSelectionType(context)`: the type around the selection, else the
+    // primary type of the unit. An annotation type overrides nothing.
+    let is_annotation = |n: &crate::semantic_ast::Node<'_>| n.is(NodeKind::AnnotationTypeDeclaration);
+    let enclosing = nodes.first().and_then(|first| {
+        std::iter::once(*first).chain(first.ancestors()).find(|n| {
+            n.kind().is_abstract_type_declaration() || n.is(NodeKind::AnonymousClassDeclaration)
+        })
+    });
+    match enclosing {
+        Some(selected) if is_annotation(&selected) => return Vec::new(),
+        Some(_) => {}
+        None => {
+            let stem = req.uri.path().rsplit('/').next().unwrap_or("").trim_end_matches(".java").to_owned();
+            let primary = req.context.ast.root().list("types").into_iter()
+                .find(|t| t.child("name").is_some_and(|n| n.identifier() == stem));
+            if primary.is_none_or(|t| is_annotation(&t)) {
+                return Vec::new();
+            }
+        }
+    }
     let quick = nodes.iter().any(|n| accessors::actions::infer_type(*n));
     let mut out = Vec::new();
     for action_kind in [kind::QUICK_ASSIST, kind::SOURCE_OVERRIDE_METHODS] {

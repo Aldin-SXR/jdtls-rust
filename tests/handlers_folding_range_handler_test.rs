@@ -11,7 +11,7 @@ fn setup() -> Workspace {
 }
 
 fn get_folding_ranges(ws: &mut Workspace, class_name: &str) -> Vec<Value> {
-    let uri = ws.class_file_uri("foldingRange", class_name);
+    let uri = ws.class_file_uri("foo.bar-foldingRange", class_name);
     let result = ws.request("textDocument/foldingRange", json!({ "textDocument": { "uri": uri } }));
     result.as_array().cloned().unwrap_or_default()
 }

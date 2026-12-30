@@ -27,9 +27,9 @@ impl Fixture {
         // Import synchronously during initialize, before resolving any classes.
         // Eclipse's workspace-folder notification queues an asynchronous import.
         ws.import_projects(projects);
-        let sourceless_uri = ws.class_file_uri("salut", "java.math.BigDecimal");
+        let sourceless_uri = ws.class_file_uri("foo.bar-salut", "java.math.BigDecimal");
         let source_available_uri =
-            ws.class_file_uri("salut", "org.apache.commons.lang3.text.WordUtils");
+            ws.class_file_uri("foo.bar-salut", "org.apache.commons.lang3.text.WordUtils");
         Self {
             ws,
             sourceless_uri,
@@ -276,7 +276,7 @@ fn test_prefer_disassembler() {
 #[test]
 fn test_disassemble_inner_class() {
     let mut f = Fixture::new();
-    let uri = f.ws.class_file_uri("salut", "java.util.Map");
+    let uri = f.ws.class_file_uri("foo.bar-salut", "java.util.Map");
     let result = f.call(
         "content",
         Some(&uri),
@@ -289,7 +289,7 @@ fn test_disassemble_inner_class() {
         content(&result).contains("interface Entry"),
         "unexpected body content {result}"
     );
-    let uri = f.ws.class_file_uri("salut", "java.util.Map$Entry");
+    let uri = f.ws.class_file_uri("foo.bar-salut", "java.util.Map$Entry");
     let result = f.call(
         "content",
         Some(&uri),

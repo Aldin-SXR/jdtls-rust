@@ -2185,7 +2185,7 @@ fn test_completion_auto_add_static_import_as_favorite_import() {
 fn test_completion_invalid_javadoc() {
     let mut t = setup();
     t.ws.import_projects(&["maven/aspose"]);
-    let uri = t.ws.class_uri("aspose", "org.sample.TestJavadoc");
+    let uri = t.ws.class_uri("aspose-aspose", "org.sample.TestJavadoc");
     let source = t.ws.read(&uri);
     let unit = t.get_working_copy_uri(&uri, &source);
     let list = t.request_completions(&unit, "doc.");
@@ -2675,7 +2675,7 @@ fn lombok_completions(source: &str) -> Value {
     t.ws.oracle_java_options.push(format!("-javaagent:{home}/.m2/repository/org/projectlombok/lombok/1.18.32/lombok-1.18.32.jar"));
     t.caps = lombok_caps();
     t.ws.import_projects(&["maven/mavenlombok"]);
-    let uri = t.ws.class_uri("mavenlombok", "org.sample.Test");
+    let uri = t.ws.class_uri("org.sample-mavenlombok", "org.sample.Test");
     let original = t.ws.read(&uri);
     let mut unit = t.get_working_copy_uri(&uri, &original);
     t.change(&mut unit, source);
@@ -2783,4 +2783,182 @@ fn test_completion_collapse_extends() {
     assert!(!items(&list).is_empty());
     assert!(s(&items(&list)[0]["labelDetails"]["detail"]).starts_with("(...)"), "{list:#}");
     assert!(s(&items(&list)[0]["labelDetails"]["description"]).starts_with("2 overloads"), "{list:#}");
+}
+
+// ─── Added in 1.64 ───────────────────────────────────────────────────────────
+
+/// The new text of an item, wherever the client capabilities put it.
+fn proposed_text(item: &Value) -> &str {
+    [&item["textEdit"]["newText"], &item["textEditText"], &item["insertText"]]
+        .into_iter().find_map(Value::as_str).unwrap_or_else(|| panic!("no text: {item:#}"))
+}
+
+fn labelled<'a>(items: &'a [Value], label: &str) -> &'a Value {
+    items.iter().find(|i| s(&i["label"]).starts_with(label)).unwrap_or_else(|| panic!("{label} not found: {items:#?}"))
+}
+
+#[test]
+fn test_completion_annotation_trailing_space() {
+    let mut t = setup();
+    let unit = t.get_working_copy("src/java/Foo.java", "public class Foo {\n  boolean getThing(@Deprec\n}\n");
+    let list = t.request_completions(&unit, "@Deprec");
+    assert_eq!("Deprecated", proposed_text(labelled(&items(&list), "Deprecated")));
+}
+
+#[test]
+fn test_completion_annotation_with_arguments_no_space_before_parenthesis() {
+    let mut t = setup();
+    let unit = t.get_working_copy("src/java/Foo.java", "@Supp(\"unused\")\npublic class Foo {}\n");
+    let list = t.request_completions(&unit, "@Supp");
+    let items = items(&list);
+    let item = labelled(&items, "SuppressWarnings");
+    assert_eq!("SuppressWarnings", proposed_text(item));
+    // Applying the edit keeps the existing arguments.
+    let edit = &item["textEdit"];
+    let range = if edit["replace"].is_null() { &edit["range"] } else { &edit["replace"] };
+    assert_eq!(json!({ "start": { "line": 0, "character": 1 }, "end": { "line": 0, "character": 5 } }), *range);
+}
+
+#[test]
+fn test_completion_keyword_trailing_space() {
+    let mut t = setup();
+    let unit = t.get_working_copy("src/java/Foo.java", "public class Foo {\n\tpub\n}\n");
+    let list = t.request_completions(&unit, "pub");
+    let items = items(&list);
+    let item = items.iter().find(|i| i["label"] == "public" && i["kind"] == KIND_KEYWORD).expect("public keyword");
+    assert_eq!("public ", proposed_text(item));
+}
+
+/// `preferences.setPreferPackagePrivateVisibility(true)`.
+fn package_private_snippet(records: bool, index: Option<usize>, label: &str, expected: &str) {
+    let mut t = setup();
+    t.set_preference(&["java", "templates", "preferPackagePrivateVisibility"], json!(true));
+    let path = if records {
+        use_records(&mut t);
+        "src/main/java/org/sample/Test.java"
+    } else {
+        "src/org/sample/Test.java"
+    };
+    let unit = t.get_working_copy(path, "package org.sample;\n");
+    let list = t.request_completions(&unit, "package org.sample;\n");
+    let items = sorted(items(&list));
+    let item = match index {
+        Some(index) => &items[index],
+        None => items.iter().find(|i| i["label"] == label && i["kind"] == KIND_SNIPPET).expect("snippet"),
+    };
+    assert_eq!(label, s(&item["label"]), "{items:#?}");
+    assert_eq!(expected, s(&item["insertText"]));
+}
+
+#[test]
+fn test_snippet_class_with_package_package_private() {
+    package_private_snippet(false, Some(0), "class", "class Test {\n\n\t${0}\n}");
+}
+
+#[test]
+fn test_snippet_interface_with_package_package_private() {
+    package_private_snippet(false, Some(1), "interface", "interface Test {\n\n\t${0}\n}");
+}
+
+#[test]
+fn test_snippet_record_with_package_package_private() {
+    package_private_snippet(true, Some(2), "record", "record Test(${0}) {\n}");
+}
+
+#[test]
+fn test_snippet_enum_with_package_package_private() {
+    package_private_snippet(false, None, "enum", "enum Test {\n\n\t${0}\n}");
+}
+
+#[test]
+fn test_snippet_enum() {
+    let mut t = setup();
+    let unit = t.get_working_copy("src/org/sample/Test.java", "");
+    let list = t.request_completions(&unit, "");
+    let items = items(&list);
+    let item = items.iter().find(|i| i["label"] == "enum" && i["kind"] == KIND_SNIPPET).expect("enum snippet");
+    assert_eq!("package org.sample;\n\n/**\n * Test\n */\npublic enum Test {\n\n\t${0}\n}", dos2unix(s(&item["insertText"])));
+    assert_eq!(*item, t.resolve(item));
+}
+
+#[test]
+fn test_snippet_enum_with_package() {
+    let mut t = setup();
+    let unit = t.get_working_copy("src/org/sample/Test.java", "package org.sample;\n");
+    let list = t.request_completions(&unit, "package org.sample;\n");
+    let items = items(&list);
+    let item = items.iter().find(|i| i["label"] == "enum" && i["kind"] == KIND_SNIPPET).expect("enum snippet");
+    assert_eq!("/**\n * Test\n */\npublic enum Test {\n\n\t${0}\n}", s(&item["insertText"]));
+}
+
+fn annotation_value(file: &str, source: &str, behind: &str) -> Vec<Value> {
+    let mut t = setup();
+    use_project(&mut t, "java17");
+    let unit = t.get_working_copy(file, source);
+    items(&t.request_completions(&unit, behind))
+}
+
+fn has_boolean_keyword(items: &[Value]) -> bool {
+    items.iter().any(|i| (i["label"] == "true" || i["label"] == "false") && i["kind"] == KIND_KEYWORD)
+}
+
+const FOR_REMOVAL: &str = "package foo.bar;\n\n@Deprecated(forRemoval = )\npublic class Foo {\n}\n";
+
+#[test]
+fn test_completion_annotation_boolean_attribute_value() {
+    let items = annotation_value("src/foo/bar/Foo.java", FOR_REMOVAL, "forRemoval = ");
+    for label in ["true", "false"] {
+        assert!(items.iter().any(|i| i["label"] == label), "{label}: {items:#?}");
+    }
+    for label in ["equals", "hashCode", "toString"] {
+        assert!(!items.iter().any(|i| i["label"] == label), "{label}: {items:#?}");
+    }
+}
+
+#[test]
+fn test_completion_annotation_boolean_attribute_value_filters_methods_and_packages() {
+    let items = annotation_value("src/foo/bar/Foo.java", FOR_REMOVAL, "forRemoval = ");
+    assert!(!items.iter().any(|i| i["kind"] == 2), "{items:#?}");
+}
+
+#[test]
+fn test_completion_annotation_string_attribute_value_no_boolean_injection() {
+    let items = annotation_value(
+        "src/foo/bar/Foo.java",
+        "package foo.bar;\n\n@SuppressWarnings(value = )\npublic class Foo {\n}\n",
+        "value = ",
+    );
+    assert!(!has_boolean_keyword(&items), "{items:#?}");
+}
+
+#[test]
+fn test_completion_annotation_boolean_attribute_value_qualified_name_no_boolean_injection() {
+    let items = annotation_value(
+        "src/foo/bar/Test.java",
+        "package foo.bar;\n\n@Deprecated(forRemoval = Test.)\npublic class Test {\n    public static final boolean blah = false;\n}\n",
+        "forRemoval = Test.",
+    );
+    assert!(items.iter().any(|i| s(&i["label"]).starts_with("blah")), "{items:#?}");
+    assert!(!has_boolean_keyword(&items), "{items:#?}");
+}
+
+fn java25_labels(source: &str, behind: &str) -> Vec<String> {
+    let mut t = setup();
+    use_project(&mut t, "java25");
+    let unit = t.get_working_copy("src/main/java/org/sample/Test.java", source);
+    items(&t.request_completions(&unit, behind)).iter().map(|i| s(&i["label"]).to_owned()).collect()
+}
+
+#[test]
+fn test_snippet_io_statements() {
+    let labels = java25_labels("package org.sample;\npublic class Test {\n\tpublic void m() {\n\t\tio\n\t}\n}", "\t\tio");
+    for label in ["io_println", "io_print", "iop", "iopl"] {
+        assert!(labels.iter().any(|l| l == label), "{label}: {labels:?}");
+    }
+}
+
+#[test]
+fn test_snippet_instance_main() {
+    let labels = java25_labels("package org.sample;\npublic class Test {\n\tmain\n}", "\tmain");
+    assert!(labels.iter().any(|l| l == "void main()"), "{labels:?}");
 }

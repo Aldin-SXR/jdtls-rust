@@ -10,6 +10,7 @@ mod convert_var;
 pub(crate) mod method_ref;
 pub mod pattern_switch;
 mod nls;
+mod add_import;
 mod static_import;
 mod string_concat;
 pub mod switch_expression;
@@ -92,6 +93,9 @@ pub async fn refactor_proposals(env: &Env<'_>, req: &Request<'_>) -> Vec<Proposa
     if crate::features::preferences::extended_capability("moveRefactoringSupport") {
         super::move_proposals::move_refactoring_proposals(env, &req.context, req.params, &mut proposals).await;
     }
+    if advanced {
+        proposals.extend(add_import::rename_proposal(&req.context));
+    }
     if no_errors_at_location(req, covering) {
         let problems_at_location = !req.locations.is_empty();
         extract_variable_proposals(env, req, problems_at_location, &mut proposals).await;
@@ -108,6 +112,7 @@ pub async fn refactor_proposals(env: &Env<'_>, req: &Request<'_>) -> Vec<Proposa
         convert_var::convert_var_type_to_resolved_type(env, &req.context, &options, covering, &mut proposals).await;
         convert_var::convert_resolved_type_to_var_type(&req.context, &options, covering, &mut proposals);
         static_import::add_static_import_proposals(&req.context, &options, covering, &mut proposals);
+        add_import::add_import_proposal(&req.context, &options, covering, &mut proposals);
     }
     proposals.extend(super::local_corrections::assignment_refactors(env, req).await);
     if no_errors_at_location(req, covering) && advanced && crate::features::preferences::extended_capability("extractInterfaceSupport") {
@@ -130,7 +135,7 @@ pub async fn refactor_proposals(env: &Env<'_>, req: &Request<'_>) -> Vec<Proposa
             &mut proposals,
         )
         .await;
-        super::inline::inline_proposals(env, &req.context, covering, &mut proposals).await;
+        super::inline::inline_proposals(env, req.params, &req.context, covering, &mut proposals).await;
         crate::refactoring::make_static::make_static_proposal(env, &req.context, covering, &mut proposals).await;
     }
     proposals

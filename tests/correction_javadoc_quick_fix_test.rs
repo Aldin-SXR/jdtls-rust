@@ -968,3 +968,183 @@ fn test_invalid_qualification2() {
     let e1 = Expected::new("Qualify inner type name", &buf);
     t.assert_code_actions(&cu, &[e1]);
 }
+
+#[test]
+fn test_missing_return3() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "/**\n",
+        " */\n",
+        "public class E {\n",
+        "    /**\n",
+        "     * @throws Exception\n",
+        "     */\n",
+        "    public int foo() throws Exception {\n",
+        "        return 1;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add '@return' tag", concat!(
+        "package test1;\n",
+        "/**\n",
+        " */\n",
+        "public class E {\n",
+        "    /**\n",
+        "     * @return \n",
+        "     * @throws Exception\n",
+        "     */\n",
+        "    public int foo() throws Exception {\n",
+        "        return 1;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e2 = Expected::new("Add all missing tags", concat!(
+        "package test1;\n",
+        "/**\n",
+        " */\n",
+        "public class E {\n",
+        "    /**\n",
+        "     * @return \n",
+        "     * @throws Exception\n",
+        "     */\n",
+        "    public int foo() throws Exception {\n",
+        "        return 1;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1, e2]);
+}
+
+#[test]
+fn test_add_simple_type_comment() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "test1", "MyClass.java", concat!(
+        "package test1;\n",
+        "public class MyClass {\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add Javadoc comment", concat!(
+        "package test1;\n",
+        "/**\n",
+        " * MyClass\n",
+        " */\n",
+        "public class MyClass {\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1]);
+}
+
+#[test]
+fn test_add_type_comment_with_generics() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "public class E<A, B> {\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add Javadoc comment", concat!(
+        "package test1;\n",
+        "/**\n",
+        " * E\n",
+        " * @param <A>\n",
+        " * @param <B>\n",
+        " */\n",
+        "public class E<A, B> {\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1]);
+}
+
+#[test]
+fn test_add_record_comment_with_generics() {
+    let (mut t, root) = setup();
+    java17(&mut t, &root);
+    let cu = t.ws.create_cu(&root, "src", "test1", "Container.java", concat!(
+        "package test1;\n",
+        "public record Container<T>(T value, String label) {\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add Javadoc comment", concat!(
+        "package test1;\n",
+        "/**\n",
+        " * Container\n",
+        " * @param <T>\n",
+        " * @param value\n",
+        " * @param label\n",
+        " */\n",
+        "public record Container<T>(T value, String label) {\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1]);
+}
+
+#[test]
+fn test_add_javadoc_for_overridden_method() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", concat!(
+        "package test1;\n",
+        "/**\n",
+        " */\n",
+        "public class E {\n",
+        "    @Override\n",
+        "    public String toString() {\n",
+        "        return \"E []\";\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add Javadoc comment", concat!(
+        "package test1;\n",
+        "/**\n",
+        " */\n",
+        "public class E {\n",
+        "    /** (non-Javadoc)\n",
+        "     * @see java.lang.Object#toString()\n",
+        "     */\n",
+        "    @Override\n",
+        "    public String toString() {\n",
+        "        return \"E []\";\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1]);
+}
+
+#[test]
+fn test_add_javadoc_for_overridden_method_in_record() {
+    let (mut t, root) = setup();
+    java17(&mut t, &root);
+    let cu = t.ws.create_cu(&root, "src", "test1", "Person.java", concat!(
+        "package test1;\n",
+        "/**\n",
+        " */\n",
+        "public record Person(String name, int age) {\n",
+        "    @Override\n",
+        "    public String toString() {\n",
+        "        return name + \" (\" + age + \")\";\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add Javadoc comment", concat!(
+        "package test1;\n",
+        "/**\n",
+        " */\n",
+        "public record Person(String name, int age) {\n",
+        "    /** (non-Javadoc)\n",
+        "     * @see java.lang.Record#toString()\n",
+        "     */\n",
+        "    @Override\n",
+        "    public String toString() {\n",
+        "        return name + \" (\" + age + \")\";\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_actions(&cu, &[e1]);
+}
+
+/// `JavaModelUtil.setComplianceOptions(options, VERSION_17)`.
+fn java17(t: &mut QuickFixTest, root: &std::path::Path) {
+    for key in ["source", "compliance", "codegen.targetPlatform"] {
+        t.ws.set_project_option(root, &format!("org.eclipse.jdt.core.compiler.{key}"), "17");
+    }
+}

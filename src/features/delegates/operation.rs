@@ -167,17 +167,15 @@ fn stub(
             &names,
             &throws,
             profile,
-            profile.template(
-                "delegatecomment",
-                "/**\n * ${tags}\n * ${see_to_target}\n */",
-            ),
+            profile.comment_template("delegatecomment", options),
             owner
                 .qualified_name()
                 .trim_start_matches(owner.package_name().unwrap_or("")),
             "see_to_target",
         )?;
+        let text = text.trim_end_matches('\n');
         if !text.trim().is_empty() {
-            source.push_str(&text);
+            source.push_str(text);
             source.push('\n');
         }
     }

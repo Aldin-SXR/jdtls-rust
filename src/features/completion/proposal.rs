@@ -176,8 +176,22 @@ pub struct Context {
     /// The engine's completion node class (`CompletionOnKeyword2`, ...).
     pub completion_node: Option<String>,
     pub completion_node_parent: Option<String>,
+    /// Return type signature of the annotation attribute whose value is completed.
+    pub annotation_attribute_signature: Option<String>,
     pub enclosing_fields: Vec<EnclosingField>,
     pub enclosing_methods: Vec<String>,
+}
+
+impl Context {
+    /// The value of an annotation attribute is completed (`MemberValuePair`).
+    pub fn in_annotation_value(&self) -> bool {
+        self.completion_node_parent.as_deref() == Some("MemberValuePair")
+    }
+
+    /// `isCompletingSingleNameReference`.
+    pub fn completes_single_name(&self) -> bool {
+        self.completion_node.as_deref() == Some("CompletionOnSingleNameReference")
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

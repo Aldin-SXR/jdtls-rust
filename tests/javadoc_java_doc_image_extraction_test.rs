@@ -70,7 +70,7 @@ fn ensure_source_of_class_is_downloaded(ws: &mut Workspace, project: &str, class
 
 fn help_test_image_extraction_with_x_jar(test_folder_name: &str) {
     let (mut ws, root) = setup_mock_maven_project(test_folder_name);
-    ensure_source_of_class_is_downloaded(&mut ws, test_folder_name, "reactor.core.publisher.Mono");
+    ensure_source_of_class_is_downloaded(&mut ws, &format!("foo.bar-{test_folder_name}"), "reactor.core.publisher.Mono");
 
     let uri = Url::from_file_path(root.join("src/main/java/foo/JavaDocJarTest.java")).unwrap().to_string();
 

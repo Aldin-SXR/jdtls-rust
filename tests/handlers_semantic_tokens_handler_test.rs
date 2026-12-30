@@ -7,7 +7,11 @@ use serde_json::{json, Value};
 /// `SemanticTokensHandler.legend()` token types, in legend order.
 const TOKEN_TYPES: &[&str] = &[
     "namespace", "class", "interface", "enum", "enumMember", "type", "typeParameter", "method", "property", "variable",
-    "parameter", "modifier", "keyword", "annotation", "annotationMember", "record", "recordComponent",
+    "parameter", "modifier", "keyword", "decorator",
+    "comment",
+    "string",
+    "number",
+    "operator", "annotationMember", "record", "recordComponent",
 ];
 
 /// `SemanticTokensHandler.legend()` token modifiers, in legend order.
@@ -33,13 +37,13 @@ fn set_options(ws: &mut Workspace) {
     ] {
         options.insert(key.to_owned(), "17".to_owned());
     }
-    let root = ws.project_root("semantic-tokens");
+    let root = ws.project_root("org.example-semantic-tokens");
     ws.set_project_options(&root, &options);
 }
 
 /// `addTestLibraryToClasspath`: `foo.jar` with `foo-sources.jar` attached.
 fn add_test_library_to_classpath(ws: &mut Workspace) {
-    let root = ws.project_root("semantic-tokens");
+    let root = ws.project_root("org.example-semantic-tokens");
     std::fs::write(root.join(".classpath"), concat!(
         "<classpath>",
         "<classpathentry kind=\"src\" path=\"src/main/java\"/>",
@@ -52,12 +56,12 @@ fn add_test_library_to_classpath(ws: &mut Workspace) {
 }
 
 fn get_uri(ws: &Workspace, compilation_unit_name: &str) -> String {
-    let root = ws.project_root("semantic-tokens");
+    let root = ws.project_root("org.example-semantic-tokens");
     tower_lsp::lsp_types::Url::from_file_path(root.join("src/main/java/foo").join(compilation_unit_name)).unwrap().to_string()
 }
 
 fn module_info_uri(ws: &Workspace) -> String {
-    let root = ws.project_root("semantic-tokens");
+    let root = ws.project_root("org.example-semantic-tokens");
     tower_lsp::lsp_types::Url::from_file_path(root.join("src/main/java/module-info.java")).unwrap().to_string()
 }
 
@@ -165,7 +169,7 @@ impl TokenAssertionHelper {
 fn test_semantic_tokens_source_attachment() {
     let mut ws = setup();
     add_test_library_to_classpath(&mut ws);
-    let uri = ws.class_file_uri("semantic-tokens", "foo.bar");
+    let uri = ws.class_file_uri("org.example-semantic-tokens", "foo.bar");
     TokenAssertionHelper::begin_assertion(&mut ws, &uri, &[])
         .assert_next_token("foo", "namespace", &[])
         .assert_next_token("public", "modifier", &[])
@@ -243,7 +247,7 @@ fn test_semantic_tokens_constructors() {
         .assert_next_token("Constructors", "class", &["public"])
         .assert_next_token("InnerClass", "class", &["protected"])
         .assert_next_token("i2", "variable", &["declaration"])
-        .assert_next_token("SomeAnnotation", "annotation", &["public"])
+        .assert_next_token("SomeAnnotation", "decorator", &["public"])
         .assert_next_token("Constructors", "class", &["public"])
         .assert_next_token("InnerClass", "class", &["protected", "constructor"])
         .assert_next_token("Constructors", "class", &["public"])
@@ -360,7 +364,7 @@ fn test_semantic_tokens_variables() {
 fn test_semantic_tokens_types() {
     let mut ws = setup();
     let uri = get_uri(&ws, "Types.java");
-    TokenAssertionHelper::begin_assertion(&mut ws, &uri, &["class", "interface", "enum", "annotation", "record", "typeParameter", "keyword", "modifier"])
+    TokenAssertionHelper::begin_assertion(&mut ws, &uri, &["class", "interface", "enum", "decorator", "record", "typeParameter", "keyword", "modifier"])
         .assert_next_token("public", "modifier", &[])
         .assert_next_token("class", "modifier", &[])
         .assert_next_token("Types", "class", &["public", "declaration"])
@@ -377,7 +381,7 @@ fn test_semantic_tokens_types() {
         .assert_next_token("SomeClass", "class", &["public", "generic", "typeArgument"])
         .assert_next_token("String", "class", &["public", "readonly", "typeArgument"])
         .assert_next_token("Integer", "class", &["public", "readonly", "typeArgument"])
-        .assert_next_token("SomeAnnotation", "annotation", &["static"])
+        .assert_next_token("SomeAnnotation", "decorator", &["static"])
         .assert_next_token("Types", "class", &["public"])
         .assert_next_token("class", "keyword", &[])
         .assert_next_token("public", "modifier", &[])
@@ -390,7 +394,7 @@ fn test_semantic_tokens_types() {
         .assert_next_token("interface", "modifier", &[])
         .assert_next_token("SomeInterface", "interface", &["static", "declaration"])
         .assert_next_token("SomeEnum", "enum", &["static", "readonly", "declaration"])
-        .assert_next_token("SomeAnnotation", "annotation", &["static", "declaration"])
+        .assert_next_token("SomeAnnotation", "decorator", &["static", "declaration"])
         .assert_next_token("Class", "class", &["public", "readonly", "generic"])
         .assert_next_token("record", "modifier", &[])
         .assert_next_token("SomeRecord", "record", &["static", "readonly", "declaration"])
@@ -435,10 +439,10 @@ fn test_semantic_tokens_packages() {
 fn test_semantic_tokens_annotations() {
     let mut ws = setup();
     let uri = get_uri(&ws, "Annotations.java");
-    TokenAssertionHelper::begin_assertion(&mut ws, &uri, &["annotation", "annotationMember"])
-        .assert_next_token("SomeAnnotation", "annotation", &["public"])
-        .assert_next_token("SuppressWarnings", "annotation", &["public"])
-        .assert_next_token("SuppressWarnings", "annotation", &["public"])
+    TokenAssertionHelper::begin_assertion(&mut ws, &uri, &["decorator", "annotationMember"])
+        .assert_next_token("SomeAnnotation", "decorator", &["public"])
+        .assert_next_token("SuppressWarnings", "decorator", &["public"])
+        .assert_next_token("SuppressWarnings", "decorator", &["public"])
         .assert_next_token("value", "annotationMember", &["public", "abstract"])
         .end_assertion();
 }
@@ -537,5 +541,43 @@ fn test_semantic_tokens_class_literals() {
     TokenAssertionHelper::begin_assertion(&mut ws, &uri, &["keyword"])
         .assert_next_token("class", "keyword", &[])
         .assert_next_token("class", "keyword", &[])
+        .end_assertion();
+}
+
+#[test]
+fn test_semantic_tokens_generic_class_with_bounded_type_parameter_and_supertype() {
+    let mut ws = setup();
+    let uri = get_uri(&ws, "GenericClassWithBoundedTypeParameterAndSupertype.java");
+    TokenAssertionHelper::begin_assertion(&mut ws, &uri, &[])
+        .assert_next_token("foo", "namespace", &[])
+        .assert_next_token("java", "namespace", &["importDeclaration"])
+        .assert_next_token("util", "namespace", &["importDeclaration"])
+        .assert_next_token("ArrayList", "class", &["public", "generic", "importDeclaration"])
+        .assert_next_token("public", "modifier", &[])
+        .assert_next_token("class", "modifier", &[])
+        .assert_next_token("GenericClassWithBoundedTypeParameterAndSupertype", "class", &["public", "generic", "declaration"])
+        .assert_next_token("T", "typeParameter", &["declaration"])
+        .assert_next_token("Number", "class", &["abstract", "public"])
+        .assert_next_token("extends", "modifier", &[])
+        .assert_next_token("ArrayList", "class", &["public", "generic"])
+        .assert_next_token("T", "typeParameter", &["typeArgument"])
+        .end_assertion();
+}
+
+#[test]
+fn test_semantic_tokens_text_block_with_language_comment() {
+    let mut ws = setup();
+    let uri = get_uri(&ws, "TextBlocks.java");
+    TokenAssertionHelper::begin_assertion(&mut ws, &uri, &["keyword", "modifier", "number", "class", "string", "comment"])
+        .assert_next_token("public", "modifier", &[])
+        .assert_next_token("class", "modifier", &[])
+        .assert_next_token("TextBlocks", "class", &["public", "declaration"])
+        .assert_next_token("String", "class", &["public", "readonly"])
+        .assert_next_token("public", "modifier", &[])
+        .assert_next_token("class", "modifier", &[])
+        .assert_next_token("Hello", "class", &[])
+        .assert_next_token("int", "keyword", &[])
+        .assert_next_token("42", "number", &[])
+        .assert_next_token("String", "class", &["public", "readonly"])
         .end_assertion();
 }

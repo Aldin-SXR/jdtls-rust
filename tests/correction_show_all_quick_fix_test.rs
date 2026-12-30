@@ -72,9 +72,9 @@ fn test_show_at() {
     set_show_at(&mut t, "line");
     let diagnostics = get_diagnostics(&mut t, &cu, 4);
     code_actions_list = code_actions(&mut t, &cu, range(3, 9, 3, 9), &diagnostics);
-    assert_eq!(2, code_actions_list.len(), "{:?}", code_actions_list.iter().map(get_title).collect::<Vec<_>>());
+    assert_eq!(3, code_actions_list.len(), "{:?}", code_actions_list.iter().map(get_title).collect::<Vec<_>>());
     code_actions_list = code_actions(&mut t, &cu, range(3, 4, 3, 40), &diagnostics);
-    assert_eq!(2, code_actions_list.len(), "{:?}", code_actions_list.iter().map(get_title).collect::<Vec<_>>());
+    assert_eq!(3, code_actions_list.len(), "{:?}", code_actions_list.iter().map(get_title).collect::<Vec<_>>());
     let diagnostics = get_diagnostics(&mut t, &cu, 6);
     code_actions_list = code_actions(&mut t, &cu, range(5, 1, 5, 1), &diagnostics);
     assert_eq!(1, code_actions_list.len(), "{:?}", code_actions_list.iter().map(get_title).collect::<Vec<_>>());

@@ -47,7 +47,7 @@ fn strings(v: &Value) -> Vec<String> {
 
 fn salut(ws: &mut Workspace, name: &str) -> PathBuf {
     ws.import_projects(&[&format!("maven/{name}")]);
-    ws.project_root(name)
+    ws.dir.join("maven").join(name)
 }
 
 #[test]
@@ -243,12 +243,12 @@ fn java_project_name(ws: &mut Workspace, uri: &str) -> String {
 fn test_get_multi_module_maven_project_from_uri() {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/multimodule3"]);
-    let project = ws.project_root("this_is_a_very_long_module_name");
+    let project = ws.project_root("org.eclipse-this_is_a_very_long_module_name");
     let java_source = location_uri(&project.join("src/main/org/eclipse/App.java"));
-    assert_eq!("this_is_a_very_long_module_name", java_project_name(&mut ws, &java_source));
+    assert_eq!("org.eclipse-this_is_a_very_long_module_name", java_project_name(&mut ws, &java_source));
 
     let project_uri = location_uri(&project);
-    assert_eq!("this_is_a_very_long_module_name", java_project_name(&mut ws, &project_uri));
+    assert_eq!("org.eclipse-this_is_a_very_long_module_name", java_project_name(&mut ws, &project_uri));
 }
 
 #[test]
@@ -396,7 +396,7 @@ fn test_resolve_class_symbol() {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/salut-java11"]);
 
-    let requested_symbol = build_class_symbol(&mut ws, "salut-java11", "org.apache.commons.lang3.StringUtils");
+    let requested_symbol = build_class_symbol(&mut ws, "foo.bar-salut-java11", "org.apache.commons.lang3.StringUtils");
     let resolved_symbol = resolve_workspace_symbol(&mut ws, &requested_symbol);
     assert_eq!(range(124, 13, 124, 24), resolved_symbol["location"]["range"], "{resolved_symbol}");
 }
@@ -406,7 +406,7 @@ fn test_resolve_nested_class_symbol() {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/salut-java11"]);
 
-    let mut requested_symbol = build_class_symbol(&mut ws, "salut-java11", "org.sample.Bar");
+    let mut requested_symbol = build_class_symbol(&mut ws, "foo.bar-salut-java11", "org.sample.Bar");
     requested_symbol["name"] = json!("MyClass");
     let resolved_symbol = resolve_workspace_symbol(&mut ws, &requested_symbol);
     assert_eq!(resolved_symbol["location"]["range"], range(17, 21, 17, 28), "{resolved_symbol}");
@@ -481,4 +481,15 @@ fn test_update_project_options() {
     let options = get_project_settings(&mut ws, &uri_string, &[KEY]);
     // `JavaCore.GENERATE`.
     assert_eq!("generate", options[KEY]);
+}
+
+#[test]
+fn test_get_classpaths_from_map_argument() {
+    let mut ws = Workspace::new();
+    let project = salut(&mut ws, "classpathtest");
+    let uri = location_uri(&project.join("src/main/java/main/App.java"));
+    // The options arrive as an object rather than as serialized JSON.
+    let result = ws.request("workspace/executeCommand", json!({ "command": "java.project.getClasspaths", "arguments": [uri, { "scope": "runtime" }] }));
+    assert_classpaths(&result, 1, 0);
+    assert!(!result["classpaths"][0].as_str().unwrap().contains("junit"));
 }

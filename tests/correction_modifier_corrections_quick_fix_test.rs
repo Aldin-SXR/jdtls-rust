@@ -394,3 +394,603 @@ fn test_create_method_in_super_type() {
     t.assert_code_actions(&cu, &[e1]);
 }
 
+
+#[test]
+fn test_add_safe_varargs1() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    public static <T> List<T> asList(T ... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @SafeVarargs\n",
+        "    public static <T> List<T> asList(T ... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_add_safe_varargs2() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    public final <T> List<T> asList(T ... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @SafeVarargs\n",
+        "    public final <T> List<T> asList(T ... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_add_safe_varargs3() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @Deprecated\n",
+        "    public static <T> List<T> asList(T ... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @SafeVarargs\n",
+        "    @Deprecated\n",
+        "    public static <T> List<T> asList(T ... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_add_safe_varargs4() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "public class E {\n",
+        "    public <T> E(T ... a) {\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add @SafeVarargs", concat!(
+        "package p;\n",
+        "public class E {\n",
+        "    @SafeVarargs\n",
+        "    public <T> E(T ... a) {\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_add_safe_varargs5() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    public <T> List<T> asList(T ... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_not_exists(&cu, "Add @SafeVarargs");
+}
+
+#[test]
+fn test_add_safe_varargs_to_declaration1() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    void foo() {\n",
+        "        Y.asList(Y.asList(\"Hello\", \" World\"));\n",
+        "    }\n",
+        "}\n",
+        "class Y {\n",
+        "    public static <T> List<T> asList(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    void foo() {\n",
+        "        Y.asList(Y.asList(\"Hello\", \" World\"));\n",
+        "    }\n",
+        "}\n",
+        "class Y {\n",
+        "    @SafeVarargs\n",
+        "    public static <T> List<T> asList(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_add_safe_varargs_to_declaration2() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @SuppressWarnings(\"deprecation\")\n",
+        "    void foo() {\n",
+        "        Y.asList(Y.asList(\"Hello\", \" World\"));\n",
+        "    }\n",
+        "}\n",
+        "class Y {\n",
+        "    @Deprecated\n",
+        "    public static <T> List<T> asList(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @SuppressWarnings(\"deprecation\")\n",
+        "    void foo() {\n",
+        "        Y.asList(Y.asList(\"Hello\", \" World\"));\n",
+        "    }\n",
+        "}\n",
+        "class Y {\n",
+        "    @SafeVarargs\n",
+        "    @Deprecated\n",
+        "    public static <T> List<T> asList(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_add_safe_varargs_to_declaration3() {
+    let (mut t, root) = setup();
+    let _ = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "public class E {\n",
+        "    void foo() {\n",
+        "        Y.asList(Y.asList(\"Hello\", \" World\"));\n",
+        "    }\n",
+        "}\n",
+    ));
+    let cu2 = t.ws.create_cu(&root, "src", "p", "Y.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "class Y {\n",
+        "    public static <T> List<T> asList(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "class Y {\n",
+        "    @SafeVarargs\n",
+        "    public static <T> List<T> asList(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu2, &e1);
+}
+
+#[test]
+fn test_add_safe_varargs_to_declaration4() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    void foo() {\n",
+        "        new Y(Y.asList(\"Hello\", \" World\"));\n",
+        "    }\n",
+        "}\n",
+        "class Y {\n",
+        "    @SafeVarargs\n",
+        "    public static <T> List<T> asList(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "    public <T> Y(T ... a) {\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    void foo() {\n",
+        "        new Y(Y.asList(\"Hello\", \" World\"));\n",
+        "    }\n",
+        "}\n",
+        "class Y {\n",
+        "    @SafeVarargs\n",
+        "    public static <T> List<T> asList(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "    @SafeVarargs\n",
+        "    public <T> Y(T ... a) {\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_remove_safe_varargs1() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @SafeVarargs\n",
+        "    public static <T> List<T> asList() {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Remove @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    public static <T> List<T> asList() {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_remove_safe_varargs2() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @SafeVarargs\n",
+        "    public <T> List<T> asList2(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Remove @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    public <T> List<T> asList2(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_remove_safe_varargs3() {
+    let (mut t, root) = setup();
+    let cu = t.ws.create_cu(&root, "src", "p", "E.java", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @SafeVarargs\n",
+        "    @Deprecated\n",
+        "    public <T> List<T> asList2(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Remove @SafeVarargs", concat!(
+        "package p;\n",
+        "import java.util.List;\n",
+        "public class E {\n",
+        "    @Deprecated\n",
+        "    public <T> List<T> asList2(T... a) {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_method_override_deprecated1() {
+    let (mut t, root) = setup_compliance("9");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.deprecationWhenOverridingDeprecatedMethod", "enabled");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.deprecation", "warning");
+    let cu = t.ws.create_cu(&root, "src", "pack", "E.java", concat!(
+        "package pack;\n",
+        "public class E {\n",
+        "    @Deprecated(since=\"3\")\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}    \n",
+        "\n",
+        "class F extends E {\n",
+        "    /**\n",
+        "     */\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}\n",
+        "\n",
+    ));
+    let e0 = Expected::new("Mark method as deprecated", concat!(
+        "package pack;\n",
+        "public class E {\n",
+        "    @Deprecated(since=\"3\")\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}    \n",
+        "\n",
+        "class F extends E {\n",
+        "    /**\n",
+        "     * @deprecated\n",
+        "     */\n",
+        "    @Deprecated\n",
+        "\tpublic void foo() {\n",
+        "    }\n",
+        "}\n",
+        "\n",
+    ));
+    let e1 = Expected::new("Add @SuppressWarnings 'deprecation' to 'foo()'", concat!(
+        "package pack;\n",
+        "public class E {\n",
+        "    @Deprecated(since=\"3\")\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}    \n",
+        "\n",
+        "class F extends E {\n",
+        "    /**\n",
+        "     */\n",
+        "    @SuppressWarnings(\"deprecation\")\n",
+        "\tpublic void foo() {\n",
+        "    }\n",
+        "}\n",
+        "\n",
+    ));
+    t.assert_code_actions(&cu, &[e0, e1]);
+}
+
+#[test]
+fn test_method_override_deprecated2() {
+    let (mut t, root) = setup_compliance("9");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.deprecationWhenOverridingDeprecatedMethod", "enabled");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.deprecation", "warning");
+    let cu = t.ws.create_cu(&root, "src", "pack", "E.java", concat!(
+        "package pack;\n",
+        "public class E {\n",
+        "    @Deprecated(forRemoval=true)\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}    \n",
+        "\n",
+        "class F extends E {\n",
+        "    /**\n",
+        "     */\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}\n",
+        "\n",
+    ));
+    let e0 = Expected::new("Mark method as deprecated", concat!(
+        "package pack;\n",
+        "public class E {\n",
+        "    @Deprecated(forRemoval=true)\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}    \n",
+        "\n",
+        "class F extends E {\n",
+        "    /**\n",
+        "     * @deprecated\n",
+        "     */\n",
+        "    @Deprecated\n",
+        "\tpublic void foo() {\n",
+        "    }\n",
+        "}\n",
+        "\n",
+    ));
+    let e1 = Expected::new("Add @SuppressWarnings 'removal' to 'foo()'", concat!(
+        "package pack;\n",
+        "public class E {\n",
+        "    @Deprecated(forRemoval=true)\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}    \n",
+        "\n",
+        "class F extends E {\n",
+        "    /**\n",
+        "     */\n",
+        "    @SuppressWarnings(\"removal\")\n",
+        "\tpublic void foo() {\n",
+        "    }\n",
+        "}\n",
+        "\n",
+    ));
+    t.assert_code_actions(&cu, &[e0, e1]);
+}
+
+#[test]
+fn test_method_override_deprecated3() {
+    let (mut t, root) = setup_compliance("9");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.deprecationWhenOverridingDeprecatedMethod", "enabled");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.deprecation", "warning");
+    let cu = t.ws.create_cu(&root, "src", "pack", "E.java", concat!(
+        "package pack;\n",
+        "public class E {\n",
+        "    @Deprecated(since=\"4.2\",forRemoval=true)\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}    \n",
+        "\n",
+        "class F extends E {\n",
+        "    /**\n",
+        "     */\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}\n",
+        "\n",
+    ));
+    let e0 = Expected::new("Mark method as deprecated", concat!(
+        "package pack;\n",
+        "public class E {\n",
+        "    @Deprecated(since=\"4.2\",forRemoval=true)\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}    \n",
+        "\n",
+        "class F extends E {\n",
+        "    /**\n",
+        "     * @deprecated\n",
+        "     */\n",
+        "    @Deprecated\n",
+        "\tpublic void foo() {\n",
+        "    }\n",
+        "}\n",
+        "\n",
+    ));
+    let e1 = Expected::new("Add @SuppressWarnings 'removal' to 'foo()'", concat!(
+        "package pack;\n",
+        "public class E {\n",
+        "    @Deprecated(since=\"4.2\",forRemoval=true)\n",
+        "    public void foo() {\n",
+        "    }\n",
+        "}    \n",
+        "\n",
+        "class F extends E {\n",
+        "    /**\n",
+        "     */\n",
+        "    @SuppressWarnings(\"removal\")\n",
+        "\tpublic void foo() {\n",
+        "    }\n",
+        "}\n",
+        "\n",
+    ));
+    t.assert_code_actions(&cu, &[e0, e1]);
+}
+
+#[test]
+fn test_missing_method_deprecation_annotation() {
+    let (mut t, root) = setup_compliance("9");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingOverrideAnnotation", "error");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingDeprecatedAnnotation", "error");
+    let cu = t.ws.create_cu(&root, "src", "test1", "C.java", concat!(
+        "package test1;\n",
+        "public final class C {\n",
+        "    /**\n",
+        "     * @deprecated\n",
+        "     */\n",
+        "    @Override\n",
+        "    public String toString() {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add missing @Deprecated annotation", concat!(
+        "package test1;\n",
+        "public final class C {\n",
+        "    /**\n",
+        "     * @deprecated\n",
+        "     */\n",
+        "    @Deprecated\n",
+        "\t@Override\n",
+        "    public String toString() {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_missing_field_deprecation_annotation() {
+    let (mut t, root) = setup_compliance("9");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingOverrideAnnotation", "error");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingDeprecatedAnnotation", "error");
+    let cu = t.ws.create_cu(&root, "src", "test1", "C.java", concat!(
+        "package test1;\n",
+        "public final class C {\n",
+        "    /**\n",
+        "     * @deprecated\n",
+        "     */\n",
+        "    public String name;\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add missing @Deprecated annotation", concat!(
+        "package test1;\n",
+        "public final class C {\n",
+        "    /**\n",
+        "     * @deprecated\n",
+        "     */\n",
+        "    @Deprecated\n",
+        "\tpublic String name;\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}
+
+#[test]
+fn test_missing_override_annotation() {
+    let (mut t, root) = setup_compliance("9");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingOverrideAnnotation", "error");
+    t.ws.set_project_option(&root, "org.eclipse.jdt.core.compiler.problem.missingDeprecatedAnnotation", "error");
+    let cu = t.ws.create_cu(&root, "src", "test1", "C.java", concat!(
+        "package test1;\n",
+        "public final class C {\n",
+        "    public String toString() {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    let e1 = Expected::new("Add missing @Override annotation", concat!(
+        "package test1;\n",
+        "public final class C {\n",
+        "    @Override\n",
+        "\tpublic String toString() {\n",
+        "        return null;\n",
+        "    }\n",
+        "}\n",
+    ));
+    t.assert_code_action_exists_expected(&cu, &e1);
+}

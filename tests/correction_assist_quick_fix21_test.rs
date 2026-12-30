@@ -1,4 +1,4 @@
-//! Port of `org.eclipse.jdt.ls.core.internal.correction.AssistQuickFixTest21`.
+//! Port of `org.eclipse.jdt.ls.core.internal.correction.AssistQuickFix21Test`.
 
 mod common;
 

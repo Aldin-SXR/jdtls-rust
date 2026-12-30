@@ -95,6 +95,18 @@ pub fn code_template(id: &str) -> Option<String> {
     MANAGER.read().unwrap_or_else(|e| e.into_inner()).code_template_store().find_template_by_id(id).map(|t| t.pattern.clone())
 }
 
+/// The lines of the `java.templates.fileHeader` / `java.templates.typeComment`
+/// template the manager installed (an unset type comment is the default one).
+pub fn comment_template_lines(key: &str) -> Vec<String> {
+    let id = if key == model::JAVA_TEMPLATES_TYPECOMMENT { manager::CODETEMPLATE_TYPECOMMENT } else { manager::CODETEMPLATE_FILECOMMENT };
+    code_template(id).map(|pattern| pattern.split('\n').map(str::to_owned).collect()).unwrap_or_default()
+}
+
+/// `Preferences.isPreferPackagePrivateVisibility`.
+pub fn prefer_package_private_visibility() -> bool {
+    get("java.templates.preferPackagePrivateVisibility").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 fn cleanup_actions_from(settings: &Value) -> Vec<String> {
     let strings = |key| lookup(settings, &["java", "cleanup", key])
         .and_then(|v| v.as_array().cloned()).unwrap_or_default()
@@ -191,14 +203,49 @@ pub fn code_lens_enabled() -> bool {
     references_code_lens_enabled() || implementations_code_lens() != "none"
 }
 
+/// `Preferences.isReferencesCodeLensIncludeFields` (default `false`).
+pub fn references_code_lens_include_fields() -> bool {
+    get_bool("java.referencesCodeLens.includeFields").unwrap_or(false)
+}
+
 /// `Preferences.isIncludeSourceMethodDeclarations` (default `false`).
 pub fn include_source_method_declarations() -> bool {
     get_bool("java.symbols.includeSourceMethodDeclarations").unwrap_or(false)
 }
 
+/// `Preferences.SearchScope`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchScope {
+    All,
+    Main,
+    /// Main and test sources, without application and system libraries.
+    ProjectOnly,
+}
+
+impl SearchScope {
+    /// `SearchScope.fromString(value, SearchScope.all)`.
+    pub fn from_string(value: Option<&str>) -> Self {
+        match value {
+            Some(v) if v.eq_ignore_ascii_case("main") => Self::Main,
+            Some(v) if v.eq_ignore_ascii_case("projectOnly") => Self::ProjectOnly,
+            _ => Self::All,
+        }
+    }
+}
+
+/// `Preferences.getSearchScope()`.
+pub fn search_scope() -> SearchScope {
+    SearchScope::from_string(get_string("java.search.scope").as_deref())
+}
+
 /// `Preferences.getSearchScope() == SearchScope.main`: exclude test code.
 pub fn search_scope_main() -> bool {
-    get_string("java.search.scope").as_deref() == Some("main")
+    search_scope() == SearchScope::Main
+}
+
+/// `Preferences.getSearchScope() == SearchScope.projectOnly`: exclude libraries.
+pub fn search_scope_project_only() -> bool {
+    search_scope() == SearchScope::ProjectOnly
 }
 
 /// `PreferenceManager.isClientSupportsClassFileContent`.
@@ -319,4 +366,14 @@ pub fn extended_capability(name: &str) -> bool {
     EXTENDED.read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|v| v.get(name)).is_some_and(|v| {
         v.as_bool().unwrap_or_else(|| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("true")))
     })
+}
+
+/// Every code template of the workspace, by id.
+pub fn code_templates() -> std::collections::BTreeMap<String, String> {
+    MANAGER.read().unwrap_or_else(|e| e.into_inner()).code_template_store().patterns()
+}
+
+/// `Preferences.isCodeGenerationTemplateGenerateMarkdownComments`.
+pub fn generate_comments_in_markdown() -> bool {
+    get_bool("java.codeGeneration.generateCommentsInMarkdown").unwrap_or(false)
 }

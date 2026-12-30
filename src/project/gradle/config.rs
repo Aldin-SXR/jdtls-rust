@@ -12,7 +12,7 @@ pub const GRADLE_USER_HOME: &str = "GRADLE_USER_HOME";
 pub const GRADLE_WRAPPER_PROPERTIES_DESCRIPTOR: &str = "gradle/wrapper/gradle-wrapper.properties";
 
 /// `GradleVersion.current()` of the Gradle Tooling API jdt.ls ships.
-pub const DEFAULT_GRADLE_VERSION: &str = "8.9";
+pub const DEFAULT_GRADLE_VERSION: &str = "9.7.1";
 
 /// A Buildship `GradleDistribution`.
 #[derive(Debug, Clone, PartialEq, Eq)]

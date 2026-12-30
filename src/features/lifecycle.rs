@@ -195,8 +195,6 @@ struct State {
 
 /// `IProblem.PreviewFeaturesNotAllowed`.
 const PREVIEW_FEATURES_NOT_ALLOWED: i32 = 2098258;
-/// `EventType.PreviewFeaturesNotAllowed`.
-const PREVIEW_FEATURES_NOT_ALLOWED_EVENT: u32 = 600;
 /// `IProblem.DuplicateTypes`.
 const DUPLICATE_TYPES: i32 = 16777539;
 /// `IProblem.PublicClassMustMatchFileName`.
@@ -244,14 +242,6 @@ fn public_type_in_other_file(d: &BridgeDiagnostic, text: &str) -> Option<BridgeD
         arguments: Some(vec![name]),
         ..d.clone()
     })
-}
-
-/// jdt.ls `language/eventNotification`.
-enum EventNotification {}
-
-impl tower_lsp::lsp_types::notification::Notification for EventNotification {
-    type Params = serde_json::Value;
-    const METHOD: &'static str = "language/eventNotification";
 }
 
 /// A build monitor can be cancelled independently of the LSP request that owns it.
@@ -417,6 +407,12 @@ impl Lifecycle {
     /// and publish the problems (`DiagnosticsHandler.endReporting`).
     pub async fn publish_unit(&self, uri: &Url) {
         if let Some(diags) = self.reconcile(uri).await {
+            if crate::features::jshell::is_synthetic(uri) {
+                if let Some((script, diags)) = crate::features::jshell::original_diagnostics(uri, diags) {
+                    self.client.publish_diagnostics(script, diags, None).await;
+                }
+                return;
+            }
             if !matches_diagnostic_filter(uri) {
                 self.client
                     .publish_diagnostics(uri.clone(), diags, None)
@@ -479,7 +475,7 @@ impl Lifecycle {
         let non_project_file = !matches!(kind, UnitKind::OnClasspath { .. });
         let is_default = kind == UnitKind::Default;
         // `SyntaxDocumentLifeCycleHandler.isSyntaxMode`: always in the syntax server.
-        let syntax_mode = crate::features::syntax_server::enabled() || (non_project_file && self.is_only_syntax_reported(uri));
+        let syntax_mode = crate::features::syntax_server::enabled() || (non_project_file && !crate::features::jshell::is_synthetic(uri) && self.is_only_syntax_reported(uri));
         let mut problems: Vec<BridgeDiagnostic> = Vec::new();
         if non_project_file {
             // `DiagnosticsHandler.createNonProjectProblem`.
@@ -607,6 +603,7 @@ impl Lifecycle {
             classify(&self.workspace(), uri),
             UnitKind::OnClasspath { .. }
         ) && !self.store.is_workspace_file(uri)
+            && !crate::features::jshell::is_synthetic(uri)
         {
             self.store.add_workspace_file(uri.clone());
         }
@@ -657,7 +654,9 @@ impl Lifecycle {
         self.store.close(uri);
         if crate::features::syntax_server::enabled() || !matches!(kind, UnitKind::OnClasspath { .. }) || !exists {
             // Syntax-mode units and deleted files: clear their problems.
-            if !matches_diagnostic_filter(uri) {
+            if let Some((script, none)) = crate::features::jshell::original_diagnostics(uri, Vec::new()) {
+                self.client.publish_diagnostics(script, none, None).await;
+            } else if !crate::features::jshell::is_synthetic(uri) && !matches_diagnostic_filter(uri) {
                 self.client
                     .publish_diagnostics(uri.clone(), Vec::new(), None)
                     .await;
@@ -807,7 +806,7 @@ impl Lifecycle {
         let mut built: HashMap<Url, Vec<Diagnostic>> = HashMap::new();
         let mut built_files: HashSet<Url> = HashSet::new();
         let mut resource_markers: HashMap<Url, Vec<(String, HashMap<String, Value>)>> = HashMap::new();
-        let mut preview_errors: Vec<serde_json::Value> = Vec::new();
+        let mut preview_errors: Vec<String> = Vec::new();
         let mut marker_workspace = ws.clone();
         marker_workspace
             .projects
@@ -915,6 +914,7 @@ impl Lifecycle {
                             }
                         }
                         // `WorkspaceDiagnosticsHandler.checkPreviewFeatureValidity`.
+                        let mut project_reported = false;
                         for d in items.iter().filter(|d| d.problem_id == Some(PREVIEW_FEATURES_NOT_ALLOWED)) {
                             let project_uri = Url::parse(&crate::project::java_file_uri(&project.root, true))
                                 .expect("project file URI");
@@ -931,12 +931,10 @@ impl Lifecycle {
                             if !diagnostics.contains(&diagnostic) {
                                 diagnostics.push(diagnostic);
                             }
-                            let entry = serde_json::json!({
-                                "uri": crate::project::java_file_uri(&project.root, true),
-                                "message": d.message,
-                            });
-                            if !preview_errors.contains(&entry) {
-                                preview_errors.push(entry);
+                            // One marker per project, one message per marker.
+                            if !project_reported {
+                                project_reported = true;
+                                preview_errors.push(d.message.clone());
                             }
                         }
                         // WorkspaceDiagnosticsHandler: the build's problem and
@@ -968,12 +966,9 @@ impl Lifecycle {
         }
         if !preview_errors.is_empty() {
             // Preview features enabled on a release that does not support them.
-            self.client
-                .send_notification::<EventNotification>(serde_json::json!({
-                    "eventType": PREVIEW_FEATURES_NOT_ALLOWED_EVENT,
-                    "data": preview_errors,
-                }))
-                .await;
+            for message in preview_errors {
+                self.client.show_message(tower_lsp::lsp_types::MessageType::ERROR, message).await;
+            }
         }
         for uri in &built_files {
             if let Some(resource) = ws.find_file(uri).filter(|resource| resource.location.is_file()) {
@@ -1339,8 +1334,8 @@ mod moving_average_test {
 }
 
 #[cfg(test)]
-mod jdt_utils_test_parametrized {
-    //! Port of `org.eclipse.jdt.ls.core.internal.JDTUtilsTestParametrized`:
+mod jdt_utils_parametrized_test {
+    //! Port of `org.eclipse.jdt.ls.core.internal.JDTUtilsParametrizedTest`:
     //! `JDTUtils.isExcludedFile(patterns, uri)` is the glob matching of
     //! `matches_diagnostic_filter`, with the patterns taken from the
     //! `java.diagnostic.filter` preference.
@@ -1570,7 +1565,7 @@ mod workspace_diagnostics_handler_test {
         assert_eq!(0, fixture.lifecycle.build(None).await);
         fixture.flush().await;
         let workspace = fixture.lifecycle.workspace();
-        let project = workspace.project("salut").unwrap();
+        let project = workspace.project("foo.bar-salut").unwrap();
         let resource = workspace.find_folder(&Url::from_directory_path(&project.root).unwrap()).unwrap();
         let warnings = workspace.markers.find(&resource, usize::MAX);
         assert!(warnings.iter().any(|marker| marker.attributes.get("message") == Some(&json!(crate::project::maven::CONFIGURATION_UPDATE_REQUIRED))));
@@ -1622,7 +1617,7 @@ mod workspace_diagnostics_handler_test {
         }
         fixture.reports.lock().unwrap().clear();
         let previous = fixture.lifecycle.workspace();
-        let updated = crate::project::maven::collect_projects(&previous, previous.project("multimodule").unwrap());
+        let updated = crate::project::maven::collect_projects(&previous, previous.project("foo.bar-multimodule").unwrap());
         let mut workspace = Workspace::import_with_previous(&[fixture.root.clone()], &settings, Some(&previous));
         workspace.keep_unupdated_projects(&previous, &updated);
         fixture.lifecycle.forget_project_markers(&updated);
@@ -1710,7 +1705,7 @@ mod resource_marker_regressions {
     async fn maven_marker_tracks_semantic_configuration_and_preserves_other_builders() {
         let fixture = resource_marker_fixture::Fixture::for_project("maven/salut", crate::project::ImportSettings::jdtls_defaults(), "1.8").await;
         let workspace = fixture.lifecycle.workspace();
-        let project = workspace.project("salut").unwrap();
+        let project = workspace.project("foo.bar-salut").unwrap();
         let resource = workspace.find_folder(&Url::from_directory_path(&project.root).unwrap()).unwrap();
         let custom = workspace.markers.create(resource.clone(), "custom.builder", HashMap::from([("message".into(), json!("Keep this marker"))])).unwrap();
         let pom = fixture.root.join("pom.xml");
@@ -1742,8 +1737,8 @@ mod resource_marker_regressions {
             if workspace.markers.validate_maven_configuration(project) { stale.push(project.name.clone()); }
         }
         stale.sort();
-        assert_eq!(vec!["childmodule", "module2", "module3"], stale);
-        for name in ["multimodule", "module1"] {
+        assert_eq!(vec!["foo.bar-childmodule", "foo.bar-module2", "foo.bar-module3"], stale);
+        for name in ["foo.bar-multimodule", "foo.bar-module1"] {
             assert!(workspace.project(name).unwrap().maven_compiler_configuration.is_none());
         }
     }

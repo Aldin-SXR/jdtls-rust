@@ -461,7 +461,7 @@ final class ClassFileService {
     private static final Map<String, String> SOURCE_CACHE = Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
-            return size() > 100;
+            return size() > DECOMPILER_CACHE_SIZE;
         }
     });
 
@@ -593,6 +593,8 @@ final class ClassFileService {
         }
         return open;
     }
+
+    private static final int DECOMPILER_CACHE_SIZE = Integer.getInteger("jdt.ls.decompiler.cacheSize", 100);
 
     private static final Map<String, Decompiled> DECOMPILED = Collections.synchronizedMap(new LinkedHashMap<>(64, 0.75f, true) {
         @Override

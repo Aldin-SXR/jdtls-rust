@@ -100,7 +100,7 @@ impl JavaLanguageServer {
                     Err(message) => Err(internal_error(message)),
                 }
             }
-            "java.project.updateSettings" => {
+            "java.project.updateSettings" | "java.project.configureProblemSeverity" => {
                 let uri = string(0);
                 let options = arg(1)
                     .and_then(json_model)
@@ -123,6 +123,9 @@ impl JavaLanguageServer {
                 if let Some(name) = update.update_project {
                     // `ProjectsManager.updateProject(project, true)`.
                     self.update_projects(&[name]).await;
+                }
+                if params.command == "java.project.configureProblemSeverity" {
+                    self.lifecycle.refresh_diagnostics(Some(&string(2)), Some("thisFile"), false).await;
                 }
                 Ok(None)
             }

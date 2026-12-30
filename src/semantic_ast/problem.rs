@@ -1054,3 +1054,7 @@ pub const WrongCaseType: i32 = 2099252;
 pub const IncompatibleCaseType: i32 = 2099253;
 pub const DefaultTrueAndFalseCases: i32 = 2099254;
 pub const MissingTypeForInference: i32 = 536873015;
+pub const CyclicStructureNonNullByDefault: i32 = 536873016;
+pub const EnhancedSwitchMissingDefaultWithPatterns: i32 = 2099257;
+pub const MissingDefaultCaseWithPatterns: i32 = 536873018;
+pub const SwitchExpressionsYieldMissingDefaultCaseWithPatterns: i32 = 1073743931;

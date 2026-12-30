@@ -1346,7 +1346,7 @@ impl<'a, 'f> Analyzer<'a, 'f> {
             Javadoc => {
                 let start_pos = self.start(node) + 3;
                 // `ASTRewriteAnalyzer.visit(Javadoc)`: a plain list rewrite (no end keyword).
-                let prefix = if self.rw.ast.node(node).flag("markdown") { "///" } else { " * " };
+                let prefix = if self.rw.ast.node(node).source_text().starts_with("///") { "/// " } else { " * " };
                 let separator = self.line_delimiter() + &self.indent_at_offset(self.start(node)) + prefix;
                 self.rewrite_node_list(node, "tags", start_pos, &separator, &separator)?;
             }
@@ -2793,8 +2793,10 @@ impl<'a, 'f> Analyzer<'a, 'f> {
                         self.lr_update_indent(lr, prev_mark, curr_pos, i)?;
                     }
                     let mut end = self.lr_start_of_next_node(lr, next_index, curr_end);
+                    // a Markdown comment is one token of its own kind, not a comment to keep
+                    let markdown = self.rw.ast.node(parent).source_text().starts_with("///");
                     if let Ok(next_tok) = self.scanner.read_next_at(curr_end, false) {
-                        if next_tok.is_comment() {
+                        if next_tok.is_comment() && !markdown {
                             if let Ok(ns) = self.scanner.next_start_offset(curr_end, false) {
                                 if end != ns {
                                     end = curr_end;

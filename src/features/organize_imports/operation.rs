@@ -15,7 +15,7 @@ use crate::rewrite::import_rewrite::{
     DefaultContext, ImportRewrite, ImportRewriteContext, TypeLookup, RES_NAME_UNKNOWN,
 };
 use crate::semantic_ast::{self, modifier, BindingRef, Node, NodeKind};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use tower_lsp::lsp_types::{Url, WorkspaceEdit};
 
 pub(crate) fn import_names(text: &str) -> HashSet<String> {
@@ -114,7 +114,8 @@ pub(crate) async fn missing_imports(
     copied: &HashSet<String>,
 ) -> anyhow::Result<Option<WorkspaceEdit>> {
     let (options, _) = d.options_for(Some(uri)).await;
-    let Some(change) = rewrite_imports(d, uri, ctx, copied, true, &options, None).await? else {
+    let organized = rewrite_imports(d, uri, ctx, copied, true, &options, None).await?;
+    let Some(change) = organized.and_then(|o| o.change) else {
         return Ok(None);
     };
     let edits = crate::correction::edit::tree_to_text_edits(
@@ -127,13 +128,21 @@ pub(crate) async fn missing_imports(
     }))
 }
 
+/// `OrganizeImportsOperation.createTextEdit(monitor, requiredModules)`.
+pub(crate) struct Organized {
+    /// The import edits; `None` when the imports are already organized.
+    pub change: Option<crate::correction::CuChange>,
+    /// The types the unit refers to or imports.
+    pub types: BTreeSet<String>,
+}
+
 /// Organize without restoring imports (the command and source action). Paste
 /// uses the same reference collection with restoreExistingImports=true.
 pub(crate) async fn organize(
     d: &Dispatcher,
     uri: &Url,
     options: &BTreeMap<String, String>,
-) -> anyhow::Result<Option<crate::correction::CuChange>> {
+) -> anyhow::Result<Option<Organized>> {
     let ctx = d.context_for(Some(uri)).await;
     organize_with_context(d, uri, ctx, options).await
 }
@@ -143,19 +152,19 @@ pub(crate) async fn organize_with_context(
     uri: &Url,
     ctx: RequestContext,
     options: &BTreeMap<String, String>,
-) -> anyhow::Result<Option<crate::correction::CuChange>> {
+) -> anyhow::Result<Option<Organized>> {
     rewrite_imports(d, uri, ctx, &HashSet::new(), false, options, None).await
 }
 
 /// Source actions negotiate the interactive chooser separately from the edit
-/// command. A missing client-command capability cancels an ambiguous operation.
+/// command. `None` is a cancelled choice; a missing client-command capability cancels an ambiguous operation.
 pub(crate) async fn organize_action(
     env: &super::super::formatting::FormatEnv<'_>,
     uri: &Url,
     options: &BTreeMap<String, String>,
     restore: bool,
     chooser_uri: Option<String>,
-) -> anyhow::Result<Option<crate::correction::CuChange>> {
+) -> anyhow::Result<Option<Organized>> {
     let ctx = env.dispatcher.context_for(Some(uri)).await;
     rewrite_imports(
         env.dispatcher,
@@ -177,7 +186,7 @@ async fn rewrite_imports(
     restore: bool,
     options: &BTreeMap<String, String>,
     chooser: Option<(&super::super::formatting::FormatEnv<'_>, String)>,
-) -> anyhow::Result<Option<crate::correction::CuChange>> {
+) -> anyhow::Result<Option<Organized>> {
     let ast = semantic_ast::fetch_with(d, uri.as_str(), ctx.clone()).await?;
     let (threshold, static_threshold) = preferences::import_thresholds();
     let mut imports = ImportRewrite::create(ast.clone(), restore).configure(
@@ -205,6 +214,7 @@ async fn rewrite_imports(
     refs.visit(ast.root());
     let mut seen = HashSet::new();
     let mut unresolved = BTreeMap::new();
+    let mut required = BTreeSet::new();
     for name in refs.types {
         let identifier = name.identifier();
         if seen.contains(&identifier) {
@@ -222,6 +232,7 @@ async fn rewrite_imports(
             let binding = binding.type_declaration().unwrap_or(binding);
             if !binding.is_recovered() {
                 let qualified = binding.qualified_name();
+                required.insert(qualified.to_owned());
                 let container = qualified.rsplit_once('.').map(|(q, _)| q).unwrap_or("");
                 if container == "java.lang" || container == package || container.is_empty() {
                     continue;
@@ -462,14 +473,14 @@ async fn rewrite_imports(
             } else {
                 kind::FIELD_IMPORT
             };
-            if let Some(required) = raw
+            if let Some(proposal) = raw
                 .proposals
                 .iter()
                 .filter(|p| p.name() == name.identifier())
                 .flat_map(|p| p.required())
                 .find(|p| p.kind == required_kind)
             {
-                let owner = required
+                let owner = proposal
                     .declaration_signature
                     .as_deref()
                     .and_then(|s| crate::features::completion::signature::to_string(s).ok());
@@ -484,16 +495,16 @@ async fn rewrite_imports(
             }
         }
     }
+    required.extend(imports.added_imports().into_iter().filter(|name| !name.ends_with(".*")));
+    required.extend(imports.added_static_imports().iter().filter_map(|name| name.rsplit_once('.')).map(|(owner, _)| owner.to_owned()));
     if !imports.has_recorded_changes() {
-        return Ok(None);
+        return Ok(Some(Organized { change: None, types: required }));
     }
     let tree = imports
         .rewrite_imports(&types)
         .map_err(|e| anyhow::anyhow!(e.0))?;
-    if tree.apply(&ast.source) == ast.source {
-        return Ok(None);
-    }
-    Ok(Some(crate::correction::CuChange::edits(ast, tree)))
+    let change = (tree.apply(&ast.source) != ast.source).then(|| crate::correction::CuChange::edits(ast, tree));
+    Ok(Some(Organized { change, types: required }))
 }
 
 fn full_name(t: &TypeEntry) -> String {

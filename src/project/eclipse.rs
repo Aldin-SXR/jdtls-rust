@@ -7,6 +7,7 @@ use super::{
     project_prefs, source_attachment, ClasspathEntry, EntryKind, ImportSettings, Marker, Project,
     ProjectKind, Workspace, JAVA_NATURE,
 };
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// `IProjectDescription.DESCRIPTION_FILE_NAME`.
@@ -309,14 +310,51 @@ fn library_path(root: &Path, name: &str, path: &str) -> (String, PathBuf) {
     (format!("/{name}/{path}"), root.join(path))
 }
 
+/// `JavaCore.setClasspathVariable`: the variables of `java.classpath.variables`.
+static CLASSPATH_VARIABLES: std::sync::RwLock<BTreeMap<String, String>> = std::sync::RwLock::new(BTreeMap::new());
+
+pub fn set_classpath_variables(variables: &BTreeMap<String, String>) {
+    CLASSPATH_VARIABLES.write().unwrap_or_else(|e| e.into_inner()).clone_from(variables);
+}
+
+/// `Preferences.setClasspathVariables`: `name=path` settings.
+pub fn parse_classpath_variables(settings: &[String]) -> BTreeMap<String, String> {
+    let mut variables = BTreeMap::new();
+    for setting in settings {
+        match setting.split_once('=') {
+            Some((name, path)) if !name.is_empty() && !path.contains('=') => {
+                variables.insert(name.to_owned(), path.to_owned());
+            }
+            _ => tracing::info!("Invalid preference: java.classpath.variables={setting}"),
+        }
+    }
+    variables
+}
+
+/// Resolves the variable entries again after the variables changed.
+pub fn update_variable_entries(project: &mut Project) -> bool {
+    let mut changed = false;
+    for entry in project.classpath.iter_mut().filter(|e| e.kind == EntryKind::Variable) {
+        let location = resolve_variable_path(&entry.path);
+        changed |= entry.location != location;
+        entry.location = location;
+    }
+    if changed {
+        project.derive_views();
+    }
+    changed
+}
+
 fn resolve_variable_path(path: &str) -> Option<PathBuf> {
-    let (var, rest) = path.split_once('/')?;
-    let base = match var {
-        "M2_REPO" => super::maven::local_repository(),
-        "JRE_LIB" | "JRE_SRC" | "JRE_SRCROOT" => return None,
-        _ => PathBuf::from(std::env::var(var).ok()?),
+    let (var, rest) = path.split_once('/').unwrap_or((path, ""));
+    let configured = CLASSPATH_VARIABLES.read().unwrap_or_else(|e| e.into_inner()).get(var).map(PathBuf::from);
+    let base = match (configured, var) {
+        (Some(base), _) => base,
+        (None, "M2_REPO") => super::maven::local_repository(),
+        (None, "JRE_LIB" | "JRE_SRC" | "JRE_SRCROOT") => return None,
+        (None, _) => PathBuf::from(std::env::var(var).ok()?),
     };
-    Some(base.join(rest))
+    Some(if rest.is_empty() { base } else { base.join(rest) })
 }
 
 /// `ClasspathEntry.validateClasspath` problems reported as build path
@@ -381,4 +419,23 @@ pub fn classpath_problems(project: &Project) -> Vec<Marker> {
 
 pub(crate) fn dirs_home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod projects_manager_test {
+    use super::*;
+
+    /// `ProjectsManagerTest.testClasspathVariables`, plus the invalid settings.
+    #[test]
+    fn test_classpath_variables() {
+        let settings = ["var1=/home/user1", "var2=/home/user2", "=x", "a=b=c", "none"].map(str::to_owned);
+        let variables = parse_classpath_variables(&settings);
+        assert_eq!(2, variables.len());
+        assert_eq!("/home/user1", variables["var1"]);
+        set_classpath_variables(&variables);
+        assert_eq!(Some(PathBuf::from("/home/user1/lib/a.jar")), resolve_variable_path("var1/lib/a.jar"));
+        assert_eq!(Some(PathBuf::from("/home/user2")), resolve_variable_path("var2"));
+        set_classpath_variables(&BTreeMap::new());
+        assert_eq!(None, resolve_variable_path("var1/lib/a.jar"));
+    }
 }

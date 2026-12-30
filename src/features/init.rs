@@ -21,13 +21,14 @@ use tower_lsp::jsonrpc::{Request, Response};
 use tower_lsp::lsp_types::Registration;
 use tower_service::Service;
 
-/// The `workspace/executeCommand` commands jdt.ls 1.58 contributes through
+/// The `workspace/executeCommand` commands jdt.ls 1.64 contributes through
 /// `JDTDelegateCommandHandler` (all non-static), in the order jdt.ls lists
 /// them (its `HashSet` iteration order).
 pub const JDTLS_COMMANDS: &[&str] = &[
     "java.project.import",
     "java.project.changeImportedProjects",
     "java.navigate.openTypeHierarchy",
+    "java.project.generateFormatterSettings",
     "java.project.resolveStackTraceLocation",
     "java.edit.handlePasteEvent",
     "java.edit.stringFormatting",
@@ -38,25 +39,27 @@ pub const JDTLS_COMMANDS: &[&str] = &[
     "java.vm.getAllInstalls",
     "java.edit.organizeImports",
     "java.project.refreshDiagnostics",
-    "java.project.removeFromSourcePath",
+    "java.getFullyQualifiedName",
     "java.project.listSourcePaths",
-    "java.project.updateSettings",
+    "java.project.removeFromSourcePath",
     "java.project.getAll",
+    "java.project.updateSettings",
     "java.reloadBundles",
+    "java.project.configureProblemSeverity",
     "java.project.isTestFile",
     "java.project.resolveText",
     "java.project.getClasspaths",
     "java.navigate.resolveTypeHierarchy",
     "java.getTroubleshootingInfo",
     "java.edit.smartSemicolonDetection",
-    "java.project.updateSourceAttachment",
     "java.project.updateClassPaths",
+    "java.project.updateSourceAttachment",
     "java.decompile",
     "java.protobuf.generateSources",
     "java.project.resolveSourceAttachment",
     "java.project.updateJdk",
-    "java.project.addToSourcePath",
     "java.completion.onDidSelect",
+    "java.project.addToSourcePath",
 ];
 
 /// jdt.ls has no static (always registered) delegate commands.
@@ -278,6 +281,9 @@ pub fn initialize_result(params: &Value, lms_monaco: bool) -> Value {
     set("textDocumentSync", sync);
 
     let mut workspace = json!({ "workspaceFolders": { "supported": true, "changeNotifications": true } });
+    if !prefs.ws_dynamic("textDocumentContent") {
+        workspace["textDocumentContent"] = json!({ "schemes": ["jdt"] });
+    }
     if prefs.is_workspace_will_rename_files_supported() {
         workspace["fileOperations"] = json!({ "willRename": { "filters": [
             { "pattern": { "glob": "**/*.java", "matches": "file" }, "scheme": "file" },
@@ -383,6 +389,9 @@ pub fn initial_registrations(prefs: &ClientPrefs) -> Vec<RegistrationChange> {
     if prefs.ws_dynamic("symbol") {
         register(&mut out, "workspace/symbol", None);
     }
+    if prefs.ws_dynamic("textDocumentContent") {
+        register(&mut out, "workspace/textDocumentContent", Some(json!({ "schemes": ["jdt"] })));
+    }
     if !prefs.ext("clientDocumentSymbolProvider") && prefs.td_dynamic("documentSymbol") {
         register(&mut out, "textDocument/documentSymbol", None);
     }
@@ -403,6 +412,7 @@ pub fn initial_registrations(prefs: &ClientPrefs) -> Vec<RegistrationChange> {
         ("documentHighlight", "textDocument/documentHighlight"),
         ("implementation", "textDocument/implementation"),
         ("inlayHint", "textDocument/inlayHint"),
+        ("typeHierarchy", "textDocument/prepareTypeHierarchy"),
     ] {
         if prefs.td_dynamic(cap) {
             register(&mut out, method, None);
@@ -469,7 +479,6 @@ const BASIC_WATCHERS: &[&str] = &[
     "**/.project",
     "**/.classpath",
     "**/.settings/*.prefs",
-    "**/src/**",
     "**/*.gradle",
     "**/*.gradle.kts",
     "**/gradle.properties",
@@ -510,7 +519,7 @@ fn url_watch_paths(url: &str, roots: &[PathBuf]) -> Vec<PathBuf> {
     if url.trim().is_empty() {
         return Vec::new();
     }
-    let mut url = url.to_owned();
+    let mut url = crate::features::formatting::options::expand_workspace_path(url, roots);
     if let Ok(u) = url::Url::parse(&url) {
         // `file:c:invalid` is an opaque URI: `new File(uri)` rejects it.
         if u.scheme() == "file" && !url[5..].starts_with('/') {
@@ -532,6 +541,11 @@ fn url_watch_paths(url: &str, roots: &[PathBuf]) -> Vec<PathBuf> {
     roots.iter().map(|r| normalize(&r.join(&url))).collect()
 }
 
+/// `ResourceUtils.toGlobPattern(projectLocation, "**/src/**")`.
+pub fn source_glob(project: &Path) -> String {
+    format!("{}/**/src/**", project.to_string_lossy().trim_end_matches('/'))
+}
+
 /// The watcher patterns (`FileSystemWatcher`s) jdt.ls registers for the
 /// workspace: basic and build-file globs, non-standard source folders and
 /// libraries, the formatter/settings files, then a delete watcher on every
@@ -545,6 +559,9 @@ pub fn watchers(ws: &crate::project::Workspace, roots: &[PathBuf]) -> Vec<Value>
     };
     let mut projects: Vec<&crate::project::Project> = ws.projects.iter().collect();
     projects.sort_by(|a, b| a.name.cmp(&b.name));
+    for p in &projects {
+        push(&mut patterns, json!(source_glob(&p.root)));
+    }
     let mut sources: Vec<PathBuf> = Vec::new();
     for p in &projects {
         for sf in &p.source_folders {

@@ -253,6 +253,25 @@ impl Generator<'_> {
         lines.join("\n")
     }
 }
+/// The generation choices of `generateHashCodeEqualsTextEdit`.
+pub(super) struct Settings {
+    pub objects: bool,
+    pub instanceof: bool,
+    pub blocks: bool,
+    pub comments: bool,
+}
+impl Settings {
+    pub(super) fn from_preferences() -> Self {
+        Settings {
+            objects: preferences::get_bool("java.codeGeneration.hashCodeEquals.useJava7Objects")
+                .unwrap_or(false),
+            instanceof: preferences::get_bool("java.codeGeneration.hashCodeEquals.useInstanceof")
+                .unwrap_or(false),
+            blocks: preferences::get_bool("java.codeGeneration.useBlocks").unwrap_or(false),
+            comments: preferences::generate_comments(),
+        }
+    }
+}
 pub(super) async fn create(
     env: &Env<'_>,
     ast: Arc<Ast>,
@@ -260,6 +279,7 @@ pub(super) async fn create(
     fields: &[BindingRef<'_>],
     before: Option<NodeId>,
     regenerate: bool,
+    settings: Settings,
 ) -> anyhow::Result<CuChange> {
     let binding = ast
         .node(selected.declaration)
@@ -268,11 +288,9 @@ pub(super) async fn create(
     let options = env.options(&ast.uri).await;
     let mut generator = Generator {
         binding,
-        objects: preferences::get_bool("java.codeGeneration.hashCodeEquals.useJava7Objects")
-            .unwrap_or(false),
-        instanceof: preferences::get_bool("java.codeGeneration.hashCodeEquals.useInstanceof")
-            .unwrap_or(false),
-        blocks: preferences::get_bool("java.codeGeneration.useBlocks").unwrap_or(false),
+        objects: settings.objects,
+        instanceof: settings.instanceof,
+        blocks: settings.blocks,
         imports: ImportRewrite::create_for_corrections(ast.clone(), &options),
         context: ConstructorImportContext {
             ast: ast.clone(),
@@ -289,7 +307,7 @@ pub(super) async fn create(
     let object = generator.import("java.lang.Object");
     let profile =
         accessors::profile(env.dispatcher, &tower_lsp::lsp_types::Url::parse(&ast.uri)?).await;
-    let comments = preferences::generate_comments();
+    let comments = settings.comments;
     let level = options
         .get("org.eclipse.jdt.core.compiler.source")
         .and_then(|s| s.trim_start_matches("1.").parse::<u32>().ok())
@@ -304,7 +322,7 @@ pub(super) async fn create(
             return Ok(String::new());
         }
         let c = accessors::templates::expand_template(
-            profile.template("overridecomment", ""),
+            profile.comment_template("overridecomment", &options),
             |key| match key {
                 "see_to_overridden" => Some(see),
                 "enclosing_type" => Some(binding.qualified_name()),

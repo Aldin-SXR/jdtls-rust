@@ -3,7 +3,7 @@
 mod common;
 
 use common::jdtls::test_default_options;
-use common::quickfix::{get_title, Expected, QuickFixTest};
+use common::quickfix::{get_range, get_title, Expected, QuickFixTest};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -424,3 +424,93 @@ fn test_bump_required_compliance15() {
     t.assert_code_action_exists(&cu, "Change project compiler compliance to 15");
 }
 
+
+/// `getQuickFixes(cu, selection)`: the quick fixes for the problems at the selection.
+fn quick_fixes(t: &mut QuickFixTest, cu: &str, selection: &str) -> Vec<Value> {
+    let source = t.ws.read(cu);
+    t.set_only(&["quickfix"]);
+    t.evaluate_code_actions_range(cu, get_range(&source, selection))
+}
+
+#[test]
+fn test_import_not_found_proposals() {
+    let (mut t, root) = setup();
+    std::fs::create_dir_all(root.join("src/test2")).unwrap();
+    let cu = t.ws.create_cu(&root, "src", "test1", "E.java", "package test1;\nimport test2.Missing;\npublic class E {\n}\n");
+    let actions = quick_fixes(&mut t, &cu, "test2.Missing");
+    let class = Expected::new("Create class 'Missing' in package 'test2'", "package test2;\n\n/**\n * Missing\n */\npublic class Missing {\n\n}\n");
+    let removal = Expected::new("Remove unused import", "package test1;\npublic class E {\n}\n");
+    t.assert_code_actions_list(&actions, &[class, removal]);
+    for kind in ["interface", "enum", "annotation"] {
+        let label = format!("Create {kind} 'Missing' in package 'test2'");
+        assert!(find_action(&actions, &label).is_some(), "Should prompt code action: {label}");
+    }
+    assert!(!actions.iter().any(|a| get_title(a).starts_with("Add 'requires ")));
+}
+
+const REQUIRES: &str = "Add 'requires dependency' to module-info.java";
+
+/// `createModuleProject()` with the given `module-info.java` of the project.
+fn module_project(module_info: Option<&str>) -> (QuickFixTest, PathBuf) {
+    let mut t = QuickFixTest::new();
+    let mut options = test_default_options();
+    for key in ["compliance", "source", "codegen.targetPlatform"] {
+        options.insert(format!("org.eclipse.jdt.core.compiler.{key}"), "9".into());
+    }
+    let dependency = t.ws.new_project("dependency", &options);
+    let root = t.ws.new_empty_project(&options);
+    t.ws.add_project_dependency(&root, "dependency", true);
+    t.ws.create_cu(&dependency, "src", "", "module-info.java", "module dependency {\n    exports dep;\n}\n");
+    t.ws.create_cu(&dependency, "src", "dep", "One.java", "package dep;\npublic class One {\n    public static final int VALUE = 1;\n}\n");
+    if let Some(module_info) = module_info {
+        t.ws.create_cu(&root, "src", "", "module-info.java", module_info);
+    }
+    (t, root)
+}
+
+fn assert_requires_module_proposal(body: &str, selection: &str) {
+    let (mut t, root) = module_project(Some("module test {\n}\n"));
+    let cu = t.ws.create_cu(&root, "src", "test", "Test.java", &format!("package test;\n{body}"));
+    let actions = quick_fixes(&mut t, &cu, selection);
+    t.assert_code_actions_list(&actions, &[Expected::new(REQUIRES, "module test {\n    requires dependency;\n}\n")]);
+    let changes = find_action(&actions, REQUIRES).unwrap()["edit"]["changes"].as_object().unwrap();
+    assert_eq!(1, changes.len());
+    assert!(changes.contains_key(&source_uri(&root, "module-info.java")));
+}
+
+#[test]
+fn test_add_requires_for_import() {
+    assert_requires_module_proposal("import dep.One;\npublic class Test {\n    One one;\n}\n", "dep.One");
+}
+
+#[test]
+fn test_add_requires_for_static_import() {
+    assert_requires_module_proposal("import static dep.One.VALUE;\npublic class Test {\n    int value = VALUE;\n}\n", "dep.One");
+}
+
+#[test]
+fn test_add_requires_for_static_on_demand_import() {
+    assert_requires_module_proposal("import static dep.One.*;\npublic class Test {\n    int value = VALUE;\n}\n", "dep.One");
+}
+
+#[test]
+fn test_add_requires_for_fully_qualified_type() {
+    assert_requires_module_proposal("public class Test {\n    dep.One one;\n}\n", "dep.One");
+}
+
+fn assert_no_requires(module_info: Option<&str>) {
+    let (mut t, root) = module_project(module_info);
+    let source = "package test;\nimport dep.One;\npublic class Test {\n    One one;\n}\n";
+    let cu = t.ws.create_cu(&root, "src", "test", "Test.java", source);
+    t.assert_code_action_not_exists_range(&cu, get_range(source, "dep.One"), REQUIRES);
+}
+
+#[test]
+fn test_no_duplicate_requires() {
+    assert_no_requires(Some("module test {\n    requires dependency;\n}\n"));
+}
+
+#[test]
+fn test_no_requires_for_non_modular_project() {
+    assert_no_requires(None);
+}

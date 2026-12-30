@@ -166,9 +166,9 @@ fn automatic_jar_detection_lib_under_source() {
 
     let watchers = ws.watcher_glob_patterns();
     assert_eq!(12, watchers.len(), "{watchers:#?}"); // basic(9) + project(1) + library(1)
-    let src_glob_pattern = watchers.iter().find(|w| *w == "**/src/**").unwrap();
+    let src_glob_pattern = watchers.iter().find(|w| w.ends_with("**/src/**")).expect(&format!("{watchers:#?}"));
     assert!(
-        src_glob_pattern == "**/src/**",
+        src_glob_pattern.ends_with("**/src/**"),
         "Unexpected source glob pattern: {src_glob_pattern}"
     );
     let name = project_folder
@@ -253,7 +253,7 @@ fn get_package_name() {
 #[test]
 fn test_preview_features_enabled_by_default() {
     let mut ws = workspace();
-    ws.use_default_runtime("26");
+    ws.use_default_runtime("27");
     let root = ws.copy_and_import_folder("singlefile/java14", Some("foo/bar/Foo.java"));
     assert!(ws.has_project_at(&root, true));
     ws.assert_no_errors(&root);

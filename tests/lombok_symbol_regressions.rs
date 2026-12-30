@@ -14,7 +14,7 @@ fn symbols(show_generated: bool, agent: bool) -> Value {
         // Without an agent from the client, the server would load the project's Lombok itself.
         "jdt":{"ls":{"lombokSupport":{"enabled":agent}}}}});
     workspace.import_projects(&["maven/mavenlombok"]);
-    let uri = workspace.class_uri("mavenlombok", "org.sample.Test");
+    let uri = workspace.class_uri("org.sample-mavenlombok", "org.sample.Test");
     let mut symbols = workspace.request("textDocument/documentSymbol", json!({"textDocument":{"uri":uri}}));
     for symbol in symbols.as_array_mut().expect("flat symbols") {
         symbol["location"]["uri"] = json!("Test.java");

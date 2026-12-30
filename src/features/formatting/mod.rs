@@ -9,6 +9,7 @@
 pub mod defaults;
 pub mod document;
 pub mod options;
+pub mod template;
 pub mod versioner;
 
 use crate::analysis::dispatcher::Dispatcher;

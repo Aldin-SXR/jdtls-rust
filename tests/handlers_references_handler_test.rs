@@ -114,3 +114,15 @@ fn test_references_in_jre() {
         .find(|r| r["uri"].as_str().unwrap().starts_with("jdt://contents/rtstubs.jar/java.lang/System.class"));
     assert!(location.is_some());
 }
+
+#[test]
+fn test_project_only_search_scope() {
+    let mut ws = setup();
+    with_class_file_support(&mut ws);
+    ws.import_projects(&["eclipse/reference"]);
+    ws.update_settings(json!({ "java": { "search": { "scope": "projectOnly" } } }));
+    let uri = ws.class_file_uri("reference", "org.sample.Foo");
+    let references = find_references(&mut ws, &uri, 5, 6, false);
+    assert_eq!(1, references.len(), "{references:?}");
+    assert_eq!(ws.path_uri("eclipse/reference/src/org/reference/Main.java"), references[0]["uri"]);
+}

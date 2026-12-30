@@ -192,8 +192,8 @@ fn fixture_path() -> std::path::PathBuf {
 fn run_all() -> BTreeMap<String, String> {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/quickstart"]);
-    ws.use_upstream_maven_test_jdk("quickstart", "22");
-    let root = ws.project_root("quickstart");
+    ws.use_upstream_maven_test_jdk("test-quickstart", "22");
+    let root = ws.project_root("test-quickstart");
     ws.set_project_options(&root, &compliance_options());
     ws.settings["java"]["cleanup"] = json!({"actions": []});
     ws.init_options["extendedClientCapabilities"]["canUseInternalSettings"] = json!(false);

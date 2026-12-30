@@ -352,3 +352,14 @@ fn test_no_reference_code_lens_for_unnamed_classes() {
     assert!(!cl["command"].is_null());
     assert_eq!(cl["command"]["title"], "0 references");
 }
+
+#[test]
+fn test_get_code_lens_symbols_include_fields() {
+    let mut ws = setup();
+    set_pref(&mut ws, "java.referencesCodeLens.includeFields", json!(true));
+    let uri = file_uri(&ws, "hello", "src/java/FooWithField.java");
+    let result = get_code_lens_symbols(&mut ws, &uri);
+    assert_eq!(result.len(), 2, "Found {result:?}");
+    assert_range(4, 16, 20, &result[0]["range"]);
+    assert_range(2, 13, 25, &result[1]["range"]);
+}

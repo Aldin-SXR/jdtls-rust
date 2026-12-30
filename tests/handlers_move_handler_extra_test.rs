@@ -964,7 +964,7 @@ fn test_move_instance_method_with_the_name_of_the_target_type() {
     );
     let response = instance_method_response(&mut f, "E.java", "Second() {", "s");
     assert_eq!(
-        json!("Failed to move instance method. Reason: <FATALERROR\n\t\nFATALERROR: The method cannot have the same name as its target type 'Second'.\nContext: Second.java [in test1 [in src [in TestProject]]]\n  package test1\n  class Second\n    void foo()\ncode: none\nData: null\n>"),
+        json!("Failed to move instance method. Reason:\nThe method cannot have the same name as its target type 'Second'."),
         response["errorMessage"]
     );
 }

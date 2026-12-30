@@ -30,7 +30,7 @@ pub fn option_key_for_problem(id: i32) -> Option<&'static str> {
         536871002 | 536871006 | 536871007 | 570425435 => Some("org.eclipse.jdt.core.compiler.problem.localVariableHiding"),
         16778649 => Some("org.eclipse.jdt.core.compiler.problem.memberOfDeprecatedTypeNotDeprecated"),
         67108974 => Some("org.eclipse.jdt.core.compiler.problem.methodWithConstructorName"),
-        536871678 | 536871679 => Some("org.eclipse.jdt.core.compiler.problem.missingDefaultCase"),
+        536871678 | 536871679 | 536873018 => Some("org.eclipse.jdt.core.compiler.problem.missingDefaultCase"),
         536871540 | 536871541 | 536871542 => Some("org.eclipse.jdt.core.compiler.problem.missingDeprecatedAnnotation"),
         16777548 => Some("org.eclipse.jdt.core.compiler.problem.missingHashCodeMethod"),
         -1610612250 => Some("org.eclipse.jdt.core.compiler.problem.missingJavadocComments"),

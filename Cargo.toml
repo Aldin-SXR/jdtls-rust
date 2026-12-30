@@ -40,6 +40,7 @@ webpki-roots = "0.26"
 ring = "0.17" # SHA-256 for the passwords of settings.xml
 aes = "0.8" # decryption of the passwords of settings.xml
 cbc = { version = "0.1", features = ["alloc"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 
 [build-dependencies]
 # nothing needed unless we add JAR embedding later

@@ -156,6 +156,14 @@ impl BundleHost {
                     if process.call(json!({"op":"uninstall","id":id}))? == true {
                         refresh.insert(id);
                         start.remove(&id);
+                    } else if old["version"] == metadata["version"] {
+                        // Already installed and required by JDT LS: it cannot be replaced.
+                        return Ok(());
+                    } else {
+                        return Err(format!(
+                            "Cannot refresh bundle {} because its dependency closure includes the org.eclipse.jdt.ls.core bundle.",
+                            old["symbolicName"].as_str().unwrap_or_default()
+                        ));
                     }
                 }
                 let installed = process.call(json!({"op":"install","location":location}))?;
@@ -179,6 +187,19 @@ impl BundleHost {
         } else {
             Err(errors.join("\n"))
         }
+    }
+    /// The installed bundles with a symbolic name and their versions, newest first.
+    #[allow(dead_code)]
+    pub fn find_bundles(&self, symbolic_name: &str) -> Result<Vec<(Bundle, String)>, String> {
+        let found = self.call(json!({"op":"find","symbolicName":symbolic_name}))?;
+        Ok(found
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| {
+                Some((Bundle { host: self.clone(), id: b["id"].as_u64()? }, b["version"].as_str()?.to_owned()))
+            })
+            .collect())
     }
     pub fn get_bundle(&self, location: &str) -> Result<Option<Bundle>, String> {
         let value = self.call(json!({"op":"get","location":location}))?;

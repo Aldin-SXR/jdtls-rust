@@ -81,7 +81,7 @@ fn internal_cleanup_preferences_replace_lsp_settings() {
         None,
     );
     assert_eq!(json!([]), save(&mut ws, &uri));
-    assert_eq!(json!([]), manual(&mut ws, &uri));
+    assert_eq!(json!(null), manual(&mut ws, &uri));
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn internal_cleanup_requires_save_participant_and_ignores_disabled_keys() {
     for ui in ["sp_cleanup.invert_equals=true\n", "editor_save_participant_org.eclipse.jdt.ui.postsavelistener.cleanup=false\nsp_cleanup.invert_equals=true\n", "editor_save_participant_org.eclipse.jdt.ui.postsavelistener.cleanup=true\nsp_cleanup.invert_equals=false\n"] {
         let (mut ws, uri) = setup(true, json!({"java": {"cleanup": {"actions": ["invertEquals"]}, "saveActions": {"cleanup": true}}}), Some(ui));
         assert_eq!(json!([]), save(&mut ws, &uri));
-        assert_eq!(json!([]), manual(&mut ws, &uri));
+        assert_eq!(json!(null), manual(&mut ws, &uri));
     }
 }
 
@@ -149,7 +149,7 @@ fn unknown_and_rename_cleanups_return_empty_edits_without_side_effects() {
         None,
     );
     assert_eq!(json!([]), save(&mut ws, &uri));
-    assert_eq!(json!([]), manual(&mut ws, &uri));
+    assert_eq!(json!(null), manual(&mut ws, &uri));
     assert_eq!(SOURCE, ws.read(&uri));
 }
 
@@ -271,7 +271,7 @@ fn cleanup_list_updates_do_not_revive_an_old_deprecated_setting() {
     assert_eq!(EXPECTED, applied(SOURCE, &save(&mut ws, &uri)));
     ws.update_settings(json!({"java": {"cleanup": {"actions": []}}}));
     assert_eq!(json!([]), save(&mut ws, &uri));
-    assert_eq!(json!([]), manual(&mut ws, &uri));
+    assert_eq!(json!(null), manual(&mut ws, &uri));
     ws.update_settings(json!({"java": {"cleanup": {"actionsOnSave": ["invertEquals"]}}}));
     assert_eq!(EXPECTED, applied(SOURCE, &save(&mut ws, &uri)));
     ws.update_settings(json!({"java": {"cleanup": {"actions": ["unknownCleanup"]}}}));

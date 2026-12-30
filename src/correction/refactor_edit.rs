@@ -52,6 +52,9 @@ pub async fn get_refactor_edit(env: &Env<'_>, params: Value) -> Option<Value> {
     let locations = super::handler::problem_locations(&doc, &action.context.diagnostics);
     let problems_at_location = !locations.is_empty();
     let arguments: Vec<Value> = params["commandArguments"].as_array().cloned().unwrap_or_default();
+    if let Some(result) = super::inline::inline_edit(env, &command, &ctx, &params).await {
+        return Some(result);
+    }
     match command.as_str() {
         "extractField" => {
             let initialize_in = to_string_model(arguments.first());

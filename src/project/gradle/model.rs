@@ -139,7 +139,7 @@ pub fn requested_version(config: &BuildConfiguration) -> Option<GradleVersion> {
 }
 
 /// The version jdt.ls bundles; it runs the builds of older and newer Gradles.
-const TOOLING_API: &str = "8.9";
+const TOOLING_API: &str = "9.7.1";
 
 /// The class path of the Tooling API: an installed Gradle distribution's, or
 /// else downloaded. It then downloads the Gradle the build asks for.

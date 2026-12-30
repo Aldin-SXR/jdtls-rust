@@ -62,7 +62,7 @@ fn internal_get_hierarchical_symbols(ws: &mut Workspace, project: &str, class_na
 }
 
 fn get_hierarchical_symbols(ws: &mut Workspace, class_name: &str) -> Vec<Value> {
-    internal_get_hierarchical_symbols(ws, "salut", class_name)
+    internal_get_hierarchical_symbols(ws, "foo.bar-salut", class_name)
 }
 
 fn name_detail(s: &Value) -> String {
@@ -116,7 +116,7 @@ fn is_valid(range: &Value) -> bool {
 
 fn test_class(ws: &mut Workspace, class_name: &str, hierarchical: bool) {
     if !hierarchical {
-        let symbols = get_symbols(ws, "salut", class_name);
+        let symbols = get_symbols(ws, "foo.bar-salut", class_name);
         for symbol in &symbols {
             assert!(is_valid(&symbol["location"]["range"]), "Class: {class_name}, Symbol:{} - invalid location.", symbol["name"]);
         }
@@ -148,7 +148,7 @@ fn test_document_symbol_handler_hierarchical() {
 fn test_synthetic_member() {
     let mut ws = setup(false, false);
     let class_name = "org.apache.commons.lang3.text.StrTokenizer";
-    let symbols = get_symbols(&mut ws, "salut", class_name);
+    let symbols = get_symbols(&mut ws, "foo.bar-salut", class_name);
     let overloaded_method1 = "getCSVInstance(String)";
     let overloaded_method2 = "reset()";
     let (mut found1, mut found2) = (false, false);
@@ -190,7 +190,7 @@ fn test_synthetic_member_hierarchical() {
 #[test]
 fn test_types() {
     let mut ws = setup(false, false);
-    let symbols = get_symbols(&mut ws, "salut", "org.sample.Bar");
+    let symbols = get_symbols(&mut ws, "foo.bar-salut", "org.sample.Bar");
     assert_has_symbol("Bar", "Bar.java", CLASS, &symbols);
     assert_has_symbol("main(String[])", "Bar", METHOD, &symbols);
     assert_has_symbol("MyInterface", "Bar", INTERFACE, &symbols);
@@ -233,7 +233,7 @@ fn test_synthetic_member_hierarchical_no_source_attached() {
 #[test]
 fn test_deprecated() {
     let mut ws = setup(false, true);
-    let symbols = get_symbols(&mut ws, "salut", "org.sample.Bar");
+    let symbols = get_symbols(&mut ws, "foo.bar-salut", "org.sample.Bar");
 
     let deprecated = symbols.iter().find(|s| s["name"] == "MyInterface").expect("MyInterface");
     assert_eq!(deprecated["kind"], INTERFACE);
@@ -251,7 +251,7 @@ fn test_deprecated() {
 #[test]
 fn test_deprecated_property() {
     let mut ws = setup(false, false);
-    let symbols = get_symbols(&mut ws, "salut", "org.sample.Bar");
+    let symbols = get_symbols(&mut ws, "foo.bar-salut", "org.sample.Bar");
 
     let deprecated = symbols.iter().find(|s| s["name"] == "MyInterface").expect("MyInterface");
     assert_eq!(deprecated["kind"], INTERFACE);
@@ -267,7 +267,7 @@ fn test_lombok() {
     let mut ws = setup(false, false);
     ws.import_projects(&["maven/mavenlombok"]);
     let class_name = "org.sample.Test";
-    let symbols = get_symbols(&mut ws, "mavenlombok", class_name);
+    let symbols = get_symbols(&mut ws, "org.sample-mavenlombok", class_name);
     assert!(!symbols.is_empty(), "No symbols found for {class_name}");
     assert_has_symbol("Test", "Test.java", CLASS, &symbols);
     assert!(!symbols.iter().any(|s| s["kind"] == METHOD));
@@ -281,7 +281,7 @@ fn test_lombok_show_generated_code_symbols() {
     ws.settings = json!({ "java": { "symbols": { "includeGeneratedCode": true } } });
     ws.import_projects(&["maven/mavenlombok"]);
     let class_name = "org.sample.Test";
-    let symbols = get_symbols(&mut ws, "mavenlombok", class_name);
+    let symbols = get_symbols(&mut ws, "org.sample-mavenlombok", class_name);
     assert!(!symbols.is_empty(), "No symbols found for {class_name}");
     assert_has_symbol("Test", "Test.java", CLASS, &symbols);
     assert!(

@@ -96,7 +96,7 @@ fn test_ambiguous_static_imports() {
     let (mut ws, _) = setup();
     ws.import_projects(&["maven/salut4"]);
     let uri = file_uri(
-        &ws.project_root("salut4")
+        &ws.project_root("foo.bar-salut4")
             .join("src/test/java/org/sample/MyTest.java"),
     );
     let source = ws.read(&uri);
@@ -118,7 +118,7 @@ fn test_ambiguous_static_imports() {
         99,
     );
     // MavenBuildSupport.applies delegates to the Maven-project nature check.
-    let project = ws.project_root("salut4");
+    let project = ws.project_root("foo.bar-salut4");
     ws.assert_is_maven_project(&project);
     let edit = organize(&mut ws, &uri);
     assert_eq!("package org.sample;\n\nimport static org.hamcrest.MatcherAssert.assertThat;\nimport static org.hamcrest.Matchers.any;\nimport static org.junit.jupiter.api.Assertions.assertEquals;\n\nimport org.junit.jupiter.api.Test;\n\npublic class MyTest {\n    @Test\n    public void test() {\n        assertEquals(1, 1, \"message\");\n        assertThat(\"test\", true);\n        any();\n    }\n}\n", edited(&source, &uri, &edit));
@@ -128,7 +128,7 @@ fn test_ambiguous_static_imports() {
 fn test_duplicate_static_imports() {
     let (mut ws, _) = setup();
     ws.import_projects(&["maven/salut6"]);
-    let root = ws.project_root("salut6");
+    let root = ws.project_root("foo.bar-salut6");
     let uri = file_uri(&root.join("src/test/java/org/sample/MyTest.java"));
     let source = ws.read(&uri);
     assert_eq!(
@@ -137,7 +137,7 @@ fn test_duplicate_static_imports() {
     );
     favorites(&mut ws, &["org.assertj.core.api.Assertions.*"], 99);
     ws.assert_is_maven_project(&root);
-    assert!(organize(&mut ws, &uri).is_null());
+    assert_eq!(json!({}), organize(&mut ws, &uri)["changes"]);
     let uri = file_uri(&root.join("src/test/java/org/sample/MyTest2.java"));
     let source = ws.read(&uri);
     let edit = organize(&mut ws, &uri);
@@ -156,7 +156,7 @@ fn test_remove_static_imports() {
     let (mut ws, _) = setup();
     ws.import_projects(&["maven/salut4"]);
     let uri = file_uri(
-        &ws.project_root("salut4")
+        &ws.project_root("foo.bar-salut4")
             .join("src/test/java/org/sample/Test1.java"),
     );
     assert_eq!(
@@ -167,7 +167,61 @@ fn test_remove_static_imports() {
             .count()
     );
     favorites(&mut ws, &["org.sample.Test2.*"], 1);
-    let project = ws.project_root("salut4");
+    let project = ws.project_root("foo.bar-salut4");
     ws.assert_is_maven_project(&project);
-    assert!(organize(&mut ws, &uri).is_null());
+    assert_eq!(json!({}), organize(&mut ws, &uri)["changes"]);
+}
+
+fn modular(with_alternative: bool) -> (Workspace, std::path::PathBuf, String) {
+    let mut ws = Workspace::new();
+    let options = common::modules::java9(test_default_options());
+    let root = ws.new_empty_project(&options);
+    ws.init_options["extendedClientCapabilities"] = json!({"executeClientCommandSupport": true});
+    let module = common::modules::setup_modular_project(&mut ws, &root, &options, with_alternative, DEMO);
+    (ws, root, module)
+}
+
+const DEMO: &str = "module demo {\n}\n";
+const APP: &str = "package demo;\nclass App { One one; }\n";
+
+#[test]
+fn test_source_action_and_proposal_add_module_requirement() {
+    let (mut ws, root, module) = modular(false);
+    let source = ws.create_cu(&root, "src", "demo", "App.java", APP);
+    let edit = organize(&mut ws, &source);
+    assert_eq!(2, edit["changes"].as_object().unwrap().len(), "{edit:#}");
+    assert!(edited(APP, &source, &edit).contains("import dep.One;"));
+    assert!(edited(DEMO, &module, &edit).contains("requires dependency;"));
+
+    let actions = ws.request(
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": source}, "range": range(0,0,0,0),
+        "context": {"diagnostics": [], "only": ["source.organizeImports"]}}),
+    );
+    let action = &actions.as_array().unwrap()[0];
+    let edit = if action["edit"].is_null() { ws.request("codeAction/resolve", action.clone())["edit"].clone() } else { action["edit"].clone() };
+    assert_eq!(2, edit["changes"].as_object().unwrap().len(), "{edit:#}");
+    assert!(edited(APP, &source, &edit).contains("import dep.One;"));
+    assert!(edited(DEMO, &module, &edit).contains("requires dependency;"));
+}
+
+#[test]
+fn test_organize_imports_choice_and_cancellation() {
+    let (mut ws, root, module) = modular(true);
+    let alternative = ws.dir.join("alternative");
+    ws.create_cu(&alternative, "src", "alternative", "One.java", "package alternative; public class One {}");
+    let source = ws.create_cu(&root, "src", "demo", "App.java", APP);
+    ws.client().request_handlers.insert("workspace/executeClientCommand".into(), Box::new(|_| Value::Null));
+    assert!(organize(&mut ws, &source).is_null());
+
+    ws.client().request_handlers.insert(
+        "workspace/executeClientCommand".into(),
+        Box::new(|msg| {
+            let candidates = msg["params"]["arguments"][1][0]["candidates"].as_array().unwrap();
+            json!([candidates.iter().find(|c| c["fullyQualifiedName"] == "dep.One").expect("dep.One was not offered")])
+        }),
+    );
+    let chosen = organize(&mut ws, &source);
+    assert!(edited(APP, &source, &chosen).contains("import dep.One;"));
+    assert!(edited(DEMO, &module, &chosen).contains("requires dependency;"));
 }

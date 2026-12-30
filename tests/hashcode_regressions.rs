@@ -522,7 +522,7 @@ fn override_comment_variables_and_object_see_tags() {
     assert!(!s.contains("${"));
 }
 #[test]
-fn java23_markdown_setting_retains_ordinary_override_template() {
+fn java23_markdown_setting_uses_the_markdown_override_template() {
     let source = "package p; public class A { int n; }";
     let (mut ws, root, uri) = setup(source, json!({"java.codeGeneration.generateComments":true}));
     let path = root.join(".settings/org.eclipse.jdt.core.prefs");
@@ -538,7 +538,8 @@ fn java23_markdown_setting_retains_ordinary_override_template() {
     open(&mut ws, &uri);
     let d = status(&mut ws, &uri, source);
     let s = generate(&mut ws, &uri, source, chosen(&d, &["n"]), false);
-    contains(&s, &["/** Ordinary equals */", "/** Ordinary hashCode */"]);
+    contains(&s, &["/// (non-Javadoc)", "/// @see java.lang.Object#hashCode()"]);
+    assert!(!s.contains("Ordinary"), "{s}");
 }
 #[test]
 fn generic_type_and_type_parameter_import_conflict() {

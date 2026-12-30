@@ -15,7 +15,7 @@ use crate::semantic_ast::resolve::parent_of_kind;
 use crate::semantic_ast::{Ast, BindingRef, Node, NodeKind};
 
 /// `JavaCore.latestSupportedJavaVersion()` of the bundled JDT core.
-const LATEST_SUPPORTED_JAVA_VERSION: &str = "26";
+use crate::project::LATEST_JAVA_VERSION as LATEST_SUPPORTED_JAVA_VERSION;
 
 /// `UnusedCodeFixCore.isUnusedImport`.
 fn is_unused_import(id: i32) -> bool {

@@ -211,8 +211,16 @@ impl Dispatcher {
                     .is_some_and(|path| p.is_main_source(&path))
         });
         let project = project.map(|p| p.name.clone());
-        self.context_from_store(&ws, version, project.as_deref(), uri.is_none(), main_only)
-            .await
+        let mut context = self
+            .context_from_store(&ws, version, project.as_deref(), uri.is_none(), main_only)
+            .await;
+        // The hidden document of a JShell script is only visible to requests about itself.
+        if let Some(uri) = uri.filter(|uri| crate::features::jshell::is_synthetic(uri)) {
+            if let Some(text) = self.store.get(uri).map(|state| state.content_string()) {
+                context.files.insert(uri.to_string(), text);
+            }
+        }
+        context
     }
 
     /// Context for the workspace project named `name` (the default project

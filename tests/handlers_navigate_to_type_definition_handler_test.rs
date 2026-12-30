@@ -18,7 +18,7 @@ fn type_definition(ws: &mut Workspace, uri: &str, line: u32, character: u32) -> 
 }
 
 fn test_class(ws: &mut Workspace, class_name: &str, line: u32, column: u32) {
-    let uri = ws.class_file_uri("salut", class_name);
+    let uri = ws.class_file_uri("foo.bar-salut", class_name);
     let definitions = type_definition(ws, &uri, line, column);
     assert!(!definitions.is_null());
     let definitions = definitions.as_array().unwrap();
@@ -49,9 +49,9 @@ fn test_local_variable() {
 #[test]
 fn test_disassembled_source() {
     let mut ws = setup();
-    ws.use_upstream_maven_test_jdk("salut", "1.8");
+    ws.use_upstream_maven_test_jdk("foo.bar-salut", "1.8");
     let class_name = "javax.tools.Tool";
-    let uri = ws.class_file_uri("salut", class_name);
+    let uri = ws.class_file_uri("foo.bar-salut", class_name);
     let definitions = type_definition(&mut ws, &uri, 11, 12);
     let definitions = definitions.as_array().unwrap();
     assert_eq!(1, definitions.len(), "No definition found for {class_name}");
@@ -76,7 +76,7 @@ fn test_external_class_field() {
 fn test_no_class_content_support() {
     let mut ws = setup();
     ws.init_options = json!({ "extendedClientCapabilities": { "classFileContentsSupport": false } });
-    let uri = ws.class_file_uri("salut", "org.apache.commons.lang3.StringUtils");
+    let uri = ws.class_file_uri("foo.bar-salut", "org.apache.commons.lang3.StringUtils");
     let definitions = type_definition(&mut ws, &uri, 20, 26);
     assert!(definitions.is_null());
 }

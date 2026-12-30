@@ -612,13 +612,53 @@ final class SignatureHelpService {
         MethodDeclaration decl = declaration(ctx, m);
         c.parameterNames = parameterNames(m, decl, params.length);
         if (ctx.description && decl != null && decl.getJavadoc() != null) {
-            Javadoc doc = decl.getJavadoc();
-            String text = sourceOf(decl);
-            if (text != null) {
-                c.javadoc = text.substring(doc.getStartPosition(), doc.getStartPosition() + doc.getLength());
-            }
+            describe(decl.getJavadoc(), c);
         }
         return c;
+    }
+
+    /** {@code JavadocContentAccess2.getMethodDescription} and {@code getParameterJavadoc}. */
+    private static void describe(Javadoc doc, SigCandidate c) {
+        StringBuilder description = new StringBuilder();
+        for (Object o : doc.tags()) {
+            TagElement tag = (TagElement) o;
+            List<?> fragments = tag.fragments();
+            if (tag.getTagName() == null) {
+                append(description, fragments);
+            } else if (TagElement.TAG_PARAM.equals(tag.getTagName()) && !fragments.isEmpty()
+                    && fragments.get(0) instanceof Name name) {
+                StringBuilder parameter = new StringBuilder();
+                append(parameter, fragments.subList(1, fragments.size()));
+                if (parameter.length() > 0) {
+                    if (c.parameterDocs == null) c.parameterDocs = new java.util.LinkedHashMap<>();
+                    c.parameterDocs.put(name.toString(), parameter.toString());
+                }
+            }
+        }
+        String text = description.toString().strip();
+        c.documentation = text.isEmpty() ? null : text;
+    }
+
+    private static void append(StringBuilder out, List<?> fragments) {
+        for (Object fragment : fragments) {
+            String text;
+            if (fragment instanceof TextElement element) text = element.getText().strip();
+            else if (fragment instanceof TagElement inline) text = inlineTag(inline);
+            else continue;
+            if (out.length() > 0) out.append(' ');
+            out.append(text);
+        }
+    }
+
+    /** {@code JavadocContentAccess2.renderInlineTag} */
+    private static String inlineTag(TagElement tag) {
+        StringBuilder out = new StringBuilder();
+        for (Object fragment : tag.fragments()) {
+            if (fragment instanceof TextElement element) out.append(element.getText().strip());
+            else if (fragment instanceof Name name) out.append(name);
+        }
+        boolean code = TagElement.TAG_CODE.equals(tag.getTagName()) || TagElement.TAG_LITERAL.equals(tag.getTagName());
+        return code ? "`" + out + "`" : out.toString();
     }
 
     private static String sourceOf(ASTNode node) {

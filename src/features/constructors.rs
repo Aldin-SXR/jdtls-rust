@@ -546,16 +546,7 @@ fn constructor_stub(
     let block = rewrite.new_block(body);
     rewrite.put_child(method, "body", block);
     if comments {
-        let markdown = profile.use_markdown
-            && options
-                .get("org.eclipse.jdt.core.compiler.compliance")
-                .and_then(|s| s.parse::<u32>().ok())
-                .is_some_and(|n| n >= 23);
-        let pattern = if markdown {
-            profile.template("markdownconstructorcomment", "")
-        } else {
-            profile.template("constructorcomment", "/**\n * ${tags}\n */")
-        };
+        let pattern = profile.comment_template("constructorcomment", options);
         let mut tags: Vec<_> = if types.is_empty() {
             Vec::new()
         } else {

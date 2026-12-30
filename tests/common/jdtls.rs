@@ -1071,23 +1071,25 @@ fn walk_dirs(root: &Path) -> Vec<PathBuf> {
 }
 
 fn project_name_of(dir: &Path) -> Option<String> {
+    // `MavenProjectImporter.DEFAULT_PROJECT_NAME_TEMPLATE`: [groupId]-[artifactId]
+    if let Ok(s) = std::fs::read_to_string(dir.join("pom.xml")) {
+        if let Ok(doc) = roxmltree::Document::parse(&s) {
+            let child = |n: roxmltree::Node<'_, '_>, name: &str| {
+                n.children().find(|c| c.has_tag_name(name)).and_then(|c| c.text()).map(|t| t.trim().to_owned())
+            };
+            let project = doc.root_element();
+            let parent = project.children().find(|n| n.has_tag_name("parent"));
+            let group = child(project, "groupId").or_else(|| child(parent?, "groupId"));
+            if let (Some(group), Some(artifact)) = (group, child(project, "artifactId")) {
+                return Some(format!("{group}-{artifact}"));
+            }
+        }
+    }
     if let Ok(s) = std::fs::read_to_string(dir.join(".project")) {
         if let Some(start) = s.find("<name>") {
             let rest = &s[start + 6..];
             if let Some(end) = rest.find("</name>") {
                 return Some(rest[..end].trim().to_owned());
-            }
-        }
-    }
-    if let Ok(s) = std::fs::read_to_string(dir.join("pom.xml")) {
-        if let Ok(doc) = roxmltree::Document::parse(&s) {
-            let artifact = doc
-                .root_element()
-                .children()
-                .find(|n| n.has_tag_name("artifactId"))
-                .and_then(|n| n.text());
-            if let Some(artifact) = artifact {
-                return Some(artifact.trim().to_owned());
             }
         }
     }
@@ -1159,6 +1161,15 @@ pub fn apply_edits(text: &str, edits: &[Value]) -> String {
 /// jdt.ls `TestOptions.getDefaultOptions()`: `JavaCore.getDefaultOptions()`
 /// (JDT 3.46 defaults, generated from the oracle's jars) with the
 /// `TestOptions` overrides and 1.8 compliance.
+/// The default options at the level of the upstream test VM.
+pub fn test_default_options_java21() -> BTreeMap<String, String> {
+    let mut options = test_default_options();
+    for key in ["compliance", "source", "codegen.targetPlatform"] {
+        options.insert(format!("org.eclipse.jdt.core.compiler.{key}"), "21".to_owned());
+    }
+    options
+}
+
 pub fn test_default_options() -> BTreeMap<String, String> {
     let pairs: &[(&str, &str)] = &[
         ("org.eclipse.jdt.core.compiler.annotation.inheritNullAnnotations", "disabled"),

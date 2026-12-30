@@ -185,7 +185,7 @@ impl<'a> ReplacementProvider<'a> {
             let start = proposal.replace_start.max(0) as usize;
             let end = proposal.replace_end.max(proposal.replace_start).max(0) as usize;
             let to_replace = self.doc.get(start, end - start);
-            if default_text.starts_with(&to_replace) {
+            if !matches!(proposal.kind, kind::KEYWORD | kind::TYPE_REF) && default_text.starts_with(&to_replace) {
                 return default_text;
             }
         }
@@ -219,12 +219,31 @@ impl<'a> ReplacementProvider<'a> {
                 self.append_anonymous_class(&mut buffer, proposal, insert, replace);
             }
             kind::LAMBDA_EXPRESSION => self.append_lambda(&mut buffer, proposal),
+            kind::KEYWORD => {
+                self.append_replacement_string(&mut buffer, proposal, false, rewrite);
+                self.append_space_after_keyword(&mut buffer, proposal);
+            }
             _ => {
                 let overloaded = item.label_details.as_ref().and_then(|d| d.detail.as_deref()) == Some("(...)");
                 self.append_replacement_string(&mut buffer, proposal, overloaded, rewrite);
             }
         }
         buffer
+    }
+
+    /// `appendSpaceAfterKeyword`.
+    fn append_space_after_keyword(&self, buffer: &mut String, p: &Proposal) {
+        const NEEDING_TRAILING_SPACE: [&str; 12] = [
+            "public", "private", "protected", "static", "void", "class", "interface", "extends", "implements", "return", "new", "import",
+        ];
+        if !NEEDING_TRAILING_SPACE.contains(&p.completion()) {
+            return;
+        }
+        let end = p.replace_end.max(0) as usize;
+        if end < self.doc.len() && matches!(self.doc.char_at(end), ' ' | '\t') {
+            return;
+        }
+        buffer.push(' ');
     }
 
     fn append_lambda(&self, buffer: &mut String, p: &Proposal) {

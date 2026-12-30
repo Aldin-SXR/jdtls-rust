@@ -59,7 +59,7 @@ fn list(v: &Value) -> &Vec<Value> {
 #[test]
 fn test_type_hierarchy() {
     let mut ws = setup();
-    let uri = file_uri(&ws, "salut", "src/main/java/org/sample/TestJavadoc.java");
+    let uri = file_uri(&ws, "foo.bar-salut", "src/main/java/org/sample/TestJavadoc.java");
     let item = type_hierarchy(&mut ws, &uri, 4, 20, BOTH, 1);
     assert!(!item.is_null());
     assert_eq!(item["name"], "TestJavadoc");
@@ -73,7 +73,7 @@ fn test_type_hierarchy() {
 #[test]
 fn test_super_type_hierarchy() {
     let mut ws = setup();
-    let uri = file_uri(&ws, "salut", "src/main/java/org/sample/CallHierarchy.java");
+    let uri = file_uri(&ws, "foo.bar-salut", "src/main/java/org/sample/CallHierarchy.java");
     let item = type_hierarchy(&mut ws, &uri, 7, 27, PARENTS, 1);
     assert!(!item.is_null());
     assert_eq!(item["name"], "CallHierarchy$FooBuilder");
@@ -92,7 +92,7 @@ fn test_super_type_hierarchy() {
 #[test]
 fn test_sub_type_hierarchy() {
     let mut ws = setup();
-    let uri = file_uri(&ws, "salut", "src/main/java/org/sample/CallHierarchy.java");
+    let uri = file_uri(&ws, "foo.bar-salut", "src/main/java/org/sample/CallHierarchy.java");
     let item = type_hierarchy(&mut ws, &uri, 2, 43, CHILDREN, 2);
     assert!(!item.is_null());
     assert_eq!(item["name"], "Builder");
@@ -125,7 +125,7 @@ fn test_multiple_projects() {
 fn test_method_hierarchy() {
     let mut ws = setup();
     ws.import_projects(&["maven/type-hierarchy"]);
-    let uri = file_uri(&ws, "type-hierarchy", "src/main/java/org/example/Zero.java");
+    let uri = file_uri(&ws, "type-hierarchy-type-hierarchy", "src/main/java/org/example/Zero.java");
     let zero = type_hierarchy(&mut ws, &uri, 3, 17, BOTH, 1); // public void f[o]o()
 
     // do not show java.lang.Object if target method isn't from there

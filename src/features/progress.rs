@@ -95,6 +95,54 @@ impl ClientPreferences for crate::features::client_caps::ClientPreferences {
     }
 }
 
+/// Reports the end of a delegate command that named no task of its own, before its answer.
+pub async fn finish_background_task(client: &Client) {
+    struct Current;
+    impl PreferenceManager for Current {
+        fn client_preferences(&self) -> Option<Arc<dyn ClientPreferences>> {
+            Some(Arc::new(Current))
+        }
+    }
+    impl ClientPreferences for Current {
+        fn is_progress_report_supported(&self) -> bool {
+            crate::features::client_caps::is_progress_report_supported()
+        }
+        fn is_work_done_progress_supported(&self) -> bool {
+            crate::features::client_caps::is_work_done_progress_supported()
+        }
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    ProgressReporterManager::new(Some(Arc::new(LspLanguageClient { tx })), Some(Arc::new(Current))).default_monitor().done();
+    let mut messages = Vec::new();
+    while let Ok(message) = rx.try_recv() {
+        messages.push(message);
+    }
+    // The answer doesn't wait for the client to accept the progress token.
+    if messages.iter().any(|m| matches!(m, Outgoing::CreateProgress(_))) {
+        let client = client.clone();
+        tokio::spawn(async move {
+            for message in messages {
+                deliver(&client, message).await;
+            }
+        });
+    } else {
+        for message in messages {
+            deliver(client, message).await;
+        }
+    }
+}
+
+async fn deliver(client: &Client, message: Outgoing) {
+    match message {
+        Outgoing::ProgressReport(r) => client.send_notification::<ProgressReportNotification>(r).await,
+        Outgoing::StatusReport(r) => client.send_notification::<StatusReportNotification>(r).await,
+        Outgoing::CreateProgress(p) => {
+            let _ = client.send_request::<WorkDoneProgressCreate>(p).await;
+        }
+        Outgoing::NotifyProgress(p) => client.send_notification::<Progress>(p).await,
+    }
+}
+
 enum Outgoing {
     ProgressReport(ProgressReport),
     StatusReport(StatusReport),
@@ -113,14 +161,7 @@ impl LspLanguageClient {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Outgoing>();
         tokio::spawn(async move {
             while let Some(message) = rx.recv().await {
-                match message {
-                    Outgoing::ProgressReport(r) => client.send_notification::<ProgressReportNotification>(r).await,
-                    Outgoing::StatusReport(r) => client.send_notification::<StatusReportNotification>(r).await,
-                    Outgoing::CreateProgress(p) => {
-                        let _ = client.send_request::<WorkDoneProgressCreate>(p).await;
-                    }
-                    Outgoing::NotifyProgress(p) => client.send_notification::<Progress>(p).await,
-                }
+                deliver(&client, message).await;
             }
         });
         Self { tx }

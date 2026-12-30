@@ -511,10 +511,6 @@ struct FinalChange {
 
 #[tower_lsp::async_trait]
 impl LazyChange for FinalChange {
-    fn changes_only(&self) -> bool {
-        true
-    }
-
     async fn compute(&self, _env: &Env<'_>) -> anyhow::Result<Vec<CuChange>> {
         Ok(vec![CuChange::rewrite(self.rewrite.clone())])
     }
@@ -582,19 +578,60 @@ fn variable_names(node: Node<'_>) -> Vec<String> {
     }
 }
 
+/// `CodeActionUtility.findASTNode(coveredNodes, coveringNode, FieldDeclaration.class)`.
+fn field_declaration<'a>(covered: &[Node<'a>], covering: Option<Node<'a>>) -> Option<Node<'a>> {
+    covered.iter().copied().chain(covering).find_map(infer_field)
+}
+
+/// `CodeActionUtility.inferASTNode(node, FieldDeclaration.class)`.
+fn infer_field(node: Node<'_>) -> Option<Node<'_>> {
+    let mut current = Some(node);
+    while let Some(n) = current {
+        if n.is(NodeKind::FieldDeclaration) {
+            return Some(n);
+        }
+        if n.kind().is_body_declaration() || n.kind().is_statement() {
+            return None;
+        }
+        current = n.parent();
+    }
+    None
+}
+
+/// `getChangeFieldModifierQuickAssist(context, fieldDeclaration)`.
+fn change_field_modifier(ast: &std::sync::Arc<Ast>, field: Node<'_>) -> Option<(&'static str, String, i32, ASTRewrite)> {
+    let name = field.list("fragments").first()?.child("name")?.identifier();
+    let mut rw = ASTRewrite::new(ast.clone());
+    let copy = rw.copy_subtree(RNode::Orig(field.id));
+    let mut modifiers = rw.new_value(copy, "modifiers").list().to_vec();
+    let mut label = messages::format(messages::ls_action("ChangeFieldModifierAction_templateLabel"), &[&name]);
+    if modifiers.is_empty() {
+        label = messages::ls_action("AddFieldModifierAction_templateLabel").to_owned();
+        let private = rw.new_modifier("private");
+        rw.put_list(copy, "modifiers", vec![private]);
+        modifiers.push(private);
+    }
+    super::unresolved_elements::new_method::install_linked_visibility_proposals(&mut rw, &modifiers, false);
+    rw.replace(RNode::Orig(field.id), Some(copy));
+    Some((kind::QUICK_ASSIST, label, relevance::CHANGE_VISIBILITY, rw))
+}
+
 /// The final modifier entries of `SourceAssistProcessor.getSourceActionCommands`:
 /// the source action and the quick assist.
 pub async fn actions(env: &Env<'_>, req: &Request<'_>, first: usize) -> Vec<(Entry, Option<Proposal>)> {
     let mut out: Vec<(Entry, Option<Proposal>)> = Vec::new();
     let ast = &req.context.ast;
-    let mut candidates: Vec<(&str, String, Vec<Operation>)> = Vec::new();
+    let mut candidates: Vec<(&str, String, i32, ASTRewrite)> = Vec::new();
 
     if let Some(ops) = create_operations(ast, None, true, true, true) {
-        candidates.push((kind::SOURCE_GENERATE_FINAL_MODIFIERS, messages::ls_action("GenerateFinalModifiersAction_label").to_owned(), ops));
+        candidates.push((kind::SOURCE_GENERATE_FINAL_MODIFIERS, messages::ls_action("GenerateFinalModifiersAction_label").to_owned(), relevance::MAKE_VARIABLE_DECLARATION_FINAL, rewrite(ast, &ops)));
     }
 
     let covering = req.context.covering_node();
     let covered = crate::features::accessors::actions::fully_covered(req);
+    if let Some(field) = field_declaration(&covered, covering) {
+        candidates.extend(change_field_modifier(ast, field));
+    }
     let mut possible = possible_nodes(&covered);
     if possible.is_empty() {
         if let Some(covering) = covering {
@@ -611,23 +648,27 @@ pub async fn actions(env: &Env<'_>, req: &Request<'_>, first: usize) -> Vec<(Ent
         messages::ls_action("GenerateFinalModifiersAction_selectionLabel").to_owned()
     };
     if let Some(ops) = create_operations(ast, Some(&possible), true, true, true) {
-        candidates.push((kind::QUICK_ASSIST, label, ops));
+        candidates.push((kind::QUICK_ASSIST, label, relevance::MAKE_VARIABLE_DECLARATION_FINAL, rewrite(ast, &ops)));
     }
 
     let resolve = crate::features::client_caps::resolve_code_action();
-    for (action_kind, label, operations) in candidates {
+    // `proposal.getChange()` fails for a unit without a file on disk.
+    let backed = req.uri.to_file_path().map_or(req.uri.scheme() != "file", |p| p.is_file());
+    if !resolve && !backed {
+        return out;
+    }
+    for (action_kind, label, relevance, rewrite) in candidates {
         if !resolve && !crate::features::client_caps::supported_code_action_kind(action_kind) {
             continue;
         }
         if req.params.context.only.as_ref().is_some_and(|only| !only.is_empty() && !only.iter().any(|k| action_kind.starts_with(k.as_str()))) {
             continue;
         }
-        let rewrite = rewrite(ast, &operations);
-        let mut proposal = Proposal::new(label, action_kind, relevance::MAKE_VARIABLE_DECLARATION_FINAL, Change::Lazy(Box::new(FinalChange { rewrite })));
+        let mut proposal = Proposal::new(label, action_kind, relevance, Change::Lazy(Box::new(FinalChange { rewrite })));
         let index = first + out.iter().filter(|(_, p)| p.is_some()).count();
         if let Some(mut entry) = super::handler::code_action_from_proposal(env, &req.uri, &mut proposal, &req.params.context.diagnostics, resolve, index).await {
             if let CodeActionOrCommand::CodeAction(action) = &mut entry.action {
-                action.diagnostics = Some(if resolve { Vec::new() } else { req.params.context.diagnostics.clone() });
+                action.diagnostics = Some(Vec::new());
             }
             entry.data = resolve.then_some(ActionData { proposal: Some(index), priority: priority::CHANGE_MODIFIER_TO_FINAL });
             out.push((entry, resolve.then_some(proposal)));

@@ -14,7 +14,7 @@ use tower_lsp::lsp_types::Url;
 fn test_create_module_info() {
     let mut ws = Workspace::new();
     ws.import_projects(&["maven/modular-project2"]);
-    ws.use_upstream_maven_test_jdk("modular-project2", "11");
+    ws.use_upstream_maven_test_jdk("com.example-modular-project2", "11");
     let project = ws.dir.join("maven/modular-project2");
 
     let module_info_uri = ws.execute("java.project.createModuleInfo", vec![json!(dir_uri(&project))]);
