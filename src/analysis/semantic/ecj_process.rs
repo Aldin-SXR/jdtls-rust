@@ -190,27 +190,15 @@ impl EcjProcess {
     async fn send_once(&self, req: &BridgeRequest) -> Result<BridgeResponse> {
         let id = match req {
             BridgeRequest::Compile { id, .. }
-            | BridgeRequest::Complete { id, .. }
             | BridgeRequest::CodeAssist { id, .. }
             | BridgeRequest::HoverInfo { id, .. }
             | BridgeRequest::ExtractJarEntry { id, .. }
             | BridgeRequest::ReadJarEntry { id, .. }
-            | BridgeRequest::Navigate { id, .. }
-            | BridgeRequest::FindReferences { id, .. }
-            | BridgeRequest::CodeAction { id, .. }
             | BridgeRequest::SignatureHelpData { id, .. }
             | BridgeRequest::RenameTarget { id, .. }
             | BridgeRequest::RenameOccurrences { id, .. }
-            | BridgeRequest::OrganizeImports { id, .. }
             | BridgeRequest::Format { id, .. }
             | BridgeRequest::InlayHints { id, .. }
-            | BridgeRequest::CodeLens { id, .. }
-            | BridgeRequest::TypeHierarchyPrepare { id, .. }
-            | BridgeRequest::TypeHierarchySupertypes { id, .. }
-            | BridgeRequest::TypeHierarchySubtypes { id, .. }
-            | BridgeRequest::CallHierarchyPrepare { id, .. }
-            | BridgeRequest::CallHierarchyIncoming { id, .. }
-            | BridgeRequest::CallHierarchyOutgoing { id, .. }
             | BridgeRequest::NavData { id, .. }
             | BridgeRequest::ClassFileContents { id, .. }
             | BridgeRequest::ClassFileInfo { id, .. }

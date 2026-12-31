@@ -21,8 +21,6 @@ pub fn expression_keywords() -> Vec<CompletionItem> {
 /// Corresponds to JavaContextType.ID_MEMBERS in jdtls.
 pub fn class_body_snippets() -> Vec<CompletionItem> {
     vec![
-        // Note: "ctor" is generated dynamically in CompletionService.java
-        // with the actual enclosing class name substituted in.
         snippet("main", "public static main method",
             "public static void main(String[] args) {\n\t${0}\n}"),
         snippet("psvm", "public static main method",

@@ -1,13 +1,8 @@
 //! tower-lsp LanguageServer implementation.
 
 use crate::analysis::dispatcher::Dispatcher;
-use crate::analysis::semantic::code_action as ca_conv;
-use crate::analysis::semantic::definition as def_conv;
 use crate::analysis::semantic::diagnostics as diag_conv;
-use crate::analysis::semantic::protocol::{
-    BridgeCallHierarchyItem, BridgeDiagnostic, BridgeRange, BridgeResponse, BridgeTypeHierarchyItem,
-};
-use crate::analysis::semantic::NavKind;
+use crate::analysis::semantic::protocol::BridgeResponse;
 use crate::analysis::syntax::parser::JavaParser;
 use crate::analysis::syntax::{
     completion as syntax_completion, diagnostics as syntax_diagnostics,
@@ -32,32 +27,6 @@ use tower_lsp::lsp_types::{
 };
 use tower_lsp::{Client, LanguageServer};
 use tracing::{error, info, warn};
-
-fn to_bridge_diag(uri: &Url, d: &Diagnostic) -> BridgeDiagnostic {
-    BridgeDiagnostic {
-        uri: uri.to_string(),
-        start_line: d.range.start.line,
-        start_char: d.range.start.character,
-        end_line: d.range.end.line,
-        end_char: d.range.end.character,
-        severity: match d.severity {
-            Some(DiagnosticSeverity::ERROR) => 1,
-            Some(DiagnosticSeverity::WARNING) => 2,
-            Some(DiagnosticSeverity::INFORMATION) => 3,
-            Some(DiagnosticSeverity::HINT) => 4,
-            _ => 1,
-        },
-        message: d.message.clone(),
-        code: match &d.code {
-            Some(NumberOrString::String(s)) => Some(s.clone()),
-            Some(NumberOrString::Number(n)) => Some(n.to_string()),
-            None => None,
-        },
-        category_id: 0,
-        tags: None,
-        ..Default::default()
-    }
-}
 
 /// URIs whose last published diagnostics were non-empty (so a later build
 /// that clears them publishes an empty list, like jdt.ls' marker deltas).
@@ -2238,22 +2207,6 @@ impl LanguageServer for JavaLanguageServer {
             ),
         };
 
-        if self.dispatcher.is_ecj_ready().await {
-            match self
-                .dispatcher
-                .navigate(uri, offset, NavKind::Definition)
-                .await
-            {
-                Ok(BridgeResponse::Locations { locations, .. }) => {
-                    let locs = def_conv::to_lsp(&locations);
-                    if !locs.is_empty() {
-                        return Ok(Some(GotoDefinitionResponse::Array(locs)));
-                    }
-                }
-                _ => {}
-            }
-        }
-
         Ok(tree
             .as_ref()
             .and_then(|tree| syntax_navigation::definition_range(tree, &content, offset))
@@ -2283,22 +2236,6 @@ impl LanguageServer for JavaLanguageServer {
             ),
         };
 
-        if self.dispatcher.is_ecj_ready().await {
-            match self
-                .dispatcher
-                .navigate(uri, offset, NavKind::Declaration)
-                .await
-            {
-                Ok(BridgeResponse::Locations { locations, .. }) => {
-                    let locs = def_conv::to_lsp(&locations);
-                    if !locs.is_empty() {
-                        return Ok(Some(GotoDefinitionResponse::Array(locs)));
-                    }
-                }
-                _ => {}
-            }
-        }
-
         Ok(tree
             .as_ref()
             .and_then(|tree| syntax_navigation::definition_range(tree, &content, offset))
@@ -2322,28 +2259,7 @@ impl LanguageServer for JavaLanguageServer {
             }
             return Ok(locs.map(GotoDefinitionResponse::Array));
         }
-        let offset = match self.store.get(uri) {
-            None => return Ok(None),
-            Some(s) => pos_to_offset(&s.content, pos).unwrap_or(0),
-        };
-        if !self.dispatcher.is_ecj_ready().await {
-            return Ok(None);
-        }
-        match self
-            .dispatcher
-            .navigate(uri, offset, NavKind::TypeDefinition)
-            .await
-        {
-            Ok(BridgeResponse::Locations { locations, .. }) => {
-                let locs = def_conv::to_lsp(&locations);
-                if locs.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(GotoDefinitionResponse::Array(locs)))
-                }
-            }
-            _ => Ok(None),
-        }
+        Ok(None)
     }
 
     async fn goto_implementation(
@@ -2355,28 +2271,7 @@ impl LanguageServer for JavaLanguageServer {
         if let Some(locs) = navigation::implementation(&self.dispatcher, uri, pos).await {
             return Ok(Some(GotoDefinitionResponse::Array(locs)));
         }
-        let offset = match self.store.get(uri) {
-            None => return Ok(None),
-            Some(s) => pos_to_offset(&s.content, pos).unwrap_or(0),
-        };
-        if !self.dispatcher.is_ecj_ready().await {
-            return Ok(None);
-        }
-        match self
-            .dispatcher
-            .navigate(uri, offset, NavKind::Implementation)
-            .await
-        {
-            Ok(BridgeResponse::Locations { locations, .. }) => {
-                let locs = def_conv::to_lsp(&locations);
-                if locs.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(GotoDefinitionResponse::Array(locs)))
-                }
-            }
-            _ => Ok(None),
-        }
+        Ok(None)
     }
 
     // ── References ────────────────────────────────────────────────────────────
@@ -2402,18 +2297,6 @@ impl LanguageServer for JavaLanguageServer {
                 s.tree(),
             ),
         };
-
-        if self.dispatcher.is_ecj_ready().await {
-            match self.dispatcher.find_references(uri, offset).await {
-                Ok(BridgeResponse::Locations { locations, .. }) => {
-                    let locs = def_conv::to_lsp(&locations);
-                    if !locs.is_empty() {
-                        return Ok(Some(locs));
-                    }
-                }
-                _ => {}
-            }
-        }
 
         let locs = tree
             .as_ref()
@@ -2448,36 +2331,6 @@ impl LanguageServer for JavaLanguageServer {
                 s.tree(),
             ),
         };
-
-        if self.dispatcher.is_ecj_ready().await {
-            match self.dispatcher.find_references(uri, offset).await {
-                Ok(BridgeResponse::Locations { locations, .. }) => {
-                    // Only keep references in the same file
-                    let uri_str = uri.to_string();
-                    let highlights: Vec<DocumentHighlight> = locations
-                        .iter()
-                        .filter(|l| l.uri == uri_str)
-                        .map(|l| DocumentHighlight {
-                            range: Range {
-                                start: Position {
-                                    line: l.start_line,
-                                    character: l.start_char,
-                                },
-                                end: Position {
-                                    line: l.end_line,
-                                    character: l.end_char,
-                                },
-                            },
-                            kind: Some(DocumentHighlightKind::READ),
-                        })
-                        .collect();
-                    if !highlights.is_empty() {
-                        return Ok(Some(highlights));
-                    }
-                }
-                _ => {}
-            }
-        }
 
         let highlights = tree
             .as_ref()
@@ -2551,26 +2404,9 @@ impl LanguageServer for JavaLanguageServer {
     // ── Code Action ────────────────────────────────────────────────────────────
 
     async fn code_action(&self, params: CodeActionParams) -> LspResult<Option<CodeActionResponse>> {
-        let uri = &params.text_document.uri;
         if !self.dispatcher.is_ecj_ready().await {
             return Ok(None);
         }
-
-        let bridge_range = BridgeRange {
-            start_line: params.range.start.line,
-            start_char: params.range.start.character,
-            end_line: params.range.end.line,
-            end_char: params.range.end.character,
-        };
-
-        let bridge_diags = params
-            .context
-            .diagnostics
-            .iter()
-            .filter(|d| d.source.as_deref() == Some(diag_conv::SERVER_SOURCE_ID))
-            .map(|d| to_bridge_diag(uri, d))
-            .collect::<Vec<_>>();
-        let has_java_problems = !bridge_diags.is_empty();
 
         // jdt.ls `CodeActionHandler` (Rust port).
         let env = self.format_env().await;
@@ -2581,61 +2417,8 @@ impl LanguageServer for JavaLanguageServer {
         };
         let mut lsp_actions = crate::correction::handler::code_actions(&cenv, &params).await;
 
-        // The Rust port covers every jdt.ls correction; the old hand-written bridge actions added
-        // titles jdt.ls never offers (e.g. "Extract 'x' to field" on a method name, bare
-        // `@SuppressWarnings("x")`), so they are off unless explicitly requested for debugging.
-        if std::env::var("JDTLS_LEGACY_ACTIONS").is_ok() && crate::features::client_caps::supported_code_action_kind(
-            CodeActionKind::QUICKFIX.as_str(),
-        ) {
-            if let Ok(BridgeResponse::CodeActions { actions, .. }) = self
-                .dispatcher
-                .code_action(uri, bridge_range, bridge_diags)
-                .await
-            {
-                let titles: std::collections::HashSet<String> = lsp_actions
-                    .iter()
-                    .map(|a| match a {
-                        CodeActionOrCommand::CodeAction(c) => c.title.clone(),
-                        CodeActionOrCommand::Command(c) => c.title.clone(),
-                    })
-                    .collect();
-                let rust_extract_kinds: std::collections::HashSet<String> = lsp_actions
-                    .iter()
-                    .filter_map(|a| match a {
-                        CodeActionOrCommand::CodeAction(c) => c.kind.as_ref().map(|k| k.as_str().to_owned()),
-                        CodeActionOrCommand::Command(_) => None,
-                    })
-                    .filter(|k| k.starts_with("refactor.extract"))
-                    .collect();
-                lsp_actions.extend(
-                    ca_conv::to_lsp(&actions)
-                        .into_iter()
-                        .filter(|a| !a.kind.as_ref().is_some_and(|k| rust_extract_kinds.contains(k.as_str())))
-                        .filter(|a| {
-                            a.kind.as_ref().is_some_and(|kind| {
-                                (kind.as_str() != CodeActionKind::QUICKFIX.as_str()
-                                    || has_java_problems)
-                                    && params.context.only.as_ref().is_none_or(|only| {
-                                        only.is_empty()
-                                            || only.iter().any(|requested| {
-                                                kind.as_str().starts_with(requested.as_str())
-                                            })
-                                    })
-                            })
-                        })
-                        .filter(|a| {
-                            !titles.contains(&a.title)
-                                && !crate::correction::handler::is_superseded_legacy_action(
-                                    &a.title,
-                                )
-                        })
-                        .map(CodeActionOrCommand::CodeAction),
-                );
-            }
-        }
         // `CodeActionComparator`: quick fixes, refactorings, quick assists, then source actions.
-        // The bridge's remaining actions were appended after the sorted ones; a stable sort by the
-        // kind keeps the order within a kind.
+        // A stable sort by the kind keeps the order within a kind.
         fn kind_ordinal(action: &CodeActionOrCommand) -> i32 {
             let CodeActionOrCommand::CodeAction(action) = action else { return 3000 };
             match action.kind.as_ref().map(|k| k.as_str()) {
@@ -2991,81 +2774,6 @@ impl LanguageServer for JavaLanguageServer {
             crate::features::progress::finish_background_task(&self.client).await;
         }
         result
-    }
-}
-
-fn bridge_type_hierarchy_item_to_lsp(item: &BridgeTypeHierarchyItem) -> TypeHierarchyItem {
-    let uri = Url::parse(&item.uri).unwrap_or_else(|_| Url::parse("file:///unknown").unwrap());
-    TypeHierarchyItem {
-        name: item.name.clone(),
-        kind: match item.kind {
-            10 => SymbolKind::ENUM,
-            11 => SymbolKind::INTERFACE,
-            _ => SymbolKind::CLASS,
-        },
-        tags: None,
-        detail: item.detail.clone(),
-        uri,
-        range: Range {
-            start: Position {
-                line: item.start_line,
-                character: item.start_char,
-            },
-            end: Position {
-                line: item.end_line,
-                character: item.end_char,
-            },
-        },
-        selection_range: Range {
-            start: Position {
-                line: item.sel_start_line,
-                character: item.sel_start_char,
-            },
-            end: Position {
-                line: item.sel_end_line,
-                character: item.sel_end_char,
-            },
-        },
-        data: item
-            .data
-            .as_ref()
-            .map(|s| serde_json::Value::String(s.clone())),
-    }
-}
-
-fn bridge_call_hierarchy_item_to_lsp(item: &BridgeCallHierarchyItem) -> CallHierarchyItem {
-    let uri = Url::parse(&item.uri).unwrap_or_else(|_| Url::parse("file:///unknown").unwrap());
-    CallHierarchyItem {
-        name: item.name.clone(),
-        kind: match item.kind {
-            9 => SymbolKind::CONSTRUCTOR,
-            5 => SymbolKind::CLASS,
-            _ => SymbolKind::METHOD,
-        },
-        tags: None,
-        detail: item.detail.clone(),
-        uri,
-        range: Range {
-            start: Position {
-                line: item.start_line,
-                character: item.start_char,
-            },
-            end: Position {
-                line: item.end_line,
-                character: item.end_char,
-            },
-        },
-        selection_range: Range {
-            start: Position {
-                line: item.sel_start_line,
-                character: item.sel_start_char,
-            },
-            end: Position {
-                line: item.sel_end_line,
-                character: item.sel_end_char,
-            },
-        },
-        data: None,
     }
 }
 

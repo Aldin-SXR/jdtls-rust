@@ -1,8 +1,8 @@
 //! Routes analysis requests to the appropriate layer (tree-sitter or ECJ bridge).
 
 use super::semantic::ecj_process::next_id;
-use super::semantic::protocol::{BridgeDiagnostic, BridgeRange};
-use super::semantic::{BridgeRequest, BridgeResponse, EcjProcess, NavKind};
+use super::semantic::protocol::BridgeDiagnostic;
+use super::semantic::{BridgeRequest, BridgeResponse, EcjProcess};
 use crate::config::Config;
 use crate::document_store::DocumentStore;
 use crate::project::Workspace;
@@ -728,36 +728,6 @@ impl Dispatcher {
         })
     }
 
-    /// `content_snapshot` is the content of `uri` at the time `offset` was computed.
-    /// It overrides the store entry so ECJ sees the same content the offset was derived from,
-    /// avoiding a race between `didChange` and `completion`.
-    pub async fn complete(
-        &self,
-        uri: &Url,
-        offset: usize,
-        import_prefix: Option<String>,
-        content_snapshot: String,
-    ) -> Result<BridgeResponse> {
-        let RequestContext {
-            mut files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(None).await;
-        files.insert(uri.to_string(), content_snapshot);
-        self.send(BridgeRequest::Complete {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
-            offset,
-            import_prefix,
-        })
-        .await
-    }
-
     /// Element data for hover at a UTF-16 position (see `features::hover`).
     /// `standalone` is the disk content of a file the store does not know
     /// (jdt.ls resolves such files into the default project).
@@ -829,75 +799,6 @@ impl Dispatcher {
         .await
     }
 
-    pub async fn navigate(
-        &self,
-        uri: &Url,
-        offset: usize,
-        kind: NavKind,
-    ) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(Some(uri)).await;
-        self.send(BridgeRequest::Navigate {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
-            offset,
-            kind,
-        })
-        .await
-    }
-
-    pub async fn find_references(&self, uri: &Url, offset: usize) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(Some(uri)).await;
-        self.send(BridgeRequest::FindReferences {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
-            offset,
-        })
-        .await
-    }
-
-    pub async fn code_action(
-        &self,
-        uri: &Url,
-        range: BridgeRange,
-        diagnostics: Vec<BridgeDiagnostic>,
-    ) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(Some(uri)).await;
-        self.send(BridgeRequest::CodeAction {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
-            range,
-            diagnostics,
-        })
-        .await
-    }
-
     pub async fn signature_help_data(
         &self,
         uri: &Url,
@@ -964,42 +865,6 @@ impl Dispatcher {
             uris,
             names,
             package_name,
-        })
-        .await
-    }
-
-    pub async fn organize_imports(&self, uri: &Url) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(Some(uri)).await;
-        self.send(BridgeRequest::OrganizeImports {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
-        })
-        .await
-    }
-
-    pub async fn code_lens(&self, uri: &Url) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(Some(uri)).await;
-        self.send(BridgeRequest::CodeLens {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
         })
         .await
     }
@@ -1139,126 +1004,6 @@ impl Dispatcher {
                 } else { (options, cfg.source_compatibility.clone()) }
             },
         }
-    }
-
-    pub async fn type_hierarchy_prepare(&self, uri: &Url, offset: usize) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(Some(uri)).await;
-        self.send(BridgeRequest::TypeHierarchyPrepare {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
-            offset,
-        })
-        .await
-    }
-
-    pub async fn type_hierarchy_supertypes(&self, data: String) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(None).await;
-        self.send(BridgeRequest::TypeHierarchySupertypes {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            data,
-        })
-        .await
-    }
-
-    pub async fn type_hierarchy_subtypes(&self, data: String) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(None).await;
-        self.send(BridgeRequest::TypeHierarchySubtypes {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            data,
-        })
-        .await
-    }
-
-    pub async fn call_hierarchy_prepare(&self, uri: &Url, offset: usize) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(Some(uri)).await;
-        self.send(BridgeRequest::CallHierarchyPrepare {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
-            offset,
-        })
-        .await
-    }
-
-    pub async fn call_hierarchy_incoming(
-        &self,
-        uri: &Url,
-        offset: usize,
-    ) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(Some(uri)).await;
-        self.send(BridgeRequest::CallHierarchyIncoming {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
-            offset,
-        })
-        .await
-    }
-
-    pub async fn call_hierarchy_outgoing(
-        &self,
-        uri: &Url,
-        offset: usize,
-    ) -> Result<BridgeResponse> {
-        let RequestContext {
-            files,
-            classpath,
-            source_level,
-            options,
-        } = self.context_for(Some(uri)).await;
-        self.send(BridgeRequest::CallHierarchyOutgoing {
-            id: next_id(),
-            files,
-            classpath,
-            source_level,
-            options,
-            uri: uri.to_string(),
-            offset,
-        })
-        .await
     }
 
     pub async fn shutdown_ecj(&self) {

@@ -398,10 +398,8 @@ fixtures, diagnostic inputs, kind restrictions and edit assertions.
   code-action assertions require, and expects the upstream `Organize imports`
   label. Its 95 tests pass. The minimal lms-monaco capability fixture is retained.
 * **Remaining:** most correction processors are still unported, including several
-  empty scaffolds. The compatibility bridge still supplies unported fixes,
-  refactors and generation actions, with incomplete ordering/metadata/resolve
-  parity. Import candidate search still uses the old bridge implementation;
-  ambiguous imports, sorting, wildcards and static imports need dedicated ports.
+  empty scaffolds. The compatibility bridge's own actions and its import
+  candidate search have since been removed; ambiguous imports, sorting, wildcards and static imports need dedicated ports.
   Active AST tracking across other editor handlers, invalid proposal errors,
   snippet edits and full project-setting refresh on compiler-ignore actions also
   remain. Lifecycle dead-code and unimplemented-method fixes are now enabled
@@ -547,7 +545,7 @@ All 44 `TypeMismatchQuickFixTest` methods are ported and pass on Rust and on jdt
   incompatible return types and throws clauses, and foreach variable types. JLS 5.5 cast
   compatibility is computed in Rust over the binding graph.
 * The bridge exports primitive well-known types for every AST and bindings for
-  annotation type members. The legacy bridge "Cast to" action is filtered out.
+  annotation type members.
 * Parameter mismatches reuse the sender-type proposals ("Let 'X' implement 'Y'",
   "Change 'X' to compatible type").
 * The bridge resolves source types through their package fragment (folder), as JDT does,
@@ -592,8 +590,7 @@ jdt.ls 1.58.0.
   proposals only. Creating types, import-only and qualify-type proposals, project setup
   fixes and the enhanced-for loop variable remain unported.
 * The bridge sends qualifier-type members and compatibility data for unresolved field
-  references; the old bridge "Create local variable/parameter/field/constant" actions are
-  dropped. JDT's insert-after-previous-element placement is used by the new proposals
+  references. JDT's insert-after-previous-element placement is used by the new proposals
   only, not yet globally in the Rust `ASTRewrite`.
 
 ## Chain/lazy-resolve completion and extract refactoring groundwork (2026-10-07)
