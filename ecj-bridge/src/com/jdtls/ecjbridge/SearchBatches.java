@@ -67,7 +67,29 @@ final class SearchBatches {
      * when its result is asked for.
      */
     static <T> Iterable<T> inOrder(List<Supplier<T>> batches) {
-        int window = batches.size() < 2 ? 1 : window();
+        return inOrder(batches, POOL, batches.size() < 2 ? 1 : window());
+    }
+
+    /** Threads for tasks that decompile one class each: they hold little memory, so only the processors limit them. */
+    private static final int SMALL_THREADS = Math.max(THREADS, Math.min(4, Runtime.getRuntime().availableProcessors() - 1));
+
+    private static final ThreadPoolExecutor SMALL_POOL = new ThreadPoolExecutor(SMALL_THREADS, SMALL_THREADS, 30,
+            TimeUnit.SECONDS, new LinkedBlockingQueue<>(), runnable -> {
+                Thread thread = new Thread(runnable, "ecj-decompile");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    static {
+        SMALL_POOL.allowCoreThreadTimeOut(true);
+    }
+
+    /** {@link #inOrder} for tasks of one class each. */
+    static <T> Iterable<T> smallInOrder(List<Supplier<T>> tasks) {
+        return inOrder(tasks, SMALL_POOL, tasks.size() < 2 || SMALL_THREADS < 2 ? 1 : SMALL_THREADS * 4);
+    }
+
+    private static <T> Iterable<T> inOrder(List<Supplier<T>> batches, ThreadPoolExecutor pool, int window) {
         if (window < 2) {
             return () -> new Iterator<>() {
                 private int next;
@@ -93,14 +115,14 @@ final class SearchBatches {
             private void fill() {
                 while (submitted < batches.size() && ahead.size() < window) {
                     Supplier<T> batch = batches.get(submitted++);
-                    ahead.add(POOL.submit(() -> {
+                    ahead.add(pool.submit(() -> {
                         Map<String, String> previous = BridgeOptions.current();
                         BridgeOptions.setCurrent(requestOptions);
                         long started = System.nanoTime();
                         try {
                             return batch.get();
                         } finally {
-                            if (PerfTrace.ENABLED) {
+                            if (PerfTrace.ENABLED && pool == POOL) {
                                 PerfTrace.line("  search batch took=" + (System.nanoTime() - started) / 1000);
                             }
                             BridgeOptions.setCurrent(previous);

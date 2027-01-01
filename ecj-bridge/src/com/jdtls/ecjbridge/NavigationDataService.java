@@ -331,6 +331,8 @@ final class NavigationDataService {
         final Map<String, Unit> typeOwners = new HashMap<>();
         /** Elements searched by `references` ("<includeDeclaration>|<key>"). */
         final List<String> searched = new ArrayList<>();
+        /** Signature of the parameterized type selected for `references`, else null. */
+        String selectedSignature;
         /** Library roots searched by `references`. */
         final Set<String> scannedLibraries = new LinkedHashSet<>();
         final Map<String, List<Map<String, Object>>> sourceOutlines = new HashMap<>();
@@ -804,11 +806,17 @@ final class NavigationDataService {
 
     /** Parse a class file's contents on its own (no project sources). */
     static Unit parseClassFile(ClassFileDesc desc, Options options) {
+        return parseClassFile(desc, options, true);
+    }
+
+    static Unit parseClassFile(ClassFileDesc desc, Options options, boolean recovery) {
         String contents = ClassFileService.contents(desc, options.attachments);
         if (contents == null || contents.isBlank()) {
             return null;
         }
         ASTParser parser = newParser(options);
+        parser.setBindingsRecovery(recovery);
+        parser.setStatementsRecovery(recovery);
         Map<String, String> compilerOptions = BridgeOptions.map(options.sourceLevel);
         compilerOptions.put("org.eclipse.jdt.core.compiler.ignoreUnnamedModuleForSplitPackage", "enabled");
         parser.setCompilerOptions(compilerOptions);
@@ -1851,6 +1859,7 @@ final class NavigationDataService {
             return locations;
         }
         Options o = units.options;
+        units.selectedSignature = parameterizedSignature(u, offset, element);
         searchOrName(units, element, o.includeDeclaration, locations, run);
         if (o.includeAccessors && element instanceof IVariableBinding field && field.isField()) {
             ITypeBinding owner = field.getDeclaringClass();
@@ -1876,6 +1885,17 @@ final class NavigationDataService {
             }
         }
         return locations;
+    }
+
+    /** The signature JDT's pattern takes type arguments from: that of a parameterized type selected by name. */
+    private static String parameterizedSignature(Unit u, int offset, IBinding element) {
+        if (!(element instanceof ITypeBinding) || !(NodeFinder.perform(u.cu, offset, 0) instanceof SimpleName name)) return null;
+        ASTNode type = name.getParent();
+        while (type instanceof Name) type = type.getParent();
+        if (type instanceof SimpleType && type.getParent() instanceof ParameterizedType outer && outer.getType() == type) type = outer;
+        ITypeBinding binding = type instanceof Type selected ? selected.resolveBinding() : null;
+        if (binding == null || !binding.isParameterizedType() || !key(binding).equals(key(element))) return null;
+        return new org.eclipse.jdt.core.BindingKey(binding.getKey()).toSignature();
     }
 
     private static void searchOrName(Units units, IBinding element, boolean includeDeclaration, List<RawLocation> out,
@@ -1988,7 +2008,7 @@ final class NavigationDataService {
         units.ensureCandidates(referenceIdentifiers(element));
         int sourceCandidateCount = 0;
         for (Unit u : units.sourceUnits()) {
-            List<int[]> matches = matches(u, element, key, includeDeclaration, false);
+            List<int[]> matches = matches(u, element, key, includeDeclaration);
             if (!matches.isEmpty()) sourceCandidateCount++;
             for (int[] m : matches) {
                 RawLocation location = u.location(m[0], m[1]);
@@ -2008,10 +2028,10 @@ final class NavigationDataService {
         // Candidates grouped by their top-level class file (one source/decompiled unit each).
         Map<String, ClassFileDesc> tops = new java.util.LinkedHashMap<>();
         Map<String, ClassFileDesc> searchUnits = new HashMap<>();
-        Map<String, ClassFileDesc> firstCandidate = new java.util.HashMap<>();
         Map<String, List<ClassFileDesc>> candidatesByTop = new HashMap<>();
         ClassFileDesc home = classFileOf(units.options, topLevel(cfType));
         boolean insideJre = home == null || home.isJrt();
+        boolean homeAdded = false;
         List<String> libraries = units.options.libraries != null ? units.options.libraries : new ArrayList<>(units.options.classpath);
         if (units.options.libraries == null && libraries.stream().noneMatch(RuntimeImage::isImage)) {
             libraries.add("jrt");
@@ -2048,17 +2068,16 @@ final class NavigationDataService {
                     ClassFileDesc previous = searchUnits.putIfAbsent(identity, top);
                     if (previous != null) top = previous;
                 }
-                if (tops.putIfAbsent(top.key(), top) == null) {
-                    firstCandidate.put(top.key(), cf);
-                }
+                tops.putIfAbsent(top.key(), top);
                 candidatesByTop.computeIfAbsent(top.key(), ignored -> new ArrayList<>()).add(cf);
             }
         }
         if (home != null) {
             ClassFileDesc top = topDesc(home);
-            if (tops.putIfAbsent(top.key(), top) == null) firstCandidate.put(top.key(), home);
+            tops.putIfAbsent(top.key(), top);
             List<ClassFileDesc> candidates = candidatesByTop.computeIfAbsent(top.key(), ignored -> new ArrayList<>());
-            if (candidates.stream().noneMatch(candidate -> candidate.key().equals(home.key()))) candidates.add(home);
+            homeAdded = candidates.stream().noneMatch(candidate -> candidate.key().equals(home.key()));
+            if (homeAdded) candidates.add(home);
         }
         if (PerfTrace.ENABLED) PerfTrace.line("  search candidates took=" + (System.nanoTime() - searchStarted) / 1000 + " tops=" + tops.size());
         // A resolved DOM keeps its compiler's binding environment alive. Emit
@@ -2123,8 +2142,7 @@ final class NavigationDataService {
                     if (target != null && target.isClassFile()
                             && topDesc(target.classFile).key().equals(top.key())) {
                         parsed.put(top.key(), target);
-                    } else if (ClassFileService.hasAttachedSource(top, options.attachments)
-                            || options.includeDecompiled) {
+                    } else if (ClassFileService.hasAttachedSource(top, options.attachments)) {
                         toParse.add(top);
                     }
                 }
@@ -2143,6 +2161,36 @@ final class NavigationDataService {
         if (PerfTrace.ENABLED) PerfTrace.line("  search batches start at=" + (System.nanoTime() - searchStarted) / 1000 + " batches=" + batches.size());
         long consumed = 0;
         Map<String, java.util.Optional<ClassFileDesc>> classFiles = new HashMap<>();
+        // Class files without source: matched by their declared members.
+        Map<String, Integer> memberSearches = new HashMap<>();
+        List<java.util.function.Supplier<List<RawLocation>>> memberSearch = new ArrayList<>();
+        BinaryMemberReferences binaryMembers = null;
+        ClassFileDesc declaringFile = home == null ? null : classFileOf(options, cfType);
+        for (int i = withSource.nextClearBit(0); options.includeDecompiled && i < orderedTops.size(); i = withSource.nextClearBit(i + 1)) {
+            ClassFileDesc top = orderedTops.get(i);
+            if (top.isJrt() && options.systemModules != null && !options.systemModules.contains(top.module)) continue;
+            if (binaryMembers == null) {
+                binaryMembers = new BinaryMemberReferences(element, cfType, declaringFile,
+                        searchIndex == 0 ? units.selectedSignature : null, includeDeclaration, options);
+            }
+            List<ClassFileDesc> candidates = new ArrayList<>(candidatesByTop.get(top.key()));
+            if (home != null && top.key().equals(topDesc(home).key())) {
+                // The declaring type is a candidate for its declaration, and only if it
+                // refers to the element for the references.
+                if (homeAdded) candidates.remove(home);
+                if (includeDeclaration && declaringFile != null
+                        && candidates.stream().noneMatch(candidate -> candidate.key().equals(declaringFile.key()))) {
+                    candidates.add(declaringFile);
+                }
+            }
+            var search = binaryMembers.search(candidates);
+            if (search == null) continue;
+            memberSearches.put(top.key(), memberSearch.size());
+            memberSearch.add(search);
+        }
+        java.util.Iterator<List<RawLocation>> memberLocations = SearchBatches.smallInOrder(memberSearch).iterator();
+        if (PerfTrace.ENABLED) PerfTrace.line("  search members at="
+                + (System.nanoTime() - searchStarted) / 1000 + " tops=" + memberSearch.size());
         for (PreparedBatch prepared : SearchBatches.inOrder(batches)) {
             long consumeStart = System.nanoTime();
             for (var outline : prepared.outlines()) {
@@ -2151,19 +2199,24 @@ final class NavigationDataService {
             Map<String, Unit> parsed = prepared.parsed();
             for (ClassFileDesc top : prepared.batch()) {
                 Unit cu = parsed.get(top.key());
+                boolean attached = ClassFileService.hasAttachedSource(top, units.options.attachments);
+                if (!attached) {
+                    if (memberSearches.containsKey(top.key())) for (RawLocation l : memberLocations.next()) {
+                        l.searchIndex = searchIndex;
+                        out.add(l);
+                    }
+                    continue;
+                }
                 if (cu == null) continue;
                 // JDT batches all indexed candidates before testing the search
                 // scope. Non-observable modules still participate in the
                 // compiler's source environment and affect binding recovery.
                 if (top.isJrt() && units.options.systemModules != null
                         && !units.options.systemModules.contains(top.module)) continue;
-                boolean attached = ClassFileService.hasAttachedSource(top, units.options.attachments);
-                if (attached) {
-                    units.binarySourceTypes.put(binarySourceIdentity(ClassFileService.complete(top)),
-                            binarySourceTypes(top, cu, candidatesByTop));
-                }
-                List<RawLocation> binaryMatches = binaryLocations(cu, top, attached, element, key, includeDeclaration,
-                        firstCandidate, options, classFiles);
+                units.binarySourceTypes.put(binarySourceIdentity(ClassFileService.complete(top)),
+                        binarySourceTypes(top, cu, candidatesByTop));
+                List<RawLocation> binaryMatches = binaryLocations(cu, top, element, key, includeDeclaration,
+                        options, classFiles);
                 for (RawLocation l : binaryMatches) {
                     l.searchIndex = searchIndex;
                     out.add(l);
@@ -2209,24 +2262,19 @@ final class NavigationDataService {
                 "sourceFileName", top.sourceFileName == null ? "" : top.sourceFileName);
     }
 
-    /** The matches of {@code element} in the unit of a class file, in document order (without their search index). */
-    private static List<RawLocation> binaryLocations(Unit cu, ClassFileDesc top, boolean attached, IBinding element,
-            String key, boolean includeDeclaration, Map<String, ClassFileDesc> firstCandidate, Options options,
-            Map<String, java.util.Optional<ClassFileDesc>> classFiles) {
-        // Attached matches belong to their enclosing binary type;
-        // decompiled matches belong to the original candidate.
-        List<int[]> matches = matches(cu, element, key, includeDeclaration || !attached, !attached);
+    /** The matches of {@code element} in the attached source of a class file, in document order (without their search index). */
+    private static List<RawLocation> binaryLocations(Unit cu, ClassFileDesc top, IBinding element, String key,
+            boolean includeDeclaration, Options options, Map<String, java.util.Optional<ClassFileDesc>> classFiles) {
         List<RawLocation> binaryMatches = new ArrayList<>();
-        for (int[] m : matches) {
+        for (int[] m : matches(cu, element, key, includeDeclaration)) {
             RawLocation l = cu.location(m[0], m[1]);
             l.defaultConstructor = m.length > 2 && m[2] == 2;
             l.uri = null;
-            l.classFile = attached ? enclosingClassFile(cu, top, m[0], classFiles)
-                    : ClassFileService.complete(firstCandidate.get(top.key()));
-            if (attached) l.binarySourceIdentity = binarySourceIdentity(ClassFileService.complete(top));
-            l.binaryRangeUnavailable = !attached
-                    || !java.util.Objects.equals(l.classFile.sourceFileName, ClassFileService.complete(top).sourceFileName)
-                            && !ClassFileService.hasAttachedSource(l.classFile, options.attachments);
+            // A match belongs to its enclosing binary type.
+            l.classFile = enclosingClassFile(cu, top, m[0], classFiles);
+            l.binarySourceIdentity = binarySourceIdentity(ClassFileService.complete(top));
+            l.binaryRangeUnavailable = !java.util.Objects.equals(l.classFile.sourceFileName, ClassFileService.complete(top).sourceFileName)
+                    && !ClassFileService.hasAttachedSource(l.classFile, options.attachments);
             binaryMatches.add(l);
         }
         return binaryMatches;
@@ -2569,7 +2617,7 @@ final class NavigationDataService {
     }
 
     /** Offsets/lengths of the matches of {@code element} in {@code u}, in document order. */
-    static List<int[]> matches(Unit u, IBinding element, String key, boolean includeDeclaration, boolean allOccurrences) {
+    static List<int[]> matches(Unit u, IBinding element, String key, boolean includeDeclaration) {
         List<int[]> out = new ArrayList<>();
         boolean isType = element instanceof ITypeBinding t && !t.isTypeVariable();
         boolean isCtor = element instanceof IMethodBinding m && m.isConstructor();

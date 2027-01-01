@@ -558,7 +558,13 @@ async fn nav_in(d: &Dispatcher, uri: &Url, pos: Position, op: &str, include_decl
                             });
                         }
                     }
-                    ancestry.extend([0, raw.start_line as usize, raw.start_char as usize]);
+                    if raw.binary_source_identity.is_some() {
+                        ancestry.extend([0, raw.start_line as usize, raw.start_char as usize]);
+                    } else {
+                        // Without attached source the declared members of a class
+                        // file are reported in the order the bridge found them.
+                        ancestry.clear();
+                    }
                     // PossibleMatch groups attached source siblings after
                     // sorting their class-file document paths. The first
                     // indexed class file determines the unit's position.

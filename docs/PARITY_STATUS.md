@@ -353,6 +353,13 @@ five affected handler suites give 55 passing active cases against the oracle.
   package and flat-container conventions. Flat outlines without sources use zero
   ranges; their hierarchical outline uses decompiled text. Semantic tokens and
   selection ranges require an attached source buffer.
+* References in class files without attached source follow `ClassFileMatchLocator`:
+  only annotations and declared members are matched, and only classes with a match
+  are decompiled (`BinaryMemberReferences`). Two differences are deliberate. JDT
+  reads a runtime-image class from `jrt-fs.jar`, which does not contain it, unless
+  the session already opened it; the bridge reads every class. Where jdt.ls fails
+  the request because its occurrences finder was not initialized, only that member
+  is left out.
 * Binary lenses resolve references back into workspace sources, and binary call
   hierarchy works even in a project with no workspace compilation units.
 * Five additional oracle-verified regressions assert complete outline output,

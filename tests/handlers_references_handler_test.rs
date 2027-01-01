@@ -126,3 +126,45 @@ fn test_project_only_search_scope() {
     assert_eq!(1, references.len(), "{references:?}");
     assert_eq!(ws.path_uri("eclipse/reference/src/org/reference/Main.java"), references[0]["uri"]);
 }
+
+/// References in a library without attached source are those of jdt.ls: the
+/// occurrences, in the decompiled class, of each declared member that matches.
+/// The expected answers were recorded from jdt.ls 1.64.0 (`lib-src` is the
+/// source of `lib.jar`).
+#[test]
+fn library_without_source_reports_declared_members() {
+    let mut ws = setup();
+    with_class_file_support(&mut ws);
+    ws.import_projects(&["eclipse/sourceless-library"]);
+    let uri = ws.path_uri("eclipse/sourceless-library/src/a/A.java");
+    let mut library = |line: u32, character: u32, include_declaration: bool| -> Vec<(String, [u64; 4])> {
+        find_references(&mut ws, &uri, line, character, include_declaration)
+            .iter()
+            .filter(|location| location["uri"].as_str().unwrap().starts_with("jdt://"))
+            .map(|location| {
+                let uri = location["uri"].as_str().unwrap();
+                let class = uri.rsplit("%28").next().unwrap().trim_end_matches(".class").to_owned();
+                let at = |end: &str, part: &str| location["range"][end][part].as_u64().unwrap();
+                (class, [at("start", "line"), at("start", "character"), at("end", "line"), at("end", "character")])
+            })
+            .collect()
+    };
+    let expected = |items: &[(&str, [u64; 4])]| items.iter().map(|(c, r)| (c.to_string(), *r)).collect::<Vec<_>>();
+
+    // Box<String>: members with other type arguments do not match.
+    assert_eq!(expected(&[
+        ("Box", [49, 32, 49, 36]), ("Box", [9, 15, 9, 20]), ("Box", [10, 7, 10, 10]),
+        ("StringBox", [29, 8, 29, 11]), ("Other", [27, 19, 27, 22]), ("Other", [9, 15, 9, 16]),
+    ]), library(4, 5, false));
+    // Box.area: overridden in its own package and in lib.sub, which is not reported.
+    assert_eq!(expected(&[
+        ("Box", [32, 15, 32, 19]), ("Box", [34, 11, 34, 15]),
+        ("StringBox", [25, 15, 25, 19]), ("StringBox", [32, 11, 32, 15]),
+    ]), library(12, 85, true));
+    // A member of a nested type whose parameter jdt.ls cannot match in the text.
+    assert_eq!(expected(&[("Box$Node", [0, 0, 0, 0])]), library(12, 190, true));
+    // A field.
+    assert_eq!(expected(&[
+        ("StringBox", [8, 17, 8, 22]), ("StringBox", [17, 18, 17, 23]), ("StringBox", [21, 11, 21, 16]),
+    ]), library(12, 133, true));
+}
